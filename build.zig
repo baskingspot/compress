@@ -388,7 +388,7 @@ pub fn build(b: *Build) void {
         const probe32_mod = b.createModule(.{
             .root_source_file = b.path(comptimePrint("src/{s}/probe32.zig", .{name})),
             .target = probe32_target,
-            .optimize = .ReleaseSafe,
+            .optimize = .safe,
         });
         probe32_mod.addImport("fastmem", fastmem_mod);
         probe32_mod.addImport("compress", compress_mod);
@@ -409,7 +409,7 @@ pub fn build(b: *Build) void {
     const demo_mod = b.createModule(.{
         .root_source_file = b.path("demo/wasm.zig"),
         .target = demo_target,
-        .optimize = .ReleaseSmall,
+        .optimize = .small,
         .imports = &.{
             .{ .name = "compress", .module = compress_mod },
         },
