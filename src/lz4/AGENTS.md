@@ -35,13 +35,19 @@
   match extensions, zero-literal sequences, offset 65,535, late matches, short
   final literals, and the corrupt-input matrix. Every case has a sentinel
   region after the exact target.
-- `just lz4-oracle` runs both directions against pierrec/lz4 v4.1.34 and
-  liblz4 through Python `lz4` 4.4.5. The C seat uses exact-capacity decode for
-  our output and emits default, fast, and high-compression blocks for ours.
-  Two-symbol inputs cover the late-match class. The Go destination is always
-  `CompressBlockBound`, so random inputs produce a literal-only block instead
-  of Go's no-block zero return. Go's empty-input zero return is not a block;
-  the canonical zero-token empty block is tested directly.
+- `just lz4-oracle` runs both directions against pierrec/lz4 v4.1.34, liblz4
+  through Python `lz4` 4.4.5, and lz4_flex 0.14.2 (the consumer's interop
+  target, pinned in `scripts/lz4_flex/Cargo.lock` and built `--locked`). The C
+  seat uses exact-capacity decode for our output and emits default, fast, and
+  high-compression blocks for ours. lz4_flex holds blocks to this decoder's
+  contract, so a `decompress_into` short decode counts as a refusal rather than
+  an acceptance. The mutation sweep edits the corpus's own blocks from this
+  encoder and from lz4_flex and compares both decoders' verdicts line by line,
+  25 edits per block, with no second corpus. Two-symbol inputs cover the
+  late-match class. The Go destination is always `CompressBlockBound`, so
+  random inputs produce a literal-only block instead of Go's no-block zero
+  return. Go's empty-input zero return is not a block; the canonical
+  zero-token empty block is tested directly.
   klauspost/compress's LZ4 encoder is in `internal/lz4ref`; its
   public `s2.LZ4Converter` consumes LZ4 and emits S2, so it is not an oracle
   seat here.
