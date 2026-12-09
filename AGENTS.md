@@ -215,9 +215,10 @@ onto a nearly-full disk):
   corner, and the exact stream boundary; the layer is
   `scripts/zlib_oracle.py`).
 - `just lz4-oracle`: external-oracle conformance for raw LZ4 blocks against
-  pierrec/lz4 v4.1.34 and liblz4 through the Python `lz4` 4.4.5 package, both
-  directions, including C's exact-capacity decoder, foreign tails, and corrupt
-  input (`scripts/lz4_oracle.py`, `scripts/lz4_go`).
+  pierrec/lz4 v4.1.34, liblz4 through the Python `lz4` 4.4.5 package, and
+  lz4_flex 0.14.2, both directions, including C's exact-capacity decoder,
+  foreign tails, a verdict-by-verdict sweep over mutated blocks, and corrupt
+  input (`scripts/lz4_oracle.py`, `scripts/lz4_go`, `scripts/lz4_flex`).
 - `just zstd-oracle`: external-oracle conformance for zstd — the reference
   CLI v1.5.7 and klauspost/compress (the strict Window_Size check the C
   decoder does not make), both directions and byte-parity with `zstd -1` on

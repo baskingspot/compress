@@ -44,6 +44,12 @@
             opentofu
             go
             cmake
+            # The lz4 oracle's third reference implementation is a small Rust
+            # binary over lz4_flex (`just lz4-oracle`). The crate is pinned by
+            # scripts/lz4_flex/Cargo.lock and the recipe builds with `--locked`,
+            # so the toolchain version does not move the reference.
+            cargo
+            rustc
             # The 32-bit proof lane (`just check-32`): wasmtime runs the
             # wasm32-wasi probe where the large-total wraps are observable.
             wasmtime

@@ -4,6 +4,9 @@ zig-pkg/
 .zig-cache/
 zig-out/
 .bench-cache/
+# The oracle recipe builds the Rust crate into zig-out/cargo, outside the tree.
+# A manual `cargo build` in scripts/lz4_flex/ would leave its own target/.
+scripts/lz4_flex/target/
 
 # Core dumps (qemu-user writes qemu_<prog>_<time>_<pid>.core) carry the full
 # process environment, secrets included. Never commit them.

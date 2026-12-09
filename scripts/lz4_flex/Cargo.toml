@@ -1,0 +1,14 @@
+[package]
+name = "lz4-flex-oracle"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# The consumer's interop target, pinned exactly: `Cargo.lock` carries the
+# version and the crate checksum, and the oracle recipe builds with `--locked`,
+# so a resolution that is not this one fails the build instead of running.
+# Default features, the same surface the manual check in #16 used:
+# `block::compress_into` and `block::decompress_into` over `safe-encode` and
+# `safe-decode`.
+[dependencies]
+lz4_flex = "=0.14.2"
