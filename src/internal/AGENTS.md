@@ -69,7 +69,7 @@ contiguous bytes than the buffer holds at its position, and the request reaches
 `vtable.rebase` as `capacity`. The codec's `rebase` returns `error.ReadFailed`
 with `err == .StreamTooLong`: the request is the consumer's, not a codec bug.
 std's own `rebase` asserts here, and the codecs deliberately do not. Left as an
-assert it panics in Debug and segfaulted in ReleaseFast (caeaae9), and a
+assert it panics in debug and segfaulted in fast mode (caeaae9), and a
 hand-written `rebase` assert hid the same class (a812b4f). std:
 `Reader.zig:89-92`, `:1125-1126`, `:1423-1439`.
 

@@ -44,7 +44,7 @@
 //!   - `fuzzEncodeStream`: the same through the streaming `Writer`, over
 //!     every window class and odd write sizes
 //!
-//! Run with `just fuzz <budget>` (ReleaseSafe only: a Debug-mode fuzz run
+//! Run with `just fuzz <budget>` (safe mode only: a debug-mode fuzz run
 //! hits ziglang/zig#30655). Every target caps its per-iteration input, its
 //! output, and its call count, so a budget run finishes and a hostile input
 //! cannot spin: a `Reader` that neither serves bytes nor fails inside its

@@ -4,7 +4,7 @@
 //! and the XXH64 byte count.
 //!
 //! Run it with `just check-32`. The file is built as `zig-out/bin/zstd-probe32.wasm`
-//! (wasm32-wasi, ReleaseSafe, so a wrap panics) and run under wasmtime. A 64-bit
+//! (wasm32-wasi, safe mode, so a wrap panics) and run under wasmtime. A 64-bit
 //! host cannot show either wrap, and `just check-baseline` only compiles for the
 //! other targets. The frames and the drain loop mirror the `Reader.zig` tests "the
 //! frame total runs past 2^32 without wrapping" and "the checksum fold runs past

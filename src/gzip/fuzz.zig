@@ -10,7 +10,7 @@
 //! 8. `fuzzAmplification`: small members decoded into too-small targets.
 //!
 //! Each target's doc comment says what it attacks and which property it checks.
-//! Run them with `just fuzz <budget>` (ReleaseSafe only: a Debug-mode fuzz run
+//! Run them with `just fuzz <budget>` (safe mode only: a debug-mode fuzz run
 //! hits ziglang/zig#30655); each caps its per-iteration input so a budget run
 //! finishes. The "hostile-header pins" test at the end is a plain unit test, so
 //! `just test` runs it too.

@@ -14,7 +14,7 @@
 //!     serve exactly what an independent framing parse of the same bytes
 //!     says, and never panic, hang, or write outside its buffer.
 //!
-//! Run with `just fuzz <budget>` (ReleaseSafe only: a Debug-mode fuzz run
+//! Run with `just fuzz <budget>` (safe mode only: a debug-mode fuzz run
 //! hits ziglang/zig#30655). Every target caps its per-iteration input
 //! (`source_max`, `block_max`, `stream_max`, `framing_max`) so a budget run
 //! finishes. The codec allocates nothing; the only allocation is the

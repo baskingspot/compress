@@ -22,11 +22,11 @@ You are the compress fuzz engineer. Decode of untrusted input is the security su
 - Sentinel overrun harnesses: every decode target runs against output buffers pre-filled with cycling sentinels and checks that no byte past the decoded length is touched.
 - Corruption targets: truncated inputs, bad length prefixes, absurd offsets, and declared lengths that would overflow the output buffer.
 - Amplification-limit tests: a small input must never decode past its declared output length; a bomb-shaped input must fail closed, not allocate or write unbounded.
-- The fuzz budget runs: `zig build test -Doptimize=ReleaseSafe -Dfuzz --fuzz=<budget>` with K/M/G-suffixed budgets.
+- The fuzz budget runs: `zig build test -Doptimize=safe -Dfuzz --fuzz=<budget>` with K/M/G-suffixed budgets.
 
 # Rules
 
-- Fuzz runs use ReleaseSafe. Debug fuzz hits ziglang/zig#30655; a Debug-mode fuzz run is not evidence.
+- Fuzz runs use safe mode. Debug fuzz hits ziglang/zig#30655; a debug-mode fuzz run is not evidence.
 - A target that swallows a panic to stay green is a blocker, not a pass.
 - A target that only round-trips our own encoder is weak evidence; pair it with corruption and oracle targets. Note the differential gap plainly when no reference oracle is in-process.
 - Budgets are reported: iterations run, seeds covered, findings. "No crashes" without the iteration count is not evidence.

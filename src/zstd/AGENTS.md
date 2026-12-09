@@ -96,9 +96,9 @@ writer will instantiate `internal.writer.VTable`.
   `xxh64.State.byte_count` are `u64`. A frame's output has no `usize` bound:
   131 KB of RLE blocks decodes to over 4 GiB in constant memory. A `usize` count
   wraps on 32-bit targets (a panic in safe builds, UB or a false `WrongChecksum`
-  in ReleaseFast), which is also why `xxh64.zig` is our kernel and not std's
+  in fast mode), which is also why `xxh64.zig` is our kernel and not std's
   `XxHash64`. `just check-32` runs the two large frames (`probe32.zig`) on
-  wasm32-wasi under wasmtime, ReleaseSafe so a wrap panics, because a 64-bit host
+  wasm32-wasi under wasmtime, safe mode, so a wrap panics, because a 64-bit host
   cannot see either wrap; comptime type pins in the `Reader.zig` tests catch a
   revert on every host. The pumps count in `usize` inside std's `streamRemaining`,
   a std-level limit; tests drive `Reader` with a `u64` count (`drainU64`).
@@ -414,20 +414,20 @@ sets can still hit the deliberate differences (TE8, TE11 below).
   window, the staging, the finder's tables, and the block's literals and
   sequence list (EQ7). The
   one-shot's measured need on aarch64 Linux was about 830 KiB of thread stack
-  before level 3 (Debug and ReleaseFast alike: 128 KiB of table, 128 KiB of
+  before level 3 (debug and fast alike: 128 KiB of table, 128 KiB of
   literals, 512 KiB of sequence list — `max_block_size / 3 + 1` twelve-byte
   sequences, the `min_match_length` bound — plus the writers' workspaces); the
   level-3 tables (`encode.Buffer`: the long table 512 KiB + the small 256 KiB
   in place of level 1's 128 KiB) raise it for *both* levels, because the
   `Buffer` is level-independent: the 2026-10-16 re-bisect on aarch64 Linux
-  (ReleaseFast, a 600-KiB input, a thread per stack size) crashes at 1.25 MiB
+  (fast mode, a 600-KiB input, a thread per stack size) crashes at 1.25 MiB
   and passes at 1.5 MiB at level 1 and level 3 alike, so the README says
   about 1.5 MiB and 2 MiB or more of thread stack. (The old 805-830 KiB
-  figure was the same box and method; only the tables grew.) The bisect (ReleaseFast, 600 KiB and 1.5 MiB inputs, a thread
+  figure was the same box and method; only the tables grew.) The bisect (fast mode, 600 KiB and 1.5 MiB inputs, a thread
   spawned at a given `stack_size`): `compress` was 805 KiB on aarch64 macOS,
   re-measured at 810 KiB on aarch64 Linux after the four-lane histogram
-  added its 4 KiB workspace; `compressBuffered` 37 KiB (41 KiB Debug),
-  `Writer.streamAll` 37 KiB (57 KiB Debug), against a 3-KiB floor for an empty
+  added its 4 KiB workspace; `compressBuffered` 37 KiB (41 KiB debug),
+  `Writer.streamAll` 37 KiB (57 KiB debug), against a 3-KiB floor for an empty
   thread — so the two buffered forms are the KiB-scale paths, and the figure is
   flat in the input size. `Writer.Buffer(19)` is 2228232 bytes (2.2 MiB):
   512 KiB history, 128 KiB block, 128 KiB literals, 128 KiB + 3 output, the
@@ -437,7 +437,7 @@ sets can still hit the deliberate differences (TE8, TE11 below).
   about 3.6 MiB. On macOS a thread stack below
   ~772 KiB crashes even with an empty thread body when the caller's frame is
   large (the bisect needs each path in its own `noinline` frame, and the
-  ReleaseFast floor only resolves needs above ~772 KiB).
+  fast-mode floor only resolves needs above ~772 KiB).
 - **The emission survey (verified).** The pinned CLI's `-1` output over the
   corpus and the survey inputs: Raw literals on match-rich data; Predefined
   sequences for small nbSeq; FSE at the 9/8/9 caps for large nbSeq; RLE blocks
@@ -961,8 +961,8 @@ the record of what the divergence was.
 - The streaming direction is not a bench row: a streaming row in the bench binary
   shifts the one-shot rows through code layout (flate tried one and reverted it).
   Time it through the example pump, `just example zstd decode <file>`.
-- Thread stack: the reader needs about 161 KiB in ReleaseFast
-  and 206 KiB in Debug; the 128 KiB literals scratch is the floor. The encoder's
+- Thread stack: the reader needs about 161 KiB in fast mode
+  and 206 KiB in debug; the 128 KiB literals scratch is the floor. The encoder's
   figures (the one-shot's 805-830 KiB, the buffered forms' 37-48 KiB, which the
   README's 64 KiB figure covers) are in "The scratch" above. To re-measure,
   run the path in a `std.Thread.spawn(.{ .stack_size = N })` thread and bisect on the

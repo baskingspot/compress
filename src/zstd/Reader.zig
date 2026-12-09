@@ -1788,8 +1788,8 @@ fn drainU64(r: *Reader, served: *u64) !void {
 test "Reader: the frame total runs past 2^32 without wrapping" {
     // The frame's decoded total must be a u64. An RLE-only frame (4 input
     // bytes per 128 KiB block) decodes past 2^32 bytes from a 131 KB input,
-    // so a usize total would panic in Debug/ReleaseSafe and be undefined
-    // behavior in ReleaseFast on every 32-bit target. The direct drive below
+    // so a usize total would panic in debug and safe builds and be undefined
+    // behavior in fast mode on every 32-bit target. The direct drive below
     // runs on the 32-bit targets themselves (`just check-32`), where the wrap
     // is observable. On a 64-bit host `usize` is `u64` and cannot show a
     // revert, so the comptime type pin catches one on every host.
@@ -1816,8 +1816,8 @@ test "Reader: the checksum fold runs past 2^32 without wrapping" {
     // The same frame with the Content_Checksum_Flag set, which is a
     // legitimate frame: the CLI writes the checksum by default and `zstd -t`
     // accepts it. std's XxHash64 counts bytes in a usize, so on the 32-bit
-    // targets it would panic in ReleaseSafe and report a false
-    // `WrongChecksum` in ReleaseFast. `xxh64.zig` has its own kernel with a
+    // targets it would panic in safe mode and report a false
+    // `WrongChecksum` in fast mode. `xxh64.zig` has its own kernel with a
     // u64 byte count, so this frame verifies its checksum on every target.
     // The comptime pin catches a revert on every host.
     comptime {

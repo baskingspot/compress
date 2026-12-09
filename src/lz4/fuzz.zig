@@ -5,7 +5,7 @@
 //!   - `fuzzBlockRoundTrip`: structured shapes through both directions, with
 //!     the compressed-size bound and exact decoded output checked.
 //!
-//! Run with `just fuzz <budget>` in ReleaseSafe. Per-iteration caps keep a
+//! Run with `just fuzz <budget>` in safe mode. Per-iteration caps keep a
 //! corrupt length from turning into unbounded work. The codec allocates
 //! nothing.
 //!

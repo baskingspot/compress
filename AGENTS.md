@@ -168,22 +168,22 @@ onto a nearly-full disk):
 
 - `just test`: unit tests for every codec, under the testingx plain-text runner.
   Must pass before a commit. It skips `test-giant`.
-- `just test-release-safe` / `just test-release-fast`: the same suite in the
-  release modes. Lazy analysis hides code that only instantiates there.
-- `just check`: the gate, `test` plus both release modes. CI runs it on the
+- `just test-safe` / `just test-fast`: the same suite in the
+  safe and fast modes. Lazy analysis hides code that only instantiates there.
+- `just check`: the gate, `test` plus the safe and fast modes. CI runs it on the
   default shell; run it before you call a port done.
 - `just test-giant`: the over-4-GiB zstd scale test, which allocates about
   4 GiB. Every other test recipe skips it and CI runs it as its own job. A
   local run needs the memory to spare: put it under a `systemd-run` scope
   with a memory cap.
 - `just test-be`: the unit tests on s390x under qemu-user, the only
-  big-endian target, in ReleaseSafe (Debug under emulation outruns the
+  big-endian target, in safe mode (debug under emulation outruns the
   runner's timeout). CI runs it; it is not part of a local `just ci`. A bool
   vector's element 0 is the integer's least significant bit and an
   array-to-vector bitcast reads little-endian, both on every target since
   0.17; this is the gate that sees a regression in either.
 - `just fuzz [BUDGET]`: per-target fuzz over `--fuzz=<budget>` iterations
-  (default 10M). ReleaseSafe only (Debug fuzz hits ziglang/zig#30655).
+  (default 10M). Safe only (debug fuzz hits ziglang/zig#30655).
 - `just ci`: what a local run needs: `just check`, `just lint`,
   `just check-baseline`, the bench harness check, and the docs build. It never
   runs a target outside the support tier; CI adds the best-effort lanes.
@@ -375,8 +375,8 @@ Deviations, on purpose:
 - A performance claim names the run's date and the measured value; the
   write-up in `docs/slop/results/` carries the run id. A change that helps one
   target and hurts another needs a comptime per-model selection.
-- Fuzz runs use ReleaseSafe (`-Doptimize=ReleaseSafe -Dfuzz --fuzz=<budget>`)
-  with an iteration budget; Debug fuzz hits ziglang/zig#30655.
+- Fuzz runs use safe mode (`-Doptimize=safe -Dfuzz --fuzz=<budget>`)
+  with an iteration budget; debug fuzz hits ziglang/zig#30655.
 - Licensing: BSD-3 reference code (klauspost/compress, golang/snappy) is
   readable without restriction; ports carry attribution in THIRD_PARTY.md.
   Prefer reimplementation from the spec.

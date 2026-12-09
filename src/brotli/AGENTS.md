@@ -890,7 +890,7 @@ helpers. Its pure pieces are extracted. The encoder carries no Tracy zones
   (reported, never a timeout) — the bit seam's two hangs are that class.
   The fuzz report's one finding is fixed: `huffman.Tree.build` used to panic
   ("integer does not fit in destination type", and undefined behavior in
-  ReleaseFast) on an over-subscribed length set whose Kraft sum exceeds the
+  fast mode) on an over-subscribed length set whose Kraft sum exceeds the
   15-bit scale, instead of returning `BadHuffmanCode`. The decoder's own path
   never reached it (`readComplexTree`'s `code_space` accumulator refuses such
   a set first), so it was a public-API hazard under `decode.prefix`, not a
@@ -945,7 +945,7 @@ helpers. Its pure pieces are extracted. The encoder carries no Tracy zones
   `WindowTooLarge` cap, `StreamTooLong` at the ring's room, the walk's
   `BadStreamStart` at a tail, and the end-of-stream toss (the input position
   must be the stream's last byte + 1, never past it).
-- `just test` gates the unit tests, `just fuzz` the targets (ReleaseSafe only),
+- `just test` gates the unit tests, `just fuzz` the targets (safe only),
   `just check-baseline` the portable targets, `just brotli-oracle` the
   differential lane against the two references (Oracles), and `just check-32`
   the 32-bit probes: `src/brotli/probe32.zig` decodes one stream whose

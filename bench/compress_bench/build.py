@@ -209,7 +209,7 @@ def build_zc(config: Config, source: Source, target: str, zig_version: str) -> B
                 "fleet-bench",
                 f"-Dtarget={triple}",
                 f"-Dcpu={cpu}",
-                "-Doptimize=ReleaseFast",
+                "-Doptimize=fast",
                 f"-Drev={source.revision}",
                 "--prefix",
                 str(temporary),

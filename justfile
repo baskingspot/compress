@@ -17,30 +17,30 @@ default:
 test:
     TESTINGX_SKIP="{{ skip_giant }}" TESTINGX_FORMAT=verbose zig build test
 
-[doc("Unit tests (ReleaseSafe): the option matrix, because lazy analysis hides code that only instantiates in release modes")]
+[doc("Unit tests (safe): the option matrix, because lazy analysis hides code that only instantiates in optimized modes")]
 [group("test")]
-test-release-safe:
-    TESTINGX_SKIP="{{ skip_giant }}" zig build test -Doptimize=ReleaseSafe --summary all
+test-safe:
+    TESTINGX_SKIP="{{ skip_giant }}" zig build test -Doptimize=safe --summary all
 
-[doc("Unit tests (ReleaseFast)")]
+[doc("Unit tests (fast)")]
 [group("test")]
-test-release-fast:
-    TESTINGX_SKIP="{{ skip_giant }}" zig build test -Doptimize=ReleaseFast --summary all
+test-fast:
+    TESTINGX_SKIP="{{ skip_giant }}" zig build test -Doptimize=fast --summary all
 
 [doc("The scale tests the rest skip: zstd's over-4-GiB source. It allocates about 4 GiB, so a local run needs the memory to spare and CI runs it")]
 [group("test")]
 test-giant:
-    zig build test -Doptimize=ReleaseSafe --summary all
+    zig build test -Doptimize=safe --summary all
 
-[doc("Unit tests on a big-endian target, s390x under qemu-user. ReleaseSafe, because Debug under emulation outruns the runner's timeout")]
+[doc("Unit tests on a big-endian target, s390x under qemu-user. Safe mode, because debug under emulation outruns the runner's timeout")]
 [group("test")]
 test-be:
-    TESTINGX_SKIP="{{ skip_giant }}" zig build test -Dtarget=s390x-linux-musl -fqemu -Doptimize=ReleaseSafe --summary all
+    TESTINGX_SKIP="{{ skip_giant }}" zig build test -Dtarget=s390x-linux-musl -fqemu -Doptimize=safe --summary all
 
-[doc("Fuzz every codec's targets for an iteration budget with a K, M, or G suffix, for example `just fuzz 1M`. The budget is per fuzz target. ReleaseSafe only, because a Debug fuzz run hits ziglang/zig#30655")]
+[doc("Fuzz every codec's targets for an iteration budget with a K, M, or G suffix, for example `just fuzz 1M`. The budget is per fuzz target. Safe only, because a debug fuzz run hits ziglang/zig#30655")]
 [group("test")]
 fuzz LIMIT="10M":
-    zig build test -Doptimize=ReleaseSafe -Dfuzz --fuzz={{ LIMIT }}
+    zig build test -Doptimize=safe -Dfuzz --fuzz={{ LIMIT }}
 
 [doc("Lint Zig, Python, Nix, Markdown, the workflows, and this justfile: ziglint, the ast-grep rules, zig fmt, ruff, ty, nix fmt, oxfmt, actionlint, zizmor, and just --fmt. Also the README's Zig samples, which it type-checks")]
 [group("lint")]
@@ -93,9 +93,9 @@ check-32:
     wasmtime zig-out/bin/zstd-probe32.wasm
     wasmtime zig-out/bin/brotli-probe32.wasm
 
-[doc("The gate: the Debug, ReleaseSafe, and ReleaseFast test suites")]
+[doc("The gate: the debug, safe, and fast test suites")]
 [group("ci")]
-check: test test-release-safe test-release-fast
+check: test test-safe test-fast
 
 [doc("Everything a local run needs: the gate, lint, the support-tier compile gate, the bench harness, and the docs build. CI adds the best-effort lanes")]
 [group("ci")]
@@ -192,7 +192,7 @@ plot:
 [doc("Run a codec's example CLI, for example `just example snappy encode README.md > out`")]
 [group("dev")]
 example CODEC *ARGS:
-    zig build -Doptimize=ReleaseFast example-{{ CODEC }} -- {{ ARGS }}
+    zig build -Doptimize=fast example-{{ CODEC }} -- {{ ARGS }}
 
 [doc("Build the browser demo and serve it at http://127.0.0.1:8080")]
 [group("dev")]

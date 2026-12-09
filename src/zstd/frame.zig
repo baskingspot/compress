@@ -454,7 +454,7 @@ pub const State = struct {
     /// `u64`, not a `usize`: a frame's output has no `usize` bound (about
     /// 131 KB of RLE blocks decodes to over 4 GiB), so the total must not wrap
     /// on 32-bit targets, where a wrap would panic in safe builds and be
-    /// undefined behavior in ReleaseFast. Hostile input gets an error, never a
+    /// undefined behavior in fast mode. Hostile input gets an error, never a
     /// crash.
     decoded_len: u64,
 

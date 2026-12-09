@@ -93,7 +93,7 @@ pub fn ArrayBufferAligned(
         ///
         /// Takes usize so callers never narrow before the check: IntFittingRange
         /// admits values above capacity, and an erased assert would accept them
-        /// in ReleaseFast.
+        /// in fast mode.
         pub fn resize(self: *Self, new_len: usize) void {
             if (new_len > capacity) @panic("ArrayBuffer.resize past capacity");
             self.resizeAssumeCapacity(new_len);

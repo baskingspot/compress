@@ -371,7 +371,7 @@ pub fn build(b: *Build) void {
 
     // The 32-bit probes (src/zstd/probe32.zig, src/brotli/probe32.zig): decode
     // inputs whose totals run past 2^32 on a usize=32 target, where a 32-bit
-    // wrap is observable. Both are built for wasm32-wasi in ReleaseSafe (a
+    // wrap is observable. Both are built for wasm32-wasi in safe mode (a
     // wrap panics) with an explicit 8 MiB stack (the codecs' scratch lives on
     // it), and `just check-32` runs them under wasmtime. They are correctness
     // checks, not benchmarks, so they sit outside the lazy benchmark block
@@ -438,7 +438,7 @@ pub fn build(b: *Build) void {
         "app.js",
     ).step);
 
-    // Benchmarks. testingx's addBench builds each codec suite as a ReleaseFast
+    // Benchmarks. testingx's addBench builds each codec suite as a fast
     // executable. The dependency is lazy in the zon: while it is unfetched,
     // b.lazyImport returns null and no bench step is defined. The call itself
     // still marks the dependency needed, and the build runner fetches every
@@ -454,7 +454,7 @@ pub fn build(b: *Build) void {
         }) catch null).?;
         const testingx_mod = bench_dep.module("testingx");
 
-        const bench_step = b.step("bench", "Run codec benchmarks (ReleaseFast)");
+        const bench_step = b.step("bench", "Run codec benchmarks (fast)");
 
         // One suite per codec: src/<codec>/bench.zig declares benchmarkMain
         // and registers its own rows. The shared import set is compress +

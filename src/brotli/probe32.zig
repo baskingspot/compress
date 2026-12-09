@@ -4,7 +4,7 @@
 //! narrowed to a `usize` and wrapping.
 //!
 //! Run it with `just check-32`. The file is built as
-//! `zig-out/bin/brotli-probe32.wasm` (wasm32-wasi, ReleaseSafe, so a wrap
+//! `zig-out/bin/brotli-probe32.wasm` (wasm32-wasi, safe mode, so a wrap
 //! panics) and run under wasmtime. A 64-bit host cannot show the wrap, and
 //! `just check-baseline` only compiles for the other targets. The stream is
 //! 257 metadata meta-blocks of 16 MiB each — skipped, never output — then

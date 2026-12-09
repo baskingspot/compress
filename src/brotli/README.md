@@ -327,7 +327,7 @@ streaming form fed everything at once emits the one-shot's exact bytes), a
 `Writer`'s forced flush is a valid stream prefix, the empty input and the
 one-byte input are pinned to the CLI's own bytes. The 45-vector reference
 corpus is not vendored.
-`just fuzz 1M` runs the fuzz targets (ReleaseSafe only): the decoder's corpus,
+`just fuzz 1M` runs the fuzz targets (safe only): the decoder's corpus,
 mutation, differential, and layer targets, and the encoder's round trip —
 every stream `compress` or a `Writer` writes decodes back to its input, with
 the guard past the decoded length untouched.

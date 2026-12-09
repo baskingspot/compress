@@ -355,15 +355,15 @@ state — so `encode` exposes only the names above.
   `Reader` reports `EndOfStream`; after a failure a `Reader` stays failed.
 - **Stack.** A compressed block decodes its literals into a 128 KiB buffer on
   the stack. Measured on aarch64 Linux, `decompress` and `Reader` need about
-  160 KiB of thread stack in release builds and 210 KiB in Debug, so give
+  160 KiB of thread stack in release builds and 210 KiB in debug, so give
   decoding threads 256 KiB or more. `encode.compress` needs about 1.5 MiB
-  (Debug and release alike): the match finder's tables (512 KiB + 256 KiB),
+  (debug and release alike): the match finder's tables (512 KiB + 256 KiB),
   the literals buffer (128 KiB), and the sequence list (512 KiB) are stack
   scratch, the price of a one-shot with no allocator — give encoding threads
   2 MiB or more.
   `encode.compressBuffered` and `Writer.streamAll` are the same encoders over a
   caller-owned `Buffer`, and need about 64 KiB of thread stack (measured by the
-  same bisect: 37-48 KiB release, 41-57 KiB Debug, flat from 600 KiB to 1.5 MiB
+  same bisect: 37-48 KiB release, 41-57 KiB debug, flat from 600 KiB to 1.5 MiB
   of input; give them 64 KiB and keep the thread's own frames small).
 - **Allocation.** None while encoding or decoding. `Reader.streamFrameAlloc`
   and `Reader.streamAllAlloc` allocate one `Reader.DefaultBuffer` (8 MiB + 256
@@ -408,7 +408,7 @@ dictionary rows: a CLI-trained dictionary over the corpus shapes, every `-D`
 frame decoded here and by klauspost's `WithDecoderDicts` at both levels, the
 mismatch matrix, and the §5 boundary pair with the CLI's own verdicts
 recorded.
-`just fuzz 1M` runs the fuzz targets (ReleaseSafe only), and `just check-32`
+`just fuzz 1M` runs the fuzz targets (safe only), and `just check-32`
 runs a large-frame probe on wasm32-wasi under wasmtime. `just corpus` generates
 the hash-checked benchmark corpus, and `just bench` runs the local benchmarks;
 local numbers are not performance claims.

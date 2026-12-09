@@ -8,7 +8,7 @@
 //! checksum hook), and `fuzzAmplification` (bomb-shaped streams into small
 //! caps). Each target's doc comment says what it attacks and what must hold.
 //!
-//! Run with `just fuzz <budget>` (ReleaseSafe only: a Debug-mode fuzz run
+//! Run with `just fuzz <budget>` (safe mode only: a debug-mode fuzz run
 //! hits ziglang/zig#30655). Each target caps its per-iteration input so a
 //! budget run finishes. The codec allocates nothing; the only allocation is
 //! the harness's `Io.Writer.Allocating`, which the runner's leak check covers.

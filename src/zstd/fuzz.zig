@@ -23,7 +23,7 @@
 //! (the `maxCompressedLength` bound and the `BufferTooSmall` boundary). Each
 //! has a doc comment with the properties it checks.
 //!
-//! Run with `just fuzz <budget>` (ReleaseSafe only: a Debug-mode fuzz run hits
+//! Run with `just fuzz <budget>` (safe mode only: a debug-mode fuzz run hits
 //! ziglang/zig#30655). Every target caps its per-iteration input and work
 //! (`source_max`, `encode_max`, `out_max`) so a budget run finishes. Nothing
 //! here allocates: every buffer is a stack local.

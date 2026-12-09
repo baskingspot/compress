@@ -590,8 +590,8 @@ test "prefix codes: a set that is not a complete code is BadHuffmanCode" {
     // RFC 7932 §3.5 — "the sum of (32768 >> code length) over all the
     // non-zero code lengths ... must be equal to 32768". 200 one-bit codes
     // is 200 * 16384: the canonical `next_code` accumulator used to overflow
-    // the `u16` it stores on a set like this one (a panic in Debug and
-    // ReleaseSafe, undefined behavior in ReleaseFast) before the table was
+    // the `u16` it stores on a set like this one (a panic in debug and
+    // safe builds, undefined behavior in fast mode) before the table was
     // even built.
     var tree: LiteralTree = undefined;
     try testing.expectError(

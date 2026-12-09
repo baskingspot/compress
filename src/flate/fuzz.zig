@@ -1,6 +1,6 @@
 //! Fuzz targets for the flate module, one per layer; each target's doc
-//! comment states its property. Run with `just fuzz <budget>` (ReleaseSafe
-//! only: a Debug-mode fuzz run hits ziglang/zig#30655).
+//! comment states its property. Run with `just fuzz <budget>` (safe mode
+//! only: a debug-mode fuzz run hits ziglang/zig#30655).
 //!
 //!   - `fuzzBlockDecode`: arbitrary bytes into `decode.decompress`
 //!   - `fuzzRoundTrip`: structured inputs through `encode.compress` and back
