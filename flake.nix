@@ -34,6 +34,10 @@
           ]
           ++ (with pkgs; [
             uv
+            # The lz4 oracle's C seat is the Python `lz4` binding over liblz4.
+            # lz4 4.4.5 has cp314 wheels but none for cp315, so the seat pins
+            # the interpreter the wheels exist for (see LZ4_ORACLE_PYTHON).
+            python314
             # nixpkgs' goperf is the golang.org/x/perf package. It supplies the
             # benchstat that the bench recipes use.
             goperf
@@ -72,6 +76,11 @@
           env = {
             UV_PYTHON = "${pkgs.python315}/bin/python3";
             UV_PYTHON_DOWNLOADS = "never";
+            # `just lz4-oracle`'s C seat. The devshell's default 3.15 cannot
+            # install lz4 4.4.5 (no cp315 wheel), and its sdist builds a
+            # cp314-tagged extension because Nix's python315 reports 3.14's
+            # EXT_SUFFIX. Pin 3.14 so uv installs the cp314 wheel.
+            LZ4_ORACLE_PYTHON = "${pkgs.python314}/bin/python3";
           };
         in
         {
