@@ -131,12 +131,16 @@ def _inputs() -> list[tuple[str, bytes, bool]]:
             (root / "docs/specs/rfc7932-brotli.txt").read_bytes(),
             False,
         ),
-        # Two repo files whose literals list more than 128 weights: without
-        # the FSE weight form either row alone fails parity (src/zstd/AGENTS.md
-        # is 23616 bytes against the CLI's 18402).
+        # Two prose files whose literals list more than 128 weights: without
+        # the FSE weight form either row alone fails parity. The first is a
+        # frozen copy of src/zstd/AGENTS.md rather than the document itself:
+        # the pin is a property of these bytes, and the document keeps being
+        # edited, so reading it live turns a docs commit into an oracle
+        # failure (the encoder stays inside the documented Huffman tie order,
+        # TE11, while the tree description moves).
         (
-            "repo prose (src/zstd/AGENTS.md)",
-            (root / "src/zstd/AGENTS.md").read_bytes(),
+            "repo prose (frozen src/zstd/AGENTS.md)",
+            (root / "src/zstd/testdata/oracle-prose.txt").read_bytes(),
             True,
         ),
         ("repo prose (README.md)", (root / "README.md").read_bytes(), True),
