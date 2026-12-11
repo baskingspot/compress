@@ -1,4 +1,4 @@
-"""Check brotli against the pinned reference CLI (brotli 1.2.0).
+"""Check brotli against the reference CLI (brotli 1.2.0 or newer).
 
 Both directions. Decode: every stream the CLI produced must decode through our
 one-shot (`brotli.decode.decompress`) to the bytes the CLI decodes it to, and
@@ -17,12 +17,14 @@ writes decodes through the CLI, the Go reference, and our own decoder. The
 streaming `Writer`'s streams are valid streams, not byte-pinned ones; they are
 decoded by all three.
 
-Run it with `just brotli-oracle`; brotli comes from the flake (the pinned
-1.2.0) and the Go reference from scripts/brotli_go. The harness is built from
+Run it with `just brotli-oracle`; brotli comes from the flake (whatever
+nixpkgs ships, 1.2.x, which the version check below admits from 1.2.0 up) and
+the Go reference from scripts/brotli_go. The harness is built from
 src/brotli/oracle.zig. The shared plumbing is in scripts/oracle_common.py.
 """
 
 import base64
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -215,8 +217,18 @@ def stream_sweep(rows: list[tuple[str, bytes]], *flags: str, wbits: int = 24) ->
 # 1. The differential sweep: every input at every quality 0..11. Quality 4 and
 #    up is where the encoder starts emitting dictionary references on text
 #    (F6), so this is the dictionary port's live conformance lane.
+# The reference CLI comes from the flake's nixpkgs, which pins no version, so
+# this check is a floor at 1.2.0 (the release the port was validated against),
+# not a pin. A bump within the line does not move the reference: the encode
+# rows below are byte-identical to 1.2.1's file form exactly as they are to
+# 1.2.0's, and a release that did move the encoder fails them.
 version = cli(["--version"], b"")
-assert b"brotli 1.2.0" in version.stdout + version.stderr, f"unexpected CLI: {version.stdout!r}"
+reported = (version.stdout + version.stderr).decode(errors="replace").strip()
+found = re.search(r"brotli (\d+)\.(\d+)\.(\d+)", reported)
+assert found is not None, f"unexpected CLI version output: {reported!r}"
+assert tuple(int(part) for part in found.groups()) >= (1, 2, 0), (
+    f"the reference CLI is older than 1.2.0: {reported}"
+)
 
 qualities = [str(q) for q in range(12)]
 sweep_inputs = inputs()
