@@ -219,9 +219,10 @@ onto a nearly-full disk):
   lz4_flex 0.14.2, both directions, including C's exact-capacity decoder,
   foreign tails, a verdict-by-verdict sweep over mutated blocks, and corrupt
   input (`scripts/lz4_oracle.py`, `scripts/lz4_go`, `scripts/lz4_flex`).
-  The C seat runs on the devshell's Python 3.14 (`LZ4_ORACLE_PYTHON`),
-  because lz4 4.4.5 has no cp315 wheel; CI runs the recipe on every pull
-  request.
+  The C seat runs on a pinned Python 3.14 (`LZ4_ORACLE_PYTHON`) so uv takes
+  the prebuilt lz4 wheel instead of building the sdist on every run; the
+  devshell's default 3.15 works, it is just slower. CI runs the recipe on
+  every pull request.
 - `just zstd-oracle`: external-oracle conformance for zstd — the reference
   CLI v1.5.7 and klauspost/compress (the strict Window_Size check the C
   decoder does not make), both directions and byte-parity with `zstd -1` on
