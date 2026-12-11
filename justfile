@@ -153,7 +153,7 @@ lz4-oracle:
     go build -C scripts/lz4_go -o ../../zig-out/bin/lz4-go .
     cargo build --locked --release --manifest-path scripts/lz4_flex/Cargo.toml --target-dir zig-out/cargo
     cp zig-out/cargo/release/lz4-flex-oracle zig-out/bin/lz4-flex
-    uv run --with lz4==4.4.5 scripts/lz4_oracle.py
+    uv run --python "$LZ4_ORACLE_PYTHON" --with lz4==4.4.5 scripts/lz4_oracle.py
 
 [doc("Check zstd against the reference CLI and klauspost/compress. klauspost makes the strict Window_Size check that the C decoder does not")]
 [group("conformance")]

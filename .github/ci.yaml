@@ -10,6 +10,10 @@ jobs:
   # since every other target is little-endian.
   - recipe: test-be
   - recipe: lint
+  # The lz4 oracle holds our blocks to pierrec/lz4, liblz4, and lz4_flex in
+  # both directions. It builds its Go and Rust references, so it is its own
+  # job rather than part of the unit-test gate.
+  - recipe: lz4-oracle
   - recipe: doc
   - recipe: check-target x86_64-linux
   - recipe: check-target aarch64-linux
