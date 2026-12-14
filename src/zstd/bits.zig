@@ -593,7 +593,6 @@ pub const BackwardAccumulator = struct {
     /// predictable until the target's end, where the per-field `add` check
     /// would mispredict on the data's bit lengths. Flushing early moves only
     /// whole bytes, so the stream is the `add` schedule's, exactly.
-    // ziglint-ignore: Z037 -- pub inline fn is public; the rule misses the inline modifier
     pub inline fn flush(
         self: *BackwardAccumulator,
         target: []u8,
@@ -615,7 +614,6 @@ pub const BackwardAccumulator = struct {
 
     /// Append the low `count` bits of `value` with no flush: the caller's
     /// fixed schedule guarantees they fit (`bit_count + count <= 64`).
-    // ziglint-ignore: Z037 -- pub inline fn is public; the rule misses the inline modifier
     pub inline fn addUnchecked(self: *BackwardAccumulator, value: u32, count: u6) void {
         assert(self.bit_count + count <= 64);
         self.bits |= (@as(u64, value) & mask64(@intCast(count))) << @intCast(self.bit_count);

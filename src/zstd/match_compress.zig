@@ -603,7 +603,6 @@ pub fn fillDictTable(table: *DictTable, content: []const u8, params: DictParams)
 /// The 8 bytes at virtual index `index`: the dictionary's content below its
 /// length, the source at or above it. The caller keeps the read inside one
 /// region.
-// ziglint-ignore: Z037 -- pub inline fn is public; the rule misses the inline modifier
 pub inline fn read64At(dict: []const u8, source: []const u8, index: usize) u64 {
     if (index < dict.len) {
         assert(index + 8 <= dict.len);
