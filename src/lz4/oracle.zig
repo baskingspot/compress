@@ -17,10 +17,10 @@
 //! Exits 1 on a usage or codec error and prints the error name to stderr.
 
 const std = @import("std");
-const Io = std.Io;
 const print = std.debug.print;
-const mem = std.mem;
 const parseInt = std.fmt.parseInt;
+const Io = std.Io;
+const mem = std.mem;
 const Allocator = mem.Allocator;
 
 const lz4 = @import("compress").lz4;

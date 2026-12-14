@@ -11,10 +11,10 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const DefaultPrng = std.Random.DefaultPrng;
-const fastmem = @import("fastmem");
 
-const testingx = @import("testingx");
 const snappy = @import("compress").snappy;
+const fastmem = @import("fastmem");
+const testingx = @import("testingx");
 
 /// The suite entrypoint: registers every benchmark in this file.
 pub fn benchmarkMain(b: *testingx.B) !void {

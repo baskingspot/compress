@@ -13,11 +13,11 @@
 //! `zig build bench -- --count=10 > bench.txt`.
 
 const std = @import("std");
-const Allocator = std.mem.Allocator;
 const Io = std.Io;
+const Allocator = std.mem.Allocator;
 
-const testingx = @import("testingx");
 const brotli = @import("compress").brotli;
+const testingx = @import("testingx");
 
 /// The suite entrypoint: registers every benchmark in this file.
 pub fn benchmarkMain(b: *testingx.B) !void {

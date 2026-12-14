@@ -20,39 +20,39 @@
 //! Format: docs/specs/rfc1951-deflate.txt
 
 const std = @import("std");
+const assert = std.debug.assert;
+const print = std.debug.print;
 const Io = std.Io;
 const mem = std.mem;
-const assert = std.debug.assert;
-const testing = std.testing;
 const DefaultPrng = std.Random.DefaultPrng;
-const print = std.debug.print;
+const testing = std.testing;
 
 const fastmem = @import("fastmem");
 
 const internal = @import("../internal/root.zig");
-const sentinel = internal.sentinel;
 const State = internal.reader.State;
 const VTable = internal.reader.VTable;
-const common = @import("common.zig");
+const sentinel = internal.sentinel;
 const repeat = @import("../repeat.zig");
-const readVarInt = common.readVarInt;
+const common = @import("common.zig");
 const readInt = common.readInt;
-/// The checksum hook's type: a container's state plus its byte-fold function
-/// (`Checksum.zig`). It is re-exported here so a container can name it
-/// through this namespace (one type across build modules) and assign it to
-/// `checksum` before the first read.
-pub const Checksum = @import("Checksum.zig");
+const readVarInt = common.readVarInt;
 const decode = @import("decode.zig");
+/// `§3.2.5` — the longest match a symbol can declare (length code 285 is
+/// 258), so the decoder stops this far short of a full window. The constant
+/// lives with the code tables (decode.zig) and is aliased here.
+const max_match_len = decode.max_match_len;
 const encode = @import("encode.zig");
 const history_len = encode.history_len;
 const max_block_size = encode.max_block_size;
 const golden = @import("golden.zig");
 const Writer = @import("Writer.zig");
 
-/// `§3.2.5` — the longest match a symbol can declare (length code 285 is
-/// 258), so the decoder stops this far short of a full window. The constant
-/// lives with the code tables (decode.zig) and is aliased here.
-const max_match_len = decode.max_match_len;
+/// The checksum hook's type: a container's state plus its byte-fold function
+/// (`Checksum.zig`). It is re-exported here so a container can name it
+/// through this namespace (one type across build modules) and assign it to
+/// `checksum` before the first read.
+pub const Checksum = @import("Checksum.zig");
 
 /// The widest peek any read takes: 16 bits, the stored block's LEN or NLEN
 /// (`§3.2.4`). The Huffman tables peek at most 15.

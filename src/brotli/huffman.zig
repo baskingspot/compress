@@ -18,9 +18,9 @@ const std = @import("std");
 const assert = std.debug.assert;
 const testing = std.testing;
 
+const repeat = @import("../repeat.zig");
 const bits = @import("bits.zig");
 const golden = @import("golden.zig");
-const repeat = @import("../repeat.zig");
 
 /// §3.3 — the alphabet sizes. Distance alphabets are dynamic: 16 special
 /// codes, NDIRECT direct codes, and 48 code slots per NPOSTFIX bit (max 520

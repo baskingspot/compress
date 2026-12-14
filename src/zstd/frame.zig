@@ -17,20 +17,20 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
-const testing = std.testing;
 const DefaultPrng = std.Random.DefaultPrng;
+const testing = std.testing;
 
 const fastmem = @import("fastmem");
 
+const internal = @import("../internal/root.zig");
+const repeat = @import("../repeat.zig");
 const block = @import("block.zig");
 const common = @import("common.zig");
 const Dictionary = @import("Dictionary.zig");
 const golden = @import("golden.zig");
-const internal = @import("../internal/root.zig");
 const literals = @import("literals.zig");
 const sequences = @import("sequences.zig");
 const xxh64 = @import("xxh64.zig");
-const repeat = @import("../repeat.zig");
 
 /// Everything the frame layer reports: the block layer's composed set plus
 /// this layer's own names. `zstd.decode.DecompressError` is this set, name

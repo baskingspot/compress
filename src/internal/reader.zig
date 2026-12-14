@@ -11,8 +11,8 @@
 //! entries from the codec's fill and rebase functions.
 
 const std = @import("std");
-const Io = std.Io;
 const assert = std.debug.assert;
+const Io = std.Io;
 
 /// Where a reader is in its life. `done` (the input ended cleanly at a stream
 /// boundary) and `failed` (the detail is in the codec's `err` field) are

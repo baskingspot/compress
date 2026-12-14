@@ -11,21 +11,22 @@
 //! Format: docs/specs/rfc7932-brotli.txt. API: README.md.
 
 const std = @import("std");
-
 const testing = std.testing;
+
 const bits = @import("bits.zig");
 const command = @import("command.zig");
 const context = @import("context.zig");
+const dictionary = @import("dictionary.zig");
+const distance = @import("distance.zig");
+const frame = @import("frame.zig");
+const huffman = @import("huffman.zig");
+
 /// One-shot decompression: `decompress` and its error set,
 /// `DecompressError`.
 pub const decode = @import("decode.zig");
 /// One-shot compression: `compress`, `maxCompressedLength`, and the
 /// encoder's `Options` (the reference's `q3` class).
 pub const encode = @import("encode.zig");
-const dictionary = @import("dictionary.zig");
-const distance = @import("distance.zig");
-const frame = @import("frame.zig");
-const huffman = @import("huffman.zig");
 /// Streaming decompression: `Reader`, its `Buffer`, and `streamAll`.
 pub const Reader = @import("Reader.zig");
 /// Streaming compression: `Writer`, its `Buffer`, and `streamAll` — the

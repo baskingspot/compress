@@ -6,26 +6,24 @@
 //! sweep. Every layer is checked against the same reference vectors.
 
 const std = @import("std");
-const testing = std.testing;
 const assert = std.debug.assert;
 const print = std.debug.print;
-
-const common = @import("common.zig");
-const readUvarint = common.readUvarint;
-const writeUvarint = common.writeUvarint;
+const testing = std.testing;
 
 const fastmem = @import("fastmem");
 
 const internal = @import("../internal/root.zig");
-const decode = @import("decode.zig");
-const decompressBlock = decode.decompressBlock;
-const decompressedBlockLength = decode.decompressedBlockLength;
-
 /// The decode-overrun sentinel (src/internal/sentinel.zig): the output buffer
 /// is pre-filled with the cycling bytes, and after decode every byte past
 /// `dLen` must be untouched. This matches golang/snappy's
 /// notPresentBase/notPresentLen.
 const sentinel = internal.sentinel;
+const common = @import("common.zig");
+const readUvarint = common.readUvarint;
+const writeUvarint = common.writeUvarint;
+const decode = @import("decode.zig");
+const decompressBlock = decode.decompressBlock;
+const decompressedBlockLength = decode.decompressedBlockLength;
 
 /// One decode test case: `source` is a raw snappy block (varint dLen + tags),
 /// `want` is the expected decompressed bytes (empty when expecting an error),

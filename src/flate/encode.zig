@@ -32,21 +32,28 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
-
-const Io = std.Io;
-const testing = std.testing;
 const print = std.debug.print;
+const Io = std.Io;
 const math = std.math;
 const DefaultPrng = std.Random.DefaultPrng;
+const testing = std.testing;
 
 const fastmem = @import("fastmem");
 
 const internal = @import("../internal/root.zig");
 const sentinel = internal.sentinel;
+const repeat = @import("../repeat.zig");
 const common = @import("common.zig");
 const readInt = common.readInt;
 const decode = @import("decode.zig");
-const repeat = @import("../repeat.zig");
+const distance_base = decode.distance_base;
+const distance_extra = decode.distance_extra;
+const length_base = decode.length_base;
+const length_extra = decode.length_extra;
+const dynamic = @import("dynamic.zig");
+const golden = @import("golden.zig");
+const writer = @import("Writer.zig");
+
 /// The format's maximum backward match reach: 32768 (`§3.2.5`, the canonical
 /// constant in decode.zig with the distance tables). The finder's window is
 /// this much history followed by the block, so the cap is structural.
@@ -55,13 +62,6 @@ pub const history_len = decode.history_len;
 /// code 285). Aliased from `decode.zig`, the one spelling of the RFC's
 /// length and distance tables.
 pub const max_match_len = decode.max_match_len;
-const length_base = decode.length_base;
-const length_extra = decode.length_extra;
-const distance_base = decode.distance_base;
-const distance_extra = decode.distance_extra;
-const dynamic = @import("dynamic.zig");
-const golden = @import("golden.zig");
-const writer = @import("Writer.zig");
 pub const lazy = @import("lazy.zig");
 
 /// The encoder's block size: 65535, the stored-block LEN cap (`§3.2.4`), so any

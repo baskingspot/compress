@@ -13,9 +13,10 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
-const common = @import("common.zig");
 
 const fastmem = @import("fastmem");
+
+const common = @import("common.zig");
 
 /// The input history the matcher searches, addressed by absolute stream
 /// position. `bytes` is the ring (or, for the one-shot, the input itself)

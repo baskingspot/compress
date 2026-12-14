@@ -22,10 +22,10 @@ const testing = std.testing;
 const fastmem = @import("fastmem");
 
 const internal = @import("../internal/root.zig");
-const golden = @import("golden.zig");
-const huff0 = @import("huff0.zig");
 const repeat = @import("../repeat.zig");
 const readInt = @import("common.zig").readInt;
+const golden = @import("golden.zig");
+const huff0 = @import("huff0.zig");
 
 /// Everything the literals layer reports.
 pub const Error = error{

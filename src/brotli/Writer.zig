@@ -15,20 +15,19 @@
 //! Format: docs/specs/rfc7932-brotli.txt. API: README.md.
 
 const std = @import("std");
-const Io = std.Io;
 const assert = std.debug.assert;
+const Io = std.Io;
 const testing = std.testing;
 
 const fastmem = @import("fastmem");
 
-const encode = @import("encode.zig");
-const match = encode.match;
-const decode = @import("decode.zig");
 const repeat = @import("../repeat.zig");
-
+const decode = @import("decode.zig");
+const encode = @import("encode.zig");
 /// The input staging size: the reference's `lgblock` is 14 below the
 /// block-split qualities, so the matcher sees 16-KiB input blocks.
 const chunk_len = encode.input_block_size;
+const match = encode.match;
 
 /// The output window the emission flushes through: compressed bytes reach
 /// `output` in blocks of at most this size.

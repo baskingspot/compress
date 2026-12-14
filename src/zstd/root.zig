@@ -24,16 +24,16 @@
 //! Format: docs/specs/rfc8878-zstd.txt
 
 const std = @import("std");
-
 const testing = std.testing;
+
 const bits = @import("bits.zig");
 const block = @import("block.zig");
 const block_compress = @import("block_compress.zig");
 const common = @import("common.zig");
 const dfast_compress = @import("dfast_compress.zig");
+const frame = @import("frame.zig");
 const fse = @import("fse.zig");
 const fse_compress = @import("fse_compress.zig");
-const frame = @import("frame.zig");
 const huff0 = @import("huff0.zig");
 const huff0_compress = @import("huff0_compress.zig");
 const literals = @import("literals.zig");
@@ -44,29 +44,25 @@ const sequences_compress = @import("sequences_compress.zig");
 const split_compress = @import("split_compress.zig");
 const xxh64 = @import("xxh64.zig");
 
-/// The one-shot encoder: `compress`, `maxCompressedLength`, and their
-/// options.
-pub const encode = @import("encode.zig");
-
 /// The one-shot decoder: `decompress` and its error set, plus the layer
 /// namespaces it is built from (`frame`, `block`, `literals`, `sequences`,
 /// `fse`, and `window`).
 pub const decode = @import("decode.zig");
-
-/// The streaming decoder: an `Io.Reader` that decompresses one Zstandard
-/// frame, the caller-owned window buffer `Reader.Buffer`, and the
-/// `streamFrame` and `streamAll` pumps.
-pub const Reader = @import("Reader.zig");
-
-/// The streaming encoder: an `Io.Writer` that compresses into one Zstandard
-/// frame, the caller-owned `Writer.Buffer`, and the `streamAll` and
-/// `streamAllAlloc` pumps.
-pub const Writer = @import("Writer.zig");
-
 /// A parsed dictionary (RFC 8878 §5): `parse` reads the formatted form,
 /// `initRaw` takes format-free content. The value is handed to either
 /// direction and borrows the caller's bytes.
 pub const Dictionary = @import("Dictionary.zig");
+/// The one-shot encoder: `compress`, `maxCompressedLength`, and their
+/// options.
+pub const encode = @import("encode.zig");
+/// The streaming decoder: an `Io.Reader` that decompresses one Zstandard
+/// frame, the caller-owned window buffer `Reader.Buffer`, and the
+/// `streamFrame` and `streamAll` pumps.
+pub const Reader = @import("Reader.zig");
+/// The streaming encoder: an `Io.Writer` that compresses into one Zstandard
+/// frame, the caller-owned `Writer.Buffer`, and the `streamAll` and
+/// `streamAllAlloc` pumps.
+pub const Writer = @import("Writer.zig");
 
 test {
     _ = bits;

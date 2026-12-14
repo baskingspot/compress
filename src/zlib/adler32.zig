@@ -18,14 +18,14 @@
 //! algorithm).
 
 const std = @import("std");
-const testing = std.testing;
 const Adler32 = std.hash.Adler32;
+const testing = std.testing;
 
 const fastmem = @import("fastmem");
 
 const flate = @import("../flate/root.zig");
-const common = @import("common.zig");
 const repeat = @import("../repeat.zig");
+const common = @import("common.zig");
 const readInt = common.readInt;
 
 /// §8.2's prime modulus.

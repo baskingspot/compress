@@ -16,19 +16,20 @@
 //! Format: docs/specs/rfc8878-zstd.txt
 
 const std = @import("std");
+const assert = std.debug.assert;
+const print = std.debug.print;
 const Io = std.Io;
 const mem = std.mem;
-const assert = std.debug.assert;
-const testing = std.testing;
 const DefaultPrng = std.Random.DefaultPrng;
-const print = std.debug.print;
+const testing = std.testing;
 
 const fastmem = @import("fastmem");
 
 const internal = @import("../internal/root.zig");
-const sentinel = internal.sentinel;
 const State = internal.reader.State;
 const VTable = internal.reader.VTable;
+const sentinel = internal.sentinel;
+const repeat = @import("../repeat.zig");
 const block = @import("block.zig");
 const common = @import("common.zig");
 const readInt = common.readInt;
@@ -38,7 +39,6 @@ const Dictionary = @import("Dictionary.zig");
 const frame = @import("frame.zig");
 const golden = @import("golden.zig");
 const xxh64 = @import("xxh64.zig");
-const repeat = @import("../repeat.zig");
 
 /// The block staging room `Buffer(window_len)` adds on top of the serving
 /// region: one block's whole content, staged because both backwards

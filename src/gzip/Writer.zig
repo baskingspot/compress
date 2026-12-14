@@ -15,29 +15,30 @@
 //! Format: docs/specs/rfc1952-gzip.txt
 
 const std = @import("std");
-const Io = std.Io;
-const testing = std.testing;
-const DefaultPrng = std.Random.DefaultPrng;
 const print = std.debug.print;
+const Io = std.Io;
+const DefaultPrng = std.Random.DefaultPrng;
+const testing = std.testing;
 
 const fastmem = @import("fastmem");
 
 const flate = @import("../flate/root.zig");
-const repeat = @import("../repeat.zig");
-/// The caller-provided buffer: flate's `Writer.Buffer`, re-exported, 426,636
-/// bytes (the window and a block's scratch). gzip adds no buffer of its own.
-pub const Buffer = flate.Writer.Buffer;
 const internal = @import("../internal/root.zig");
-const sentinel = internal.sentinel;
 const container = internal.container;
 /// Whether the fixed header has reached `output`. The header is lazy: the
 /// first call that can emit a byte (a write that fills the buffer, a flush, or
 /// `finish`) writes it first.
 const Header = container.Header;
+const sentinel = internal.sentinel;
+const repeat = @import("../repeat.zig");
 const decode = @import("decode.zig");
 const encode = @import("encode.zig");
 const framing = @import("framing.zig");
 const golden = @import("golden.zig");
+
+/// The caller-provided buffer: flate's `Writer.Buffer`, re-exported, 426,636
+/// bytes (the window and a block's scratch). gzip adds no buffer of its own.
+pub const Buffer = flate.Writer.Buffer;
 
 const Writer = @This();
 

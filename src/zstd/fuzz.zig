@@ -3762,7 +3762,7 @@ test "zstd fuzz: writer machinery" {
 /// `maxCompressedLength` must cover it on every size, or the encoder has an
 /// input it cannot encode at its own bound.
 fn rawWorstCase(source_len: usize) usize {
-    const params = match_compress.Params.forSource(1, source_len);
+    const params: match_compress.Params = .forSource(1, source_len);
     const block_size = block_compress.blockSize(params);
     const single_segment = (@as(u64, 1) << params.window_log) >= source_len;
     const fcs_len: usize = if (source_len < 256)

@@ -16,17 +16,17 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
-const testing = std.testing;
 const DefaultPrng = std.Random.DefaultPrng;
+const testing = std.testing;
 
 const fastmem = @import("fastmem");
 
+const repeat = @import("../repeat.zig");
 const common = @import("common.zig");
 const readInt = common.readInt;
 const writeInt = common.writeInt;
 const decode = @import("decode.zig");
 const golden = @import("golden.zig");
-const repeat = @import("../repeat.zig");
 
 /// Largest input `compressBlock` accepts. This is the reference LZ4 maximum,
 /// chosen so `maxCompressedLength` also fits a 32-bit `usize`.

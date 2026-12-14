@@ -34,18 +34,19 @@ const fastmem = @import("fastmem");
 
 const internal = @import("../internal/root.zig");
 const block = @import("block.zig");
+const common = @import("common.zig");
 const dfast_compress = @import("dfast_compress.zig");
 const Dictionary = @import("Dictionary.zig");
-/// `§3.1.1.2.4` — Block_Maximum_Size's 128 KiB ceiling: the encoder's block
-/// size, and the bound its scratch sizes from.
-pub const max_block_size = block.max_block_size;
-const common = @import("common.zig");
 const literals = @import("literals.zig");
 const literals_compress = @import("literals_compress.zig");
 const match_compress = @import("match_compress.zig");
 const sequences = @import("sequences.zig");
 const sequences_compress = @import("sequences_compress.zig");
 const xxh64 = @import("xxh64.zig");
+
+/// `§3.1.1.2.4` — Block_Maximum_Size's 128 KiB ceiling: the encoder's block
+/// size, and the bound its scratch sizes from.
+pub const max_block_size = block.max_block_size;
 
 /// The largest sequence count one block can carry: every match is at least
 /// `min_match_length` bytes, so `max_block_size / 3 + 1` sequences cover the

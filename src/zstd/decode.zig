@@ -20,28 +20,29 @@ const testing = std.testing;
 
 const internal = @import("../internal/root.zig");
 const repeat = @import("../repeat.zig");
+const common = @import("common.zig");
+const golden = @import("golden.zig");
+
 /// The block layer (`§3.1.1.2`): the Block_Header, the four Block_Types, and
 /// the per-block decode.
 pub const block = @import("block.zig");
 /// `§3.1.1.2.4` — "128 KB": Block_Maximum_Size's ceiling. A frame's own
 /// bound is `min(Window_Size, this)`.
 pub const max_block_size = block.max_block_size;
-const common = @import("common.zig");
 /// A parsed dictionary (§5), the value both directions take.
 pub const Dictionary = @import("Dictionary.zig");
 /// The frame layer (`§3.1`): the Magic_Number, the Frame_Header, the block
 /// chain, the checksum trailer, and skippable frames.
 pub const frame = @import("frame.zig");
-/// `§3.1.1.1.2`'s Window_Size arithmetic.
-pub const window = frame.window;
 /// The errors `decompress` returns: `frame.Error`, name for name. It covers
 /// the frame header's, the block layer's, and the literals and sequences
 /// layers' errors.
 pub const DecompressError = frame.Error;
+/// `§3.1.1.1.2`'s Window_Size arithmetic.
+pub const window = frame.window;
 /// The FSE tables (`§4.1`), shared by the sequences section and the Huffman
 /// weights.
 pub const fse = @import("fse.zig");
-const golden = @import("golden.zig");
 /// The literals section (`§3.1.1.3.1`) and its Huffman streams.
 pub const literals = @import("literals.zig");
 /// The sequences section (`§3.1.1.3.2`) and Sequence Execution

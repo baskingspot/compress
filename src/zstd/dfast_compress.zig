@@ -37,36 +37,35 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
-const testing = std.testing;
 const DefaultPrng = std.Random.DefaultPrng;
+const testing = std.testing;
 
 const fastmem = @import("fastmem");
 
 const match_compress = @import("match_compress.zig");
-const Params = match_compress.Params;
-const DictParams = match_compress.DictParams;
-const Store = match_compress.Store;
 const count = match_compress.count;
 const countTwoSegments = match_compress.countTwoSegments;
+const DictParams = match_compress.DictParams;
+/// `HASH_READ_SIZE` (`zstd_compress_internal.h:33`): the bytes a hash reads
+/// and the scan loop's trailing margin.
+const hash_read_size: usize = match_compress.hash_read_size;
 const hashAt = match_compress.hashAt;
 const hashAtWidth = match_compress.hashAtWidth;
 const indexOverlapCheck = match_compress.indexOverlapCheck;
 const maxLoadedContent = match_compress.maxLoadedContent;
+const Params = match_compress.Params;
 const read32 = match_compress.read32;
 const read32Virtual = match_compress.read32Virtual;
 const read64 = match_compress.read64;
 const read64At = match_compress.read64At;
 const short_cache_tag_bits = match_compress.short_cache_tag_bits;
+const Store = match_compress.Store;
 const tagsMatch = match_compress.tagsMatch;
 const writeTaggedIndex = match_compress.writeTaggedIndex;
 const sequences_compress = @import("sequences_compress.zig");
 
 /// `§3.1.1.3.2.1.1` — the shortest match a sequence can carry.
 pub const min_match_length: u32 = match_compress.min_match_length;
-
-/// `HASH_READ_SIZE` (`zstd_compress_internal.h:33`): the bytes a hash reads
-/// and the scan loop's trailing margin.
-const hash_read_size: usize = match_compress.hash_read_size;
 
 /// `kSearchStrength` (`zstd_compress_internal.h:32`): dfast's scan
 /// accelerates by one byte every `1 << kSearchStrength` unmatched bytes —
@@ -1417,22 +1416,22 @@ test "the level-3 rows carry the class's widths" {
     // four size classes, the window's shrink to the source, the hash and
     // chain clamps to that window, and the floor at 10. The chain log is the
     // level's addition to the level-1 `Params`.
-    const small = Params.forSource(3, 100);
+    const small: Params = .forSource(3, 100);
     try testing.expectEqual(@as(u6, 10), small.window_log);
     try testing.expectEqual(@as(u6, 8), small.hash_log);
     try testing.expectEqual(@as(u6, 7), small.chain_log);
     try testing.expectEqual(@as(u3, 4), small.mls);
-    const mid = Params.forSource(3, 32768);
+    const mid: Params = .forSource(3, 32768);
     try testing.expectEqual(@as(u6, 15), mid.window_log);
     try testing.expectEqual(@as(u6, 16), mid.hash_log);
     try testing.expectEqual(@as(u6, 15), mid.chain_log);
     try testing.expectEqual(@as(u3, 5), mid.mls);
-    const medium = Params.forSource(3, 200000);
+    const medium: Params = .forSource(3, 200000);
     try testing.expectEqual(@as(u6, 18), medium.window_log);
     try testing.expectEqual(@as(u6, 16), medium.hash_log);
     try testing.expectEqual(@as(u6, 16), medium.chain_log);
     try testing.expectEqual(@as(u3, 4), medium.mls);
-    const big = Params.forSource(3, 600000);
+    const big: Params = .forSource(3, 600000);
     try testing.expectEqual(@as(u6, 20), big.window_log);
     try testing.expectEqual(@as(u6, 17), big.hash_log);
     try testing.expectEqual(@as(u6, 16), big.chain_log);

@@ -13,13 +13,13 @@
 //! Format: docs/specs/rfc1951-deflate.txt
 
 const std = @import("std");
-
 const testing = std.testing;
+
+/// One-shot decompression: `decompress` and its error set, `DecompressError`.
+pub const decode = @import("decode.zig");
 /// One-shot compression: `compress`, `maxCompressedLength`, and the encoder's
 /// `Options` and `Level`.
 pub const encode = @import("encode.zig");
-/// One-shot decompression: `decompress` and its error set, `DecompressError`.
-pub const decode = @import("decode.zig");
 /// A decompressing `Io.Reader` over a raw deflate stream. Make one with
 /// `Reader.init` and read through `&r.reader`; it returns `error.EndOfStream`
 /// once the final block's output has been consumed. The caller provides the

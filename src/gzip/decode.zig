@@ -11,29 +11,32 @@
 //! Format: docs/specs/rfc1952-gzip.txt
 
 const std = @import("std");
+const assert = std.debug.assert;
+const print = std.debug.print;
 const mem = std.mem;
 const testing = std.testing;
-const assert = std.debug.assert;
 
-const print = std.debug.print;
 const fastmem = @import("fastmem");
 
 const internal = @import("../internal/root.zig");
-const sentinel = internal.sentinel;
 const container = internal.container;
+const sentinel = internal.sentinel;
+const repeat = @import("../repeat.zig");
 const common = @import("common.zig");
 const readInt = common.readInt;
 const writeInt = common.writeInt;
 const crc32 = @import("crc32.zig");
 const encode = @import("encode.zig");
-const repeat = @import("../repeat.zig");
+const framing = @import("framing.zig");
+const golden = @import("golden.zig");
+const Reader = @import("Reader.zig");
+
 /// The fixed header's length, 10 bytes (RFC 1952 §2.3.1). Defined in
 /// `encode.zig` and re-exported so decoder-side code need not reach across
 /// namespaces.
 pub const header_len = encode.header_len;
 /// The trailer's length, 8 bytes: CRC32 and ISIZE (RFC 1952 §2.3.1).
 pub const trailer_len = encode.trailer_len;
-const framing = @import("framing.zig");
 /// The errors `decompress` can return: flate's `DecompressError` (a malformed
 /// or truncated deflate body, or `BufferTooSmall` when the decoded member does
 /// not fit `target`) plus these:
@@ -46,8 +49,6 @@ const framing = @import("framing.zig");
 /// - `WrongSize`: the ISIZE in the trailer does not match the decoded length
 ///   mod 2^32.
 pub const DecompressError = framing.DecompressError;
-const golden = @import("golden.zig");
-const Reader = @import("Reader.zig");
 
 /// The longest FNAME or FCOMMENT the parser accepts, in bytes including the
 /// NUL terminator. RFC 1952 sets no limit; 512 is the limit Go's reader uses.

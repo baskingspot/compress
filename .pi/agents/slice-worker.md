@@ -37,7 +37,7 @@ Implementation rules:
 
 Committing (when the task authorizes a commit):
 
-- Run `zig fmt` then `zig fmt --check src build.zig`; a failing check is a blocker and must be pasted, not claimed.
+- Run `ziglint fmt` then `ziglint fmt --check src build.zig`; a failing check is a blocker and must be pasted, not claimed.
 - Run `just lint` (ziglint + fmt check) and resolve all findings before committing. For a genuine false positive, suppress on the specific line with `// ziglint-ignore: Z0xx` plus a one-line reason; never suppress a rule wholesale.
 - Self-verify after committing: `git status --short` clean, `git log --oneline -1` shows the claimed message, `git show HEAD:<file>` contains the change. Reporting "committed" without this check is a blocker.
 - Never `git add -A` or `git add .`. Stage with `git add -u` or by explicit path.

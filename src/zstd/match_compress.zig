@@ -33,18 +33,18 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
-const testing = std.testing;
 const DefaultPrng = std.Random.DefaultPrng;
+const testing = std.testing;
 const builtin = @import("builtin");
 
 const fastmem = @import("fastmem");
 
 const internal = @import("../internal/root.zig");
-
 const common = @import("common.zig");
 const readInt = common.readInt;
 const sequences = @import("sequences.zig");
 const sequences_compress = @import("sequences_compress.zig");
+
 /// `§3.1.1.3.2.1.1` — the shortest match a sequence can carry (Table 17's
 /// code 0 baseline). The finder's 4-byte verification keeps every match at
 /// or above this.
@@ -458,7 +458,7 @@ fn dictAndWindowLog(window_log: u6, source_len: usize, dict_size: usize) u6 {
 /// (`ZSTD_adjustCParams_internal` with the source size, before its floor) —
 /// the dictionary's widths, in the C's own order.
 pub fn forSourceAttached(level: u8, source_len: usize, dict: DictParams) Params {
-    const plain = Params.forSource(level, source_len);
+    const plain: Params = .forSource(level, source_len);
     const adjusted_window_log = @min(dict.window_log, nextPow2Log(source_len));
     return .{
         .level = level,
@@ -600,21 +600,10 @@ pub fn fillDictTable(table: *DictTable, content: []const u8, params: DictParams)
     }
 }
 
-/// The 4 bytes at virtual index `index`: the dictionary's content below
-/// `dict_len`, the source at or above it. Callers guard the read with
-/// `indexOverlapCheck` so it never straddles the boundary.
-pub inline fn read32At(dict: []const u8, source: []const u8, index: usize) u32 {
-    if (index < dict.len) {
-        assert(index + 4 <= dict.len);
-        return read32(dict, index);
-    }
-    assert(index - dict.len + 4 <= source.len);
-    return read32(source, index - dict.len);
-}
-
 /// The 8 bytes at virtual index `index`: the dictionary's content below its
 /// length, the source at or above it. The caller keeps the read inside one
 /// region.
+// ziglint-ignore: Z037 -- pub inline fn is public; the rule misses the inline modifier
 pub inline fn read64At(dict: []const u8, source: []const u8, index: usize) u64 {
     if (index < dict.len) {
         assert(index + 8 <= dict.len);

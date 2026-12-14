@@ -11,8 +11,8 @@
 //! Format: docs/specs/lz4-block-format.md, "Compressed block format".
 
 const std = @import("std");
-const testing = std.testing;
 const math = std.math;
+const testing = std.testing;
 
 const fastmem = @import("fastmem");
 

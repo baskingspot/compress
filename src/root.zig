@@ -6,8 +6,8 @@
 //! with `src/internal/`.
 
 const std = @import("std");
-
 const testing = std.testing;
+
 /// brotli (RFC 7932): one-shot `encode.compress` and `decode.decompress`, and
 /// the streaming `Reader` and `Writer`. Caller-owned buffers, no heap
 /// allocation. API: `src/brotli/README.md`. Format:

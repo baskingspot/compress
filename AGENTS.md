@@ -138,12 +138,12 @@ it before you change a kernel or make a performance claim.
   you use it.
 - No version shims: one compiler means a call site spells the 0.17 API
   directly (the CRC catalogue's names, `field_names`/`field_types`,
-  `error_set.error_names`), and `zig fmt` rewrites
+  `error_set.error_names`), and `ziglint fmt` rewrites
   `@intFromEnum`/`@enumFromInt` to `@backingInt`/`@fromBackingInt`, so spell
   those. `**` is gone; `src/repeat.zig` stands in for it.
 - The flake is the environment. A missing tool goes in `flake.nix`; do not
-  install it globally. `ziglint-0-17` points the deprecation rule at the
-  supported std, so `just lint` is a 0.17 lint.
+  install it globally. `ziglint` comes from the 0.17 shell's toolchain and
+  reads the std that `zig env` names, so `just lint` is a 0.17 lint.
 
 ## Disk discipline
 
@@ -187,13 +187,13 @@ onto a nearly-full disk):
 - `just ci`: what a local run needs: `just check`, `just lint`,
   `just check-baseline`, the bench harness check, and the docs build. It never
   runs a target outside the support tier; CI adds the best-effort lanes.
-- `just lint`: `ziglint-0-17` over `.ziglint.zon` paths, `zig fmt --check`
+- `just lint`: `ziglint` over `.ziglint.zon` paths, `ziglint fmt --check`
   over `src/`, `build.zig`, `demo/`, `examples/`, `bench/`, and
   `docs/examples/`, the README's Zig samples type-checked
   (`scripts/check_readme_fences.py`), `uvx ruff`/`uvx ty` over `scripts/`,
   and `nix fmt`, `oxfmt`, `actionlint`, `zizmor`, and `just --fmt` over the
   rest. Run it before you call Zig work done.
-- `just fmt`: apply `zig fmt` to the same Zig paths.
+- `just fmt`: apply `ziglint fmt` to the same Zig paths.
 - `just check-baseline`: cross-target `zig build check` on the support tier
   only, `x86_64-linux`, `aarch64-linux`, and `aarch64-macos`.
 - `just check-target <target>`: compile the test binary for any target without

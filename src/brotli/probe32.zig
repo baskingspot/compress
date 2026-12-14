@@ -14,13 +14,11 @@
 //! on failure.
 
 const std = @import("std");
+const print = std.debug.print;
 const Io = std.Io;
 
-const fastmem = @import("fastmem");
-
 const brotli = @import("compress").brotli;
-
-const print = std.debug.print;
+const fastmem = @import("fastmem");
 
 /// `§9.2` — one metadata meta-block's payload: skipped, never output, never
 /// window, never literal context.

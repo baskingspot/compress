@@ -21,8 +21,8 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
-const testing = std.testing;
 const DefaultPrng = std.Random.DefaultPrng;
+const testing = std.testing;
 
 const fastmem = @import("fastmem");
 
@@ -649,7 +649,7 @@ test "buildTable's codes are the decoder's table, symbol for symbol" {
     for (0..60) |_| {
         const length = random.uintLessThan(usize, source.len - 1) + 2;
         for (source[0..length]) |*byte| byte.* = random.uintLessThan(u8, 40);
-        const histogram = Histogram.count(source[0..length]);
+        const histogram: Histogram = .count(source[0..length]);
         const table = buildTable(&histogram, @intCast(length)) catch continue;
         // The description through the decoder's reader: the weights and the
         // completion's implied last symbol must come back.

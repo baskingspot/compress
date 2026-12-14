@@ -72,7 +72,7 @@ Apply when they match. Skip silently when they don't.
 - **Never invent rules.** Off-checklist oddness is left alone.
 - **Skip on ambiguity.** If mechanical application could introduce a defect, mark `manual-fix-needed` with one sentence instead.
 - **Verify each batch.** Run `git diff -- <file>` on touched files and confirm the diff matches the checklist only.
-- **Run `zig fmt --check src build.zig` and `ziglint` after applying**; a finding your edit introduced gets fixed by you before reporting.
+- **Run `ziglint fmt --check src build.zig` and `ziglint` after applying**; a finding your edit introduced gets fixed by you before reporting.
 - **Do not commit or push.** Edit only; staging is the caller's call.
 - **Scope per run.** The caller names files, a directory, or a diff range. Operate within it.
 - **One file at a time when rewriting imports**, so the file stays parseable after each step.

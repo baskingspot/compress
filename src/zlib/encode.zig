@@ -23,28 +23,29 @@ const testing = std.testing;
 
 const internal = @import("../internal/root.zig");
 const sentinel = internal.sentinel;
+const repeat = @import("../repeat.zig");
 const adler32 = @import("adler32.zig");
 const common = @import("common.zig");
 const readInt = common.readInt;
 const writeInt = common.writeInt;
 const decode = @import("decode.zig");
 const framing = @import("framing.zig");
-const repeat = @import("../repeat.zig");
-/// Encoder configuration. `.{}` is the default: level 1. The level also
-/// selects the header's FLEVEL bits (`flgFor`).
-pub const Options = framing.Options;
-/// The compression levels this encoder takes (flate's, re-exported).
-pub const Level = framing.Level;
-/// How the lazy levels weigh short matches (flate's, re-exported).
-pub const Strategy = framing.Strategy;
-/// RFC 1950 §2.2 — the header's length: CMF and FLG.
-pub const header_len = framing.header_len;
+const golden = @import("golden.zig");
+
 /// RFC 1950 §2.2 — the DICTID's length, behind a set FDICT flag: the
 /// dictionary's Adler-32, most-significant byte first.
 pub const dict_id_len = framing.dict_id_len;
+/// RFC 1950 §2.2 — the header's length: CMF and FLG.
+pub const header_len = framing.header_len;
+/// The compression levels this encoder takes (flate's, re-exported).
+pub const Level = framing.Level;
+/// Encoder configuration. `.{}` is the default: level 1. The level also
+/// selects the header's FLEVEL bits (`flgFor`).
+pub const Options = framing.Options;
+/// How the lazy levels weigh short matches (flate's, re-exported).
+pub const Strategy = framing.Strategy;
 /// RFC 1950 §2.2 — the trailer's length: ADLER32.
 pub const trailer_len = framing.trailer_len;
-const golden = @import("golden.zig");
 
 /// The emitted CMF: CM = 8 ("deflate", `§2.2`) in the low four bits, CINFO = 7
 /// (a 32-KiB window: CINFO is "the base-2 logarithm of the LZ77 window size,

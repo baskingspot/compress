@@ -7,6 +7,7 @@
 //! `internal.int.little`'s, bound here.
 
 const mem = @import("std").mem;
+
 const internal = @import("../internal/root.zig");
 
 /// Reads an integer from memory with bit count specified by T.
@@ -14,7 +15,6 @@ const internal = @import("../internal/root.zig");
 /// This function cannot fail and cannot cause undefined behavior.
 /// Forces little-endianness.
 pub const readInt = internal.int.little.readInt;
-
 /// Writes an integer to memory, storing it in twos-complement.
 /// This function always succeeds, has defined behavior for all inputs, but
 /// the integer bit width must be divisible by 8.

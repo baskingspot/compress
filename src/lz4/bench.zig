@@ -11,10 +11,9 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const DefaultPrng = std.Random.DefaultPrng;
 
-const fastmem = @import("fastmem");
-
-const testingx = @import("testingx");
 const lz4 = @import("compress").lz4;
+const fastmem = @import("fastmem");
+const testingx = @import("testingx");
 
 pub fn benchmarkMain(b: *testingx.B) !void {
     try b.add("Compress", benchmarkCompress);

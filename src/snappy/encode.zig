@@ -20,18 +20,18 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
-const testing = std.testing;
 const DefaultPrng = std.Random.DefaultPrng;
+const testing = std.testing;
 
 const fastmem = @import("fastmem");
 
-const common = @import("common.zig");
-const uvarintSize = common.uvarintSize;
-const writeUvarint = common.writeUvarint;
-const readInt = common.readInt;
-const writeInt = common.writeInt;
-const decode = @import("decode.zig");
 const repeat = @import("../repeat.zig");
+const common = @import("common.zig");
+const readInt = common.readInt;
+const uvarintSize = common.uvarintSize;
+const writeInt = common.writeInt;
+const writeUvarint = common.writeUvarint;
+const decode = @import("decode.zig");
 
 /// Upper bound on the size of `compressBlock`'s output for `input_len` bytes of
 /// input: the length varint, the input itself, and one tag byte per 60 input

@@ -15,19 +15,19 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
-const testing = std.testing;
 const DefaultPrng = std.Random.DefaultPrng;
+const testing = std.testing;
 
 const fastmem = @import("fastmem");
 
 const internal = @import("../internal/root.zig");
 const block = @import("block.zig");
 const block_compress = @import("block_compress.zig");
-const dfast_compress = @import("dfast_compress.zig");
-const Dictionary = @import("Dictionary.zig");
 const common = @import("common.zig");
 const writeInt = common.writeInt;
 const decode = @import("decode.zig");
+const dfast_compress = @import("dfast_compress.zig");
+const Dictionary = @import("Dictionary.zig");
 const frame = @import("frame.zig");
 const golden = @import("golden.zig");
 const literals = @import("literals.zig");

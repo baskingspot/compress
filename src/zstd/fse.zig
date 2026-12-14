@@ -105,7 +105,7 @@ pub fn readDescription(
 ) Error!Description {
     assert(symbol_value_max < symbol_count_max);
     assert(accuracy_log_cap <= accuracy_log_max);
-    var reader = bits.ForwardReader.init(source);
+    var reader: bits.ForwardReader = .init(source);
 
     // §4.1.1 — "If low4bits designates the lowest 4 bits of the first byte,
     // then Accuracy_Log = low4bits + 5."
@@ -569,7 +569,7 @@ test "State walks a table from the stream's end" {
     const counts = [_]i16{ 16, 16 };
     const table = buildTable(&counts, 5);
     var reader = try bits.BackwardReader.init(&.{ 0x15, 0x04 });
-    var state = State.init(&reader, &table);
+    var state: State = .init(&reader, &table);
     const expected_states = [_]u16{ 0, 1, 2, 5, 6, 9 };
     const expected_symbols = [_]u8{ 0, 0, 0, 0, 0, 1 };
     for (

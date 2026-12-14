@@ -22,7 +22,6 @@ const std = @import("std");
 const assert = std.debug.assert;
 
 const fastmem = @import("fastmem");
-
 const fixtures = @import("fixtures");
 
 const repeat = @import("../repeat.zig");

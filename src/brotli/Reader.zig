@@ -15,8 +15,8 @@
 //! Format: docs/specs/rfc7932-brotli.txt. API: README.md.
 
 const std = @import("std");
-const Io = std.Io;
 const assert = std.debug.assert;
+const Io = std.Io;
 const testing = std.testing;
 
 const fastmem = @import("fastmem");
@@ -24,12 +24,12 @@ const fastmem = @import("fastmem");
 const internal = @import("../internal/root.zig");
 const State = internal.reader.State;
 const VTable = internal.reader.VTable;
+const repeat = @import("../repeat.zig");
 const bits = @import("bits.zig");
 const command = @import("command.zig");
 const decode = @import("decode.zig");
 const frame = @import("frame.zig");
 const golden = @import("golden.zig");
-const repeat = @import("../repeat.zig");
 
 /// The caller-owned decode buffer: the history ring plus the meta-block
 /// header arena. `window_wbits` is 10..24 (`§9.1`), and `init` reads the

@@ -4,18 +4,18 @@
 //! independently constructed expected output and a decode-overrun sentinel.
 
 const std = @import("std");
-const testing = std.testing;
 const print = std.debug.print;
+const testing = std.testing;
 
 const fastmem = @import("fastmem");
 
 const internal = @import("../internal/root.zig");
 const sentinel = internal.sentinel;
-const decode = @import("decode.zig");
-const decompressBlock = decode.decompressBlock;
+const repeat = @import("../repeat.zig");
 const common = @import("common.zig");
 const readInt = common.readInt;
-const repeat = @import("../repeat.zig");
+const decode = @import("decode.zig");
+const decompressBlock = decode.decompressBlock;
 
 const guard_len = 256;
 

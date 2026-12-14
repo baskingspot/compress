@@ -16,20 +16,19 @@
 //! Every decode here is checked with the sentinel overrun rule (`checkDecode`).
 
 const std = @import("std");
-const testing = std.testing;
 const assert = std.debug.assert;
-
-const Allocator = std.mem.Allocator;
 const print = std.debug.print;
+const Allocator = std.mem.Allocator;
+const testing = std.testing;
 
 const fastmem = @import("fastmem");
+const fixtures = @import("fixtures");
 
 const internal = @import("../internal/root.zig");
-const fixtures = @import("fixtures");
 const sentinel = internal.sentinel;
+const repeat = @import("../repeat.zig");
 const Checksum = @import("Checksum.zig");
 const decode = @import("decode.zig");
-const repeat = @import("../repeat.zig");
 const decompress = decode.decompress;
 const DecompressError = decode.DecompressError;
 

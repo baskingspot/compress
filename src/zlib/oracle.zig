@@ -15,10 +15,10 @@
 //! when one is given. Exit 1 on a codec error, with the error name on stderr.
 
 const std = @import("std");
-const Io = std.Io;
 const print = std.debug.print;
-
+const Io = std.Io;
 const Allocator = std.mem.Allocator;
+
 const zlib = @import("compress").zlib;
 
 /// Cap on the stream the harness will read into memory.

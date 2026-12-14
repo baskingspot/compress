@@ -1237,14 +1237,6 @@ const EncodeStorage = struct {
     writer22: Writer.DefaultBuffer = undefined,
 };
 
-fn writerBufferFor(comptime wbits: usize, storage: *EncodeStorage) *Writer.Buffer(wbits) {
-    return switch (wbits) {
-        10 => &storage.writer10,
-        16 => &storage.writer16,
-        else => &storage.writer22,
-    };
-}
-
 const SourceOp = enum {
     /// A slice of a golden vector's model bytes: real structure, so the
     /// matcher finds copies and the literal tree is not uniform.
@@ -2592,7 +2584,7 @@ test "brotli fuzz: the ring wraps and the walk refuses a bad tail" {
     // The contiguous-read cap: a request past the ring's room at the read
     // position is `StreamTooLong`, never an assert (std's own `rebase`
     // asserts here).
-    var cap_in: Io.Reader = .fixed(golden.cli_small_window.bytes);
+    var cap_in: Io.Reader = .fixed(stream);
     var r4: Reader = .init(10, &cap_in, &storage.ring10);
     _ = try r4.reader.peek(4);
     try testing.expectError(error.ReadFailed, r4.reader.peek(storage.ring10.ring.len + 1));

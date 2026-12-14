@@ -8,8 +8,8 @@
 //! `error.WriteFailed`.
 
 const std = @import("std");
-const Io = std.Io;
 const assert = std.debug.assert;
+const Io = std.Io;
 
 const fastmem = @import("fastmem");
 

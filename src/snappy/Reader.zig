@@ -17,17 +17,18 @@
 //! `error.ReadFailed` with `err` set to `StreamTooLong`. Nothing is allocated.
 
 const std = @import("std");
-const Io = std.Io;
 const assert = std.debug.assert;
-const testing = std.testing;
-const DefaultPrng = std.Random.DefaultPrng;
 const print = std.debug.print;
+const Io = std.Io;
+const DefaultPrng = std.Random.DefaultPrng;
+const testing = std.testing;
 
 const fastmem = @import("fastmem");
 
 const internal = @import("../internal/root.zig");
-const VTable = internal.reader.VTable;
 const State = internal.reader.State;
+const VTable = internal.reader.VTable;
+const repeat = @import("../repeat.zig");
 const common = @import("common.zig");
 const readInt = common.readInt;
 const writeInt = common.writeInt;
@@ -36,7 +37,6 @@ const decode = @import("decode.zig");
 const encode = @import("encode.zig");
 const golden = @import("golden.zig");
 const Writer = @import("Writer.zig");
-const repeat = @import("../repeat.zig");
 
 /// The caller-provided buffer: the decoded serving region plus the
 /// chunk-payload staging region.

@@ -25,7 +25,6 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
-
 const testing = std.testing;
 
 const fastmem = @import("fastmem");

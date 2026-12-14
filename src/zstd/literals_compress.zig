@@ -30,11 +30,11 @@ const testing = std.testing;
 
 const fastmem = @import("fastmem");
 
+const repeat = @import("../repeat.zig");
+const golden = @import("golden.zig");
 const huff0 = @import("huff0.zig");
 const huff0_compress = @import("huff0_compress.zig");
 const literals = @import("literals.zig");
-const golden = @import("golden.zig");
-const repeat = @import("../repeat.zig");
 
 /// Everything the literals encoder reports. Every Huffman bail-out
 /// (`huff0_compress.Error`) is handled inside `write` by falling back to the
@@ -151,7 +151,7 @@ pub fn write(
         if (largest_total <= suspect_sample_largest_max) return writeRaw(source, target);
     }
 
-    const histogram = huff0_compress.Histogram.count(source);
+    const histogram: huff0_compress.Histogram = .count(source);
     if (histogram.largest == source.len) {
         // "A return value of 1 signals that the alphabet consists of a single
         // symbol": RLE_Mode, or Raw when the one byte does not beat the

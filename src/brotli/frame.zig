@@ -16,11 +16,11 @@ const testing = std.testing;
 
 const fastmem = @import("fastmem");
 
+const internal = @import("../internal/root.zig");
 const bits = @import("bits.zig");
 const context = @import("context.zig");
 const golden = @import("golden.zig");
 const huffman = @import("huffman.zig");
-const internal = @import("../internal/root.zig");
 
 /// Everything the framing layer reports: the bit reader's own refusals, this
 /// layer's names, and the tree and context layers' names. The names match
@@ -444,19 +444,6 @@ fn packSingle(p: *golden.Packer, symbol: u16, alphabet_bits: u5) void {
     p.pack(1, 2);
     p.pack(0, 2);
     p.pack(symbol, alphabet_bits);
-}
-
-/// One block type and one tree per category, NPOSTFIX 0, NDIRECT 0, mode
-/// LSB6 — the head of the hand-built streams that vary only their trees.
-fn packOneBlockHead(p: *golden.Packer) void {
-    p.pack(0, 1); // NBLTYPESL = 1
-    p.pack(0, 1); // NBLTYPESI = 1
-    p.pack(0, 1); // NBLTYPESD = 1
-    p.pack(0, 2); // NPOSTFIX = 0
-    p.pack(0, 4); // NDIRECT = 0
-    p.pack(0, 2); // context mode 0 = LSB6
-    p.pack(0, 1); // NTREESL = 1
-    p.pack(0, 1); // NTREESD = 1
 }
 
 test "stream header: every WBITS value from RFC 7932 §9.1's table" {

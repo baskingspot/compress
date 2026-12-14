@@ -15,13 +15,13 @@
 //! std's CRC-32 stays in the tests as the reference.
 
 const std = @import("std");
-const testing = std.testing;
 const assert = std.debug.assert;
 const std_crc32 = std.hash.crc.@"CRC-32/ISO-HDLC";
+const testing = std.testing;
 
 const flate = @import("../flate/root.zig");
-const common = @import("common.zig");
 const repeat = @import("../repeat.zig");
+const common = @import("common.zig");
 const readInt = common.readInt;
 
 /// The reflected polynomial (§2.3.1's ISO 3309 CRC-32), bit-reversed for the

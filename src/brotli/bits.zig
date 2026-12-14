@@ -11,10 +11,11 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
-const common = @import("common.zig");
 const testing = std.testing;
 
 const fastmem = @import("fastmem");
+
+const common = @import("common.zig");
 
 /// The bit reader's error set. The frame layer composes it with its own
 /// names.
@@ -101,6 +102,7 @@ pub const BitReader = struct {
     /// The prefix-code layer's peek table (`huffman.zig`) reads codes this
     /// way — a code may end before the stream's last byte, whose fill bits
     /// are still zeros on the wire.
+    // ziglint-ignore: Z037 -- pub inline fn is public; the rule misses the inline modifier
     pub inline fn peek(self: *BitReader, n: u6) Error!u32 {
         assert(n <= max_read_bits);
         self.refill();
@@ -130,6 +132,7 @@ pub const BitReader = struct {
     /// maximum length covers the code's bits. Also the byte-granular
     /// drain: unlike `take`, it never refills, so it empties exactly the
     /// buffered bytes.
+    // ziglint-ignore: Z037 -- pub inline fn is public; the rule misses the inline modifier
     pub inline fn takeLoaded(self: *BitReader, n: u6) Error!u32 {
         assert(n <= max_read_bits);
         if (self.bit_count < n) return error.Truncated;

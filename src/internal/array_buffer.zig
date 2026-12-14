@@ -1,10 +1,11 @@
 //! Fixed-capacity buffer backed by an array.
 //!
 //! Useful for building messages or accumulating bytes without heap allocation.
+
 const std = @import("std");
 const assert = std.debug.assert;
-const testing = std.testing;
 const Alignment = std.mem.Alignment;
+const testing = std.testing;
 
 const fastmem = @import("fastmem");
 

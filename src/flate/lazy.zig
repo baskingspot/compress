@@ -26,9 +26,8 @@ const assert = std.debug.assert;
 
 const fastmem = @import("fastmem");
 
-const encode = @import("encode.zig");
 const dynamic = @import("dynamic.zig");
-
+const encode = @import("encode.zig");
 const history_len = encode.history_len;
 const max_match_len = encode.max_match_len;
 

@@ -17,24 +17,25 @@ const testing = std.testing;
 
 const internal = @import("../internal/root.zig");
 const sentinel = internal.sentinel;
+const repeat = @import("../repeat.zig");
 const common = @import("common.zig");
 const readInt = common.readInt;
 const writeInt = common.writeInt;
 const crc32 = @import("crc32.zig");
 const decode = @import("decode.zig");
 const framing = @import("framing.zig");
-const repeat = @import("../repeat.zig");
-/// Encoder configuration. `.{}` is the default: level 1.
-pub const Options = framing.Options;
-/// The compression levels this encoder takes (flate's, re-exported).
-pub const Level = framing.Level;
-/// How the lazy levels weigh short matches (flate's, re-exported).
-pub const Strategy = framing.Strategy;
+const golden = @import("golden.zig");
+
 /// RFC 1952 §2.3 — the fixed header's length.
 pub const header_len = framing.header_len;
+/// The compression levels this encoder takes (flate's, re-exported).
+pub const Level = framing.Level;
+/// Encoder configuration. `.{}` is the default: level 1.
+pub const Options = framing.Options;
+/// How the lazy levels weigh short matches (flate's, re-exported).
+pub const Strategy = framing.Strategy;
 /// RFC 1952 §2.3 — the trailer's length.
 pub const trailer_len = framing.trailer_len;
-const golden = @import("golden.zig");
 
 /// The shared container driver over this module's framing
 /// (`src/internal/container.zig`).

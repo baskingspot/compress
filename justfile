@@ -42,12 +42,12 @@ test-be:
 fuzz LIMIT="10M":
     zig build test -Doptimize=safe -Dfuzz --fuzz={{ LIMIT }}
 
-[doc("Lint Zig, Python, Nix, Markdown, the workflows, and this justfile: ziglint, the ast-grep rules, zig fmt, ruff, ty, nix fmt, oxfmt, actionlint, zizmor, and just --fmt. Also the README's Zig samples, which it type-checks")]
+[doc("Lint Zig, Python, Nix, Markdown, the workflows, and this justfile: ziglint, the ast-grep rules, ziglint fmt, ruff, ty, nix fmt, oxfmt, actionlint, zizmor, and just --fmt. Also the README's Zig samples, which it type-checks")]
 [group("lint")]
 lint:
-    ziglint-0-17
+    ziglint
     baskingspot-lint src
-    zig fmt --check src build.zig demo examples bench docs/examples
+    ziglint fmt --check src build.zig demo examples bench docs/examples
     uv run scripts/check_binary_files.py
     uv run scripts/check_readme_fences_test.py
     uv run scripts/check_readme_fences.py
@@ -63,7 +63,7 @@ lint:
 [doc("Format everything lint checks")]
 [group("lint")]
 fmt:
-    zig fmt src build.zig demo examples bench docs/examples
+    ziglint fmt src build.zig demo examples bench docs/examples
     uvx ruff format --line-length 100 scripts
     nix fmt
     oxfmt README.md AGENTS.md docs/content

@@ -14,31 +14,34 @@
 //! trailer; §2.3 decoder obligations).
 
 const std = @import("std");
+const print = std.debug.print;
 const Io = std.Io;
 const testing = std.testing;
 
-const print = std.debug.print;
 const internal = @import("../internal/root.zig");
-const repeat = @import("../repeat.zig");
-const sentinel = internal.sentinel;
 const container = internal.container;
+const sentinel = internal.sentinel;
+const repeat = @import("../repeat.zig");
+const adler32 = @import("adler32.zig");
+const common = @import("common.zig");
+const readInt = common.readInt;
+const encode = @import("encode.zig");
+const framing = @import("framing.zig");
+const golden = @import("golden.zig");
+const Reader = @import("Reader.zig");
+
 /// Read exactly `target.len` bytes from `input` and consume them, refilling
 /// as needed. Input that ends first is `error.Truncated`; a failing input is
 /// `error.ReadFailed`. This is the shared driver's `container.readExact`,
 /// re-exported because the header and trailer reads are built from it.
 pub const readExact = container.readExact;
-const adler32 = @import("adler32.zig");
-const common = @import("common.zig");
-const readInt = common.readInt;
-const encode = @import("encode.zig");
+pub const dict_id_len = encode.dict_id_len;
 /// RFC 1950 §2.2 — the header is 2 bytes (CMF and FLG), the preset
 /// dictionary's DICTID 4 when FDICT is set, and the trailer 4 (ADLER32).
 /// Defined in `encode.zig` and re-exported here so decoder-side code need not
 /// reach across namespaces.
 pub const header_len = encode.header_len;
-pub const dict_id_len = encode.dict_id_len;
 pub const trailer_len = encode.trailer_len;
-const framing = @import("framing.zig");
 /// Everything `decompress` can return: flate's decode errors (`Truncated`,
 /// `BufferTooSmall`, `InvalidBlockType`, ...) plus this module's: `BadHeader`
 /// (CM is not 8, CINFO is above 7, or FCHECK is wrong; §2.2, §2.3),
@@ -47,8 +50,6 @@ const framing = @import("framing.zig");
 /// and `WrongChecksum` (ADLER32 does not match; §2.3). `BufferTooSmall` means
 /// the stream does not fit in `target`.
 pub const DecompressError = framing.DecompressError;
-const golden = @import("golden.zig");
-const Reader = @import("Reader.zig");
 
 /// The failures `checkHeader` and `checkDictionary` report. Input that ends
 /// inside the header or the DICTID is `Truncated`, reported by the code that

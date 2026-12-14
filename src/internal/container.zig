@@ -62,8 +62,8 @@
 //! `header`.
 
 const std = @import("std");
-const Io = std.Io;
 const assert = std.debug.assert;
+const Io = std.Io;
 
 const lifecycle = @import("reader.zig");
 

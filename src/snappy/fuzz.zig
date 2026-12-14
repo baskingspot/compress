@@ -26,23 +26,23 @@
 //! `Writer.zig`.
 
 const std = @import("std");
-const Io = std.Io;
 const assert = std.debug.assert;
+const Io = std.Io;
+const math = std.math;
 const testing = std.testing;
 const Smith = testing.Smith;
-const math = std.math;
 
 const fastmem = @import("fastmem");
 
 const internal = @import("../internal/root.zig");
 const sentinel = internal.sentinel;
+const repeat = @import("../repeat.zig");
 const common = @import("common.zig");
 const readInt = common.readInt;
 const writeInt = common.writeInt;
 const crc32c = @import("crc32c.zig");
 const decode = @import("decode.zig");
 const encode = @import("encode.zig");
-const repeat = @import("../repeat.zig");
 const block_max: usize = encode.max_block_size;
 const Reader = @import("Reader.zig");
 const Writer = @import("Writer.zig");

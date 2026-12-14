@@ -21,20 +21,22 @@
 //! Format: docs/specs/rfc8878-zstd.txt
 
 const std = @import("std");
+const assert = std.debug.assert;
+const print = std.debug.print;
 const Io = std.Io;
 const mem = std.mem;
-const assert = std.debug.assert;
-const testing = std.testing;
-
-const print = std.debug.print;
 const DefaultPrng = std.Random.DefaultPrng;
+const testing = std.testing;
 
 const fastmem = @import("fastmem");
 
 const internal = @import("../internal/root.zig");
 const sentinel = internal.sentinel;
+const repeat = @import("../repeat.zig");
 const block = @import("block.zig");
 const block_compress = @import("block_compress.zig");
+const common = @import("common.zig");
+const writeInt = common.writeInt;
 const decode = @import("decode.zig");
 const dfast_compress = @import("dfast_compress.zig");
 const Dictionary = @import("Dictionary.zig");
@@ -45,9 +47,6 @@ const match_compress = @import("match_compress.zig");
 const Reader = @import("Reader.zig");
 const sequences_compress = @import("sequences_compress.zig");
 const split_compress = @import("split_compress.zig");
-const common = @import("common.zig");
-const repeat = @import("../repeat.zig");
-const writeInt = common.writeInt;
 
 /// The frame's retained history: `1 << window_log` bytes, the frame's
 /// Window_Size (`§3.1.1.1.2`).

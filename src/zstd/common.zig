@@ -6,6 +6,7 @@
 //! reader, so call sites pass no endianness.
 
 const internal = @import("../internal/root.zig");
+
 /// Reads an integer from memory with bit count specified by T.
 /// The bit count of T must be evenly divisible by 8.
 /// This function cannot fail and cannot cause undefined behavior.

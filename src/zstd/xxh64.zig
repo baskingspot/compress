@@ -15,18 +15,18 @@
 //! frame with `WrongChecksum`. `probe32.zig` runs that case on a 32-bit target.
 
 const std = @import("std");
-const mem = std.mem;
-const rotl = std.math.rotl;
-const testing = std.testing;
 const assert = std.debug.assert;
-const x86 = std.Target.x86;
 const XxHash64 = std.hash.XxHash64;
+const rotl = std.math.rotl;
+const mem = std.mem;
 const DefaultPrng = std.Random.DefaultPrng;
+const x86 = std.Target.x86;
+const testing = std.testing;
 const builtin = @import("builtin");
 
 const internal = @import("../internal/root.zig");
-const repeat = @import("../repeat.zig");
 const ArrayBuffer = internal.array_buffer.ArrayBuffer;
+const repeat = @import("../repeat.zig");
 const readInt = @import("common.zig").readInt;
 
 /// `§3.1.1` — the seed: "a seed of zero".

@@ -13,14 +13,14 @@
 //! Usage and contracts: README.md. Format: docs/specs/rfc1950-zlib.txt
 
 const std = @import("std");
-
 const testing = std.testing;
-/// One-shot compression: `compress` and `maxCompressedLength`, plus the
-/// header and trailer helpers the streaming `Writer` is built from.
-pub const encode = @import("encode.zig");
+
 /// One-shot decompression: `decompress` and `DecompressError`, plus the header
 /// and trailer checks the streaming `Reader` is built from.
 pub const decode = @import("decode.zig");
+/// One-shot compression: `compress` and `maxCompressedLength`, plus the
+/// header and trailer helpers the streaming `Writer` is built from.
+pub const encode = @import("encode.zig");
 /// A decompressing `Io.Reader` over one zlib stream. Read through
 /// `&r.reader`. The clean end is `error.EndOfStream`, reported only after the
 /// trailer checks out; on any failure the interface returns `error.ReadFailed`

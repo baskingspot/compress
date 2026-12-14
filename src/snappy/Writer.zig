@@ -20,16 +20,16 @@
 //! The stream has no end marker; the input's end is the stream's end.
 
 const std = @import("std");
-const Io = std.Io;
 const assert = std.debug.assert;
-
+const Io = std.Io;
 const Allocator = std.mem.Allocator;
-const testing = std.testing;
 const DefaultPrng = std.Random.DefaultPrng;
+const testing = std.testing;
 
 const fastmem = @import("fastmem");
 
 const internal = @import("../internal/root.zig");
+const repeat = @import("../repeat.zig");
 const common = @import("common.zig");
 const readInt = common.readInt;
 const writeInt = common.writeInt;
@@ -38,7 +38,6 @@ const decode = @import("decode.zig");
 const encode = @import("encode.zig");
 const golden = @import("golden.zig");
 const Reader = @import("Reader.zig");
-const repeat = @import("../repeat.zig");
 
 /// The stream identifier chunk every framed stream starts with (`§4.1`).
 pub const identifier = "\xff\x06\x00\x00sNaPpY";

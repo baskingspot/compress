@@ -17,31 +17,32 @@
 //! Format: docs/specs/rfc1950-zlib.txt
 
 const std = @import("std");
-const Io = std.Io;
-const testing = std.testing;
-const DefaultPrng = std.Random.DefaultPrng;
 const print = std.debug.print;
+const Io = std.Io;
+const DefaultPrng = std.Random.DefaultPrng;
+const testing = std.testing;
 
 const fastmem = @import("fastmem");
 
 const flate = @import("../flate/root.zig");
-const repeat = @import("../repeat.zig");
-/// The caller-provided compression buffer: flate's `Writer.Buffer`,
-/// re-exported. 426,636 bytes: the window, one 65535-byte block plus 32 KiB of
-/// match history, and the scratch for emitting a block.
-pub const Buffer = flate.Writer.Buffer;
 const internal = @import("../internal/root.zig");
-const sentinel = internal.sentinel;
 const container = internal.container;
 /// Whether the 2-byte header has reached `output`. It is written lazily, by
 /// the first entry that can emit a byte: a write that drains, a flush, a
 /// rebase, or `finish`.
 const Header = container.Header;
+const sentinel = internal.sentinel;
+const repeat = @import("../repeat.zig");
 const decode = @import("decode.zig");
 const encode = @import("encode.zig");
 const framing = @import("framing.zig");
 const golden = @import("golden.zig");
 const zlib_reader = @import("Reader.zig");
+
+/// The caller-provided compression buffer: flate's `Writer.Buffer`,
+/// re-exported. 426,636 bytes: the window, one 65535-byte block plus 32 KiB of
+/// match history, and the scratch for emitting a block.
+pub const Buffer = flate.Writer.Buffer;
 
 const Writer = @This();
 

@@ -18,33 +18,34 @@
 //! Format: docs/specs/rfc1950-zlib.txt
 
 const std = @import("std");
+const print = std.debug.print;
 const Io = std.Io;
 const mem = std.mem;
-const testing = std.testing;
 const DefaultPrng = std.Random.DefaultPrng;
-const print = std.debug.print;
+const testing = std.testing;
 
 const fastmem = @import("fastmem");
 
 const flate = @import("../flate/root.zig");
-const repeat = @import("../repeat.zig");
-/// The caller-provided decode window: flate's `Reader.Buffer`, re-exported.
-/// 64 KiB (`[2 * history_len]u8`); the last 32 KiB of it is match history.
-pub const Buffer = flate.Reader.Buffer;
 const internal = @import("../internal/root.zig");
-const sentinel = internal.sentinel;
 const State = internal.reader.State;
+const sentinel = internal.sentinel;
+const repeat = @import("../repeat.zig");
 const decode = @import("decode.zig");
 const encode = @import("encode.zig");
 const framing = @import("framing.zig");
+const golden = @import("golden.zig");
+const Writer = @import("Writer.zig");
+
+/// The caller-provided decode window: flate's `Reader.Buffer`, re-exported.
+/// 64 KiB (`[2 * history_len]u8`); the last 32 KiB of it is match history.
+pub const Buffer = flate.Reader.Buffer;
 /// The failure detail recorded in `err` when the interface returns
 /// `error.ReadFailed`: `BadHeader`, `DictionaryRequired`, `DictionaryMismatch`,
 /// and `WrongChecksum` from this module; `Truncated` and flate's other decode
 /// errors; `StreamTooLong` for a contiguous request the window cannot hold;
 /// and `ReadFailed` when the input reader itself failed.
 pub const Error = framing.Error;
-const golden = @import("golden.zig");
-const Writer = @import("Writer.zig");
 
 const Reader = @This();
 

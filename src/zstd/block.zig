@@ -22,13 +22,13 @@ const testing = std.testing;
 const fastmem = @import("fastmem");
 
 const internal = @import("../internal/root.zig");
+const repeat = @import("../repeat.zig");
+const readInt = @import("common.zig").readInt;
 const frame = @import("frame.zig");
 const golden = @import("golden.zig");
 const literals = @import("literals.zig");
-const readInt = @import("common.zig").readInt;
 const sequences = @import("sequences.zig");
 const xxh64 = @import("xxh64.zig");
-const repeat = @import("../repeat.zig");
 
 /// `§3.1.1.2.4` — "128 KB": Block_Maximum_Size's ceiling. A frame's own
 /// bound is `min(Window_Size, this)`, so this is also the largest block any

@@ -16,30 +16,31 @@
 //! Format: docs/specs/rfc1951-deflate.txt
 
 const std = @import("std");
-const Io = std.Io;
 const assert = std.debug.assert;
-const testing = std.testing;
-const DefaultPrng = std.Random.DefaultPrng;
-const math = std.math;
 const print = std.debug.print;
+const Io = std.Io;
+const math = std.math;
+const DefaultPrng = std.Random.DefaultPrng;
+const testing = std.testing;
 
 const fastmem = @import("fastmem");
 
 const internal = @import("../internal/root.zig");
-const repeat = @import("../repeat.zig");
 const sentinel = internal.sentinel;
+const repeat = @import("../repeat.zig");
+const decode = @import("decode.zig");
+const dynamic = @import("dynamic.zig");
+const encode = @import("encode.zig");
+const history_len = encode.history_len;
+const max_block_size = encode.max_block_size;
+const golden = @import("golden.zig");
+const flate_reader = @import("Reader.zig");
+
 /// The checksum hook's type: a container's state plus its byte-fold function
 /// (`Checksum.zig`). It is re-exported here so a container can name it
 /// through this namespace (one type across build modules) and assign it to
 /// `checksum` before the first write.
 pub const Checksum = @import("Checksum.zig");
-const decode = @import("decode.zig");
-const dynamic = @import("dynamic.zig");
-const encode = @import("encode.zig");
-const max_block_size = encode.max_block_size;
-const history_len = encode.history_len;
-const flate_reader = @import("Reader.zig");
-const golden = @import("golden.zig");
 
 /// The caller-provided memory, about 417 KiB: the window and one block
 /// emission's scratch.

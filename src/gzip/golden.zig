@@ -15,10 +15,10 @@
 //! is in THIRD_PARTY.md.
 
 const std = @import("std");
-const testing = std.testing;
 const assert = std.debug.assert;
-
 const print = std.debug.print;
+const testing = std.testing;
+
 const internal = @import("../internal/root.zig");
 const sentinel = internal.sentinel;
 const common = @import("common.zig");

@@ -13,13 +13,15 @@
 //! Format: docs/specs/rfc7932-brotli.txt. API: README.md.
 
 const std = @import("std");
-const Io = std.Io;
 const assert = std.debug.assert;
+const Io = std.Io;
 
 const fastmem = @import("fastmem");
 
-const huffman = @import("encode_huffman.zig");
 const repeat = @import("../repeat.zig");
+const decode = @import("decode.zig");
+const huffman = @import("encode_huffman.zig");
+
 /// The matcher: the q3 hasher, the greedy scan, and the command record.
 pub const match = @import("encode_match.zig");
 
@@ -1065,7 +1067,6 @@ fn bitsEntropy(population: []const u32) f64 {
 // ---------------------------------------------------------------------------
 
 const testing = std.testing;
-const decode = @import("decode.zig");
 
 /// Encode `source`, decode the stream through the one-shot decoder, and
 /// expect identity, with the sentinel rule on the target: the cap is exact,

@@ -14,9 +14,9 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
+const math = std.math;
 const testing = std.testing;
 const Smith = testing.Smith;
-const math = std.math;
 
 const fastmem = @import("fastmem");
 

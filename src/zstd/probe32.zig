@@ -12,14 +12,12 @@
 //! failure.
 
 const std = @import("std");
+const print = std.debug.print;
 const Io = std.Io;
-
-const fastmem = @import("fastmem");
 
 const zstd = @import("compress").zstd;
 const Reader = zstd.Reader;
-
-const print = std.debug.print;
+const fastmem = @import("fastmem");
 
 /// 32,770 RLE blocks of 128 KiB: a 131 KB input decoding to
 /// 4,295,229,440 bytes — 262,144 past 2^32.

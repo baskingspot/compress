@@ -17,33 +17,34 @@
 //! Format: docs/specs/rfc1952-gzip.txt
 
 const std = @import("std");
+const print = std.debug.print;
 const Io = std.Io;
 const mem = std.mem;
-const testing = std.testing;
 const DefaultPrng = std.Random.DefaultPrng;
-const print = std.debug.print;
+const testing = std.testing;
 
 const fastmem = @import("fastmem");
 
 const flate = @import("../flate/root.zig");
-const repeat = @import("../repeat.zig");
-/// The caller-provided decode window: flate's `Reader.Buffer`, re-exported,
-/// 64 KiB (`[2 * history_len]u8`). gzip adds no buffer of its own.
-pub const Buffer = flate.Reader.Buffer;
 const internal = @import("../internal/root.zig");
-const sentinel = internal.sentinel;
 const State = internal.reader.State;
+const sentinel = internal.sentinel;
+const repeat = @import("../repeat.zig");
 const decode = @import("decode.zig");
 const encode = @import("encode.zig");
 const framing = @import("framing.zig");
+const golden = @import("golden.zig");
+const Writer = @import("Writer.zig");
+
+/// The caller-provided decode window: flate's `Reader.Buffer`, re-exported,
+/// 64 KiB (`[2 * history_len]u8`). gzip adds no buffer of its own.
+pub const Buffer = flate.Reader.Buffer;
 /// The failures a reader records in `err`: flate's reader errors (a malformed
 /// deflate body, `Truncated`, `StreamTooLong`) plus `BadHeader`,
 /// `HeaderTooLong`, `WrongHeaderChecksum`, `WrongChecksum`, and `WrongSize`.
 /// There is no `BufferTooSmall`: output goes through a fixed window, not a
 /// sized target.
 pub const Error = framing.Error;
-const golden = @import("golden.zig");
-const Writer = @import("Writer.zig");
 
 const Reader = @This();
 

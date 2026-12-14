@@ -26,16 +26,16 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
-const testing = std.testing;
 const DefaultPrng = std.Random.DefaultPrng;
+const testing = std.testing;
 
 const fastmem = @import("fastmem");
 
+const repeat = @import("../repeat.zig");
 const bits = @import("bits.zig");
 const fse = @import("fse.zig");
 const golden = @import("golden.zig");
 const huff0 = @import("huff0.zig");
-const repeat = @import("../repeat.zig");
 
 /// Everything the FSE encoder reports.
 pub const Error = error{
@@ -391,7 +391,7 @@ pub fn writeDescription(target: []u8, norm: *const Norm) Error!usize {
     assert(norm.accuracy_log <= accuracy_log_max);
     assert(norm.symbol_count >= 2);
     assert(sumsToBudget(norm));
-    var writer = bits.ForwardWriter.init(target);
+    var writer: bits.ForwardWriter = .init(target);
     // "Table Size": Accuracy_Log = low4bits + 5.
     try writer.writeBits(norm.accuracy_log - accuracy_log_min, 4);
 
@@ -661,7 +661,7 @@ pub fn compressSymbols(target: []u8, source: []const u8, table: *const Table) Er
     // "srcSize <= 2": fewer than three symbols cannot carry two initial
     // states and a transition.
     if (source.len <= 2) return error.NotCompressible;
-    var writer = bits.BackwardWriter.init(target);
+    var writer: bits.BackwardWriter = .init(target);
     var state1: u16 = undefined;
     var state2: u16 = undefined;
     if (source.len % 2 == 1) {

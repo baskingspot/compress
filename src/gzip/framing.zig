@@ -11,8 +11,8 @@
 //! and flate's one-shot body.
 
 const std = @import("std");
-const Io = std.Io;
 const assert = std.debug.assert;
+const Io = std.Io;
 
 const flate = @import("../flate/root.zig");
 const crc32 = @import("crc32.zig");
@@ -21,7 +21,6 @@ const encode = @import("encode.zig");
 
 /// The inner codec's compression levels (flate's type, re-exported).
 pub const Level = flate.encode.Level;
-
 /// How the lazy levels weigh short matches (flate's type, re-exported).
 pub const Strategy = flate.encode.Strategy;
 

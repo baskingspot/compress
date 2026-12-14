@@ -14,8 +14,8 @@
 //! Usage, sizing, and the stream framing: `README.md`.
 
 const std = @import("std");
-
 const testing = std.testing;
+
 pub const decode = @import("decode.zig");
 pub const encode = @import("encode.zig");
 pub const Reader = @import("Reader.zig");

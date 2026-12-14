@@ -15,14 +15,16 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
-
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const testing = std.testing;
 
 const fastmem = @import("fastmem");
 
+const internal = @import("../internal/root.zig");
 const bits = @import("bits.zig");
+const golden = @import("golden.zig");
+
 /// The command stream (`§5`, `§6`, `§7.1`, `§7.2`, `§9.3`, `§10`): the
 /// insert-and-copy alphabet, the three block switches, the context IDs, the
 /// distance element, and the copy machinery.
@@ -38,10 +40,8 @@ pub const distance = @import("distance.zig");
 /// The stream header and the meta-block ladder (`§9.1`, `§9.2`), with the
 /// compressed meta-block header's completion.
 pub const frame = @import("frame.zig");
-const golden = @import("golden.zig");
 /// The prefix codes (`§3`): both tree forms and the canonical decode tables.
 pub const prefix = @import("huffman.zig");
-const internal = @import("../internal/root.zig");
 
 /// Everything `decompress` reports: the layers' own refusals composed, plus
 /// this surface's `BufferTooSmall`. The streaming `Reader` reports the same

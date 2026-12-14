@@ -17,11 +17,12 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
-const builtin = @import("builtin");
 const testing = std.testing;
+const builtin = @import("builtin");
 
 const fastmem = @import("fastmem");
 
+const internal = @import("../internal/root.zig");
 const bits = @import("bits.zig");
 const context = @import("context.zig");
 const decode = @import("decode.zig");
@@ -30,7 +31,6 @@ const distance = @import("distance.zig");
 const frame = @import("frame.zig");
 const golden = @import("golden.zig");
 const huffman = @import("huffman.zig");
-const internal = @import("../internal/root.zig");
 
 /// The command layer's refusals.
 pub const Error = error{
@@ -1063,7 +1063,7 @@ test "block types: RFC 7932 §6's resolution and T1's ring init" {
     // respectively, at the end of the meta-block header."
     var header: frame.Header = undefined;
     header.first_block_count = .{ 3, 4, 5 };
-    const blocks = Blocks.init(&header);
+    const blocks: Blocks = .init(&header);
     for (0..3) |cat| {
         try testing.expectEqual(@as(u16, 1), blocks.types[cat][0]);
         try testing.expectEqual(@as(u16, 0), blocks.types[cat][1]);

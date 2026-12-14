@@ -10,10 +10,10 @@
 //! Format: docs/specs/rfc1952-gzip.txt
 
 const std = @import("std");
-
 const testing = std.testing;
-pub const encode = @import("encode.zig");
+
 pub const decode = @import("decode.zig");
+pub const encode = @import("encode.zig");
 /// A decompressing `Io.Reader` over one gzip member. Read through
 /// `&r.reader`; it returns `error.EndOfStream` once the trailer is verified,
 /// and after a failure `r.err` holds the specific error. It allocates

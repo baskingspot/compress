@@ -9,9 +9,11 @@
 //! std's bytewise CRC-32C stays in the tests as the reference.
 
 const std = @import("std");
+const assert = std.debug.assert;
 const mem = std.mem;
 const testing = std.testing;
-const assert = std.debug.assert;
+
+const common = @import("common.zig");
 
 /// The catalogue's CRC-32/ISCSI entry in its generic form: `@"CRC-32/ISCSI"`
 /// resolves to std's SSE4.2 kernel on an x86_64 target with the CRC
@@ -25,8 +27,6 @@ const Crc32Iscsi = std.hash.crc.Generic(u32, .{
     .reflect_output = true,
     .xor_output = 0xffffffff,
 });
-
-const common = @import("common.zig");
 
 /// The reflected Castagnoli polynomial (RFC 3720 §12.1's CRC-32C).
 const poly: u32 = 0x82F6_3B78;

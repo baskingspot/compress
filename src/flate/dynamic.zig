@@ -18,10 +18,9 @@ const sort = std.mem.sort;
 
 const fastmem = @import("fastmem");
 
+const repeat = @import("../repeat.zig");
 const decode = @import("decode.zig");
 const encode = @import("encode.zig");
-const repeat = @import("../repeat.zig");
-
 const BitWriter = encode.BitWriter;
 const Code = encode.Code;
 const fixed_distance_codes = encode.fixed_distance_codes;

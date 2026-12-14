@@ -593,6 +593,7 @@ pub const BackwardAccumulator = struct {
     /// predictable until the target's end, where the per-field `add` check
     /// would mispredict on the data's bit lengths. Flushing early moves only
     /// whole bytes, so the stream is the `add` schedule's, exactly.
+    // ziglint-ignore: Z037 -- pub inline fn is public; the rule misses the inline modifier
     pub inline fn flush(
         self: *BackwardAccumulator,
         target: []u8,
@@ -614,6 +615,7 @@ pub const BackwardAccumulator = struct {
 
     /// Append the low `count` bits of `value` with no flush: the caller's
     /// fixed schedule guarantees they fit (`bit_count + count <= 64`).
+    // ziglint-ignore: Z037 -- pub inline fn is public; the rule misses the inline modifier
     pub inline fn addUnchecked(self: *BackwardAccumulator, value: u32, count: u6) void {
         assert(self.bit_count + count <= 64);
         self.bits |= (@as(u64, value) & mask64(@intCast(count))) << @intCast(self.bit_count);
@@ -676,7 +678,7 @@ test "BackwardWriter and BackwardReader are inverses, field for field" {
     var rng: std.Random.DefaultPrng = .init(0xBACC);
     var target: [256]u8 = undefined;
     for (0..200) |_| {
-        var writer = BackwardWriter.init(&target);
+        var writer: BackwardWriter = .init(&target);
         var fields: [64]struct { value: u32, count: u5 } = undefined;
         const count = rng.random().uintLessThan(usize, fields.len) + 1;
         for (fields[0..count]) |*field| {
@@ -705,7 +707,7 @@ test "ForwardWriter and ForwardReader are inverses" {
     // RFC 8878 §4.1.1 — the description's bitstream: a field written at a
     // position reads back as the same value, and the byte count rounds up.
     var target: [32]u8 = undefined;
-    var writer = ForwardWriter.init(&target);
+    var writer: ForwardWriter = .init(&target);
     try writer.writeBits(0b1011, 4);
     try writer.writeBits(0b0101, 4);
     try writer.writeBits(0b100, 3);
@@ -714,7 +716,7 @@ test "ForwardWriter and ForwardReader are inverses" {
     // eight 3-valued 2-bit flags; the reader takes them two bits at a time.
     try writer.writeBits(0xffff, 16);
     try writer.finish();
-    var reader = ForwardReader.init(target[0..writer.bytesWritten()]);
+    var reader: ForwardReader = .init(target[0..writer.bytesWritten()]);
     try testing.expectEqual(@as(u16, 0b1011), reader.readBits(4));
     try testing.expectEqual(@as(u16, 0b0101), reader.readBits(4));
     try testing.expectEqual(@as(u16, 0b100), reader.readBits(3));
@@ -728,12 +730,12 @@ test "the writers stop at the target's end" {
     // The encoders' targets are caller-sized, so an exhausted target is an
     // error, never a write past it.
     var none: [0]u8 = undefined;
-    var forward = ForwardWriter.init(&none);
+    var forward: ForwardWriter = .init(&none);
     try testing.expectError(error.BufferTooSmall, forward.writeBits(0xff, 8));
-    var backward = BackwardWriter.init(&none);
+    var backward: BackwardWriter = .init(&none);
     try testing.expectError(error.BufferTooSmall, backward.close());
     var one: [1]u8 = undefined;
-    var tight = BackwardWriter.init(&one);
+    var tight: BackwardWriter = .init(&one);
     try tight.writeBits(0, 8);
     try testing.expectError(error.BufferTooSmall, tight.close());
 }
@@ -741,7 +743,7 @@ test "the writers stop at the target's end" {
 test "ForwardReader reads fields little-endian from the first byte's low bit" {
     // RFC 8878 §4.1.1 — "A bitstream is read forward, in little-endian
     // fashion": the first field is the low bits of the first byte.
-    var reader = ForwardReader.init(&.{ 0b1011_0101, 0b0011_0100 });
+    var reader: ForwardReader = .init(&.{ 0b1011_0101, 0b0011_0100 });
     try testing.expectEqual(@as(u16, 0b0101), reader.readBits(4));
     try testing.expectEqual(@as(u16, 0b1011), reader.readBits(4));
     // A field may cross the byte boundary: the second byte's low 3 bits are
@@ -758,7 +760,7 @@ test "ForwardReader reads fields little-endian from the first byte's low bit" {
 test "ForwardReader rounds its byte count up: a description consumes whole bytes" {
     // RFC 8878 §4.1.1 — "The bitstream consumes a round number of bytes. Any
     // remaining bit within the last byte is simply unused."
-    var reader = ForwardReader.init(&.{0xff});
+    var reader: ForwardReader = .init(&.{0xff});
     _ = reader.readBits(4);
     try testing.expectEqual(@as(usize, 1), reader.bytesConsumed());
     _ = reader.readBits(1);

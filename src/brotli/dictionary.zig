@@ -20,7 +20,6 @@ const assert = std.debug.assert;
 const testing = std.testing;
 
 const fastmem = @import("fastmem");
-
 const fixtures = @import("fixtures");
 
 const data = @import("dictionary_data.zig");

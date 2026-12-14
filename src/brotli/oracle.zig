@@ -20,8 +20,8 @@
 //! usage or codec error and prints the error name to stderr.
 
 const std = @import("std");
-const Io = std.Io;
 const print = std.debug.print;
+const Io = std.Io;
 
 const brotli = @import("compress").brotli;
 

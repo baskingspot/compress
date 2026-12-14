@@ -12,14 +12,13 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
-const testing = std.testing;
 const DefaultPrng = std.Random.DefaultPrng;
+const testing = std.testing;
 
 const fastmem = @import("fastmem");
-
-const internal = @import("../internal/root.zig");
 const fixtures = @import("fixtures");
 
+const internal = @import("../internal/root.zig");
 const repeat = @import("../repeat.zig");
 
 /// Comptime hex decoding, so the vectors keep the spelling of their source
