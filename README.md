@@ -67,14 +67,13 @@ const gzip = @import("compress").gzip;
 ## Work on it
 
 ```sh
-nix develop           # Zig 0.17, zls, ziglint, zigdoc, and the rest
 just ci       # unit tests, lint, and the cross-target compile gate
 just fuzz     # fuzz every codec's targets, 10M iterations each by default
 just bench    # local benchmarks
 just wasm-demo # build and serve the browser demo
 ```
 
-`just` lists every recipe. Numbers from `just bench` are local and are not claims. Comparisons with other libraries are measured on EC2 by the harness in [`bench/`](bench/README.md), which describes the grid and the method.
+Direnv loads the dev shell from `.envrc`, which provides Zig 0.17, zls, ziglint, zigdoc, and the rest. `just` lists every recipe. Numbers from `just bench` are local and are not claims. Comparisons with other libraries are measured on EC2 by the harness in [`bench/`](bench/README.md), which describes the grid and the method.
 
 ## License
 
