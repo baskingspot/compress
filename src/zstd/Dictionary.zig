@@ -379,13 +379,32 @@ fn initRawInto(content: []const u8, dictionary: *Dictionary) void {
 // independent from-scratch parse (docs/slop/research/dictionary-notes.md §1.1).
 // ---------------------------------------------------------------------------
 
+/// Test-only heap allocation: a `Dictionary` is 1.3 MiB and `parse`'s own
+/// debug frame holds four copies of it (~5.1 MiB), so tests that keep a value
+/// by value overflow an 8-MiB stack (macOS crashed here). The caller destroys
+/// the value through `testing.allocator`.
+fn parseDictionary(source: []const u8) !*Dictionary {
+    const dict = try testing.allocator.create(Dictionary);
+    errdefer testing.allocator.destroy(dict);
+    dict.* = try parse(source);
+    return dict;
+}
+
+/// `parseDictionary` for §5's raw-content form.
+fn initRawDictionary(content: []const u8) !*Dictionary {
+    const dict = try testing.allocator.create(Dictionary);
+    dict.* = initRaw(content);
+    return dict;
+}
+
 test "parse reads the trained dictionaries" {
     // §5 — the magic, the ID, the four table descriptions, the 12 repcode
     // bytes, the content. The fixture's fields are the research's §1.1 table:
     // ID 574546390, a 256-symbol literals tree, an 18-symbol offsets table,
     // full 53- and 36-symbol length tables, the trainer's default {1,4,8}
     // reps, and 14,378 content bytes from offset 115.
-    const dictionary = try parse(golden.dict_trained);
+    const dictionary = try parseDictionary(golden.dict_trained);
+    defer testing.allocator.destroy(dictionary);
     try testing.expectEqual(@as(u32, 574_546_390), dictionary.id);
     try testing.expect(dictionary.has_entropy);
     try testing.expectEqual(@as(u16, 256), dictionary.literals_tree.symbol_count);
@@ -401,7 +420,8 @@ test "parse reads the trained dictionaries" {
     try testing.expectEqual(@as(u5, 9), dictionary.sequence_tables[0].log);
     // The second trained dictionary (the CLI's `--dictID=100` variant): the
     // mismatch matrix's other seat, and the 1-byte DID form's dictionary.
-    const second = try parse(golden.dict_100);
+    const second = try parseDictionary(golden.dict_100);
+    defer testing.allocator.destroy(second);
     try testing.expectEqual(@as(u32, 100), second.id);
     try testing.expectEqual(@as(usize, 8_042), second.content.len);
     try testing.expectEqual([3]u32{ 1, 4, 8 }, second.repeat_offsets);
@@ -415,7 +435,8 @@ test "parse accepts the incomplete statistics the references ship" {
     // does not, and the format has no version field (facebook/zstd#3724). The C's
     // `zero-weight-dict` is the pin: 120 zero weights in its tree and FSE
     // tables that stop short of their alphabets (offsets at symbol 17).
-    const zero_weight = try parse(golden.dict_zero_weight);
+    const zero_weight = try parseDictionary(golden.dict_zero_weight);
+    defer testing.allocator.destroy(zero_weight);
     try testing.expect(zero_weight.has_entropy);
     try testing.expectEqual(@as(u16, 256), zero_weight.literals_tree.symbol_count);
     try testing.expect(zero_weight.sequence_tables[1].log <= 8);
@@ -424,7 +445,10 @@ test "parse accepts the incomplete statistics the references ship" {
     // it as tableLog 12, its internal HUF_TABLELOG_MAX), where RFC 8878
     // §4.2.1 "limits the maximum code length to 11 bits". klauspost rejects
     // it too ("tableLog too big"); ours is RFC-strict (DT9).
-    try testing.expectError(error.MalformedHuffmanWeights, parse(golden.dict_missing_symbols));
+    try testing.expectError(
+        error.MalformedHuffmanWeights,
+        parseDictionary(golden.dict_missing_symbols),
+    );
 }
 
 test "parse rejects each malformed piece with its own name" {
@@ -479,6 +503,7 @@ test "parse rejects each malformed piece with its own name" {
         try testing.expectError(error.InvalidDictionaryRepcode, parseInto(&patched, dictionary));
     }
 }
+
 test "the trained dictionary promotes all four tables, the incomplete ones degrade" {
     // `ZSTD_loadCEntropy`'s promotion rules (`zstd_compress.c:5047-5079`):
     // the literals tree is `repeat_valid` only on 256 symbols with no zero
@@ -487,7 +512,8 @@ test "the trained dictionary promotes all four tables, the incomplete ones degra
     // The trainer writes complete statistics by design, so all four promote;
     // an incomplete-statistics dictionary is legal and promotes only what
     // covers, which is what "degrade honestly" means (DD11, DE2).
-    const trained = try parse(golden.dict_trained);
+    const trained = try parseDictionary(golden.dict_trained);
+    defer testing.allocator.destroy(trained);
     try testing.expect(trained.literals_repeat_valid);
     try testing.expect(trained.sequence_repeat_valid.contains(.offsets));
     try testing.expect(trained.sequence_repeat_valid.contains(.match_lengths));
@@ -506,13 +532,15 @@ test "the trained dictionary promotes all four tables, the incomplete ones degra
     // and the length alphabets are fully covered. The CLI's own `-1` frame
     // for this dictionary is `golden.dict_frame_zw`, which the encoder's
     // tests re-emit byte for byte — the honest degradation.
-    const zero_weight = try parse(golden.dict_zero_weight);
+    const zero_weight = try parseDictionary(golden.dict_zero_weight);
+    defer testing.allocator.destroy(zero_weight);
     try testing.expect(!zero_weight.literals_repeat_valid);
     try testing.expect(zero_weight.sequence_repeat_valid.contains(.offsets));
     try testing.expect(zero_weight.sequence_repeat_valid.contains(.match_lengths));
     try testing.expect(zero_weight.sequence_repeat_valid.contains(.literals_lengths));
     // A raw dictionary has no tables to promote and keeps the defaults.
-    const raw = initRaw("raw content, not a formatted dictionary");
+    const raw = try initRawDictionary("raw content, not a formatted dictionary");
+    defer testing.allocator.destroy(raw);
     try testing.expect(!raw.literals_repeat_valid);
     try testing.expectEqual(@as(usize, 0), raw.sequence_repeat_valid.count());
     try testing.expectEqual([3]u32{ 1, 4, 8 }, raw.repeat_offsets);
@@ -523,17 +551,20 @@ test "initRaw is infallible, format-free, and seeds the defaults" {
     // that they must be at least 8 bytes. These dictionaries function as if
     // they were just the content part of a formatted dictionary." Ours does
     // not enforce the floor (the C's raw path accepts shorter content too).
-    const raw = initRaw("raw content, not a formatted dictionary");
+    const raw = try initRawDictionary("raw content, not a formatted dictionary");
+    defer testing.allocator.destroy(raw);
     try testing.expectEqual(@as(u32, 0), raw.id);
     try testing.expect(!raw.has_entropy);
     try testing.expectEqual([3]u32{ 1, 4, 8 }, raw.repeat_offsets);
     try testing.expectEqualStrings("raw content, not a formatted dictionary", raw.content);
     // Any bytes, including a formatted dictionary's own: `initRaw` is the
     // caller's word that the bytes are content.
-    const as_raw = initRaw(golden.dict_trained);
+    const as_raw = try initRawDictionary(golden.dict_trained);
+    defer testing.allocator.destroy(as_raw);
     try testing.expectEqual(@as(u32, 0), as_raw.id);
     try testing.expectEqualSlices(u8, golden.dict_trained, as_raw.content);
-    const empty = initRaw("");
+    const empty = try initRawDictionary("");
+    defer testing.allocator.destroy(empty);
     try testing.expectEqual(@as(usize, 0), empty.content.len);
 }
 
@@ -563,7 +594,8 @@ test "parse reads a dictionary the decoder's own parsers built" {
         golden.literals_length_description ++
         [_]u8{ 1, 0, 0, 0, 4, 0, 0, 0, 8, 0, 0, 0 } ++
         "content!";
-    const dictionary = try parse(source);
+    const dictionary = try parseDictionary(source);
+    defer testing.allocator.destroy(dictionary);
     try testing.expectEqual(@as(u32, 7), dictionary.id);
     try testing.expectEqualStrings("content!", dictionary.content);
     try testing.expectEqual([3]u32{ 1, 4, 8 }, dictionary.repeat_offsets);

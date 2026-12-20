@@ -753,10 +753,11 @@ fn decodeInto(r: *Reader, target: []u8) !usize {
     return served;
 }
 
-/// A parsed dictionary on the heap: a `Dictionary` value is 947,824 bytes
-/// (the documented size), and `parse`'s own frame is another ~5.5 MiB, so a
-/// test holding several by value overflows a thread stack. The caller owns
-/// the value and destroys it through `testing.allocator`.
+/// A parsed dictionary on the heap: a `Dictionary` value is 1,341,048 bytes
+/// (the documented size), and `parse`'s own debug frame holds four copies of
+/// it (~5.1 MiB), so a test holding several by value overflows an 8-MiB
+/// stack. The caller owns the value and destroys it through
+/// `testing.allocator`.
 fn parseDictionary(source: []const u8) !*Dictionary {
     const dict = try testing.allocator.create(Dictionary);
     errdefer testing.allocator.destroy(dict);
@@ -979,13 +980,15 @@ test "Reader: the dictionary matrix fails the stream the same way" {
     // `DictionaryMismatch`, both raised once the header is parsed and before
     // any block byte; the failure is sticky, as every reader failure is. A
     // frame with no ID field decodes either way.
-    const trained = try Dictionary.parse(golden.dict_trained);
-    const other = try Dictionary.parse(golden.dict_100);
+    const trained = try parseDictionary(golden.dict_trained);
+    defer testing.allocator.destroy(trained);
+    const other = try parseDictionary(golden.dict_100);
+    defer testing.allocator.destroy(other);
     var rbuf: Buffer(fixture_buffer_len) = undefined;
     var target: [300 * 1024]u8 = undefined;
     const cases = [_]struct { dict: ?*const Dictionary, want: Error }{
         .{ .dict = null, .want = error.DictionaryRequired },
-        .{ .dict = &other, .want = error.DictionaryMismatch },
+        .{ .dict = other, .want = error.DictionaryMismatch },
     };
     for (cases) |case| {
         sentinel.fill(&target);
@@ -1008,7 +1011,7 @@ test "Reader: the dictionary matrix fails the stream the same way" {
     try testing.expectError(error.ReadFailed, noid.reader.streamRemaining(&noid_out));
     try testing.expectEqual(Error.RepeatModeFirst, noid.err.?);
     var fixed_in: Io.Reader = .fixed(golden.dict_frame_s00_noid);
-    var r: Reader = .init(fixture_buffer_len, &fixed_in, &rbuf, &trained);
+    var r: Reader = .init(fixture_buffer_len, &fixed_in, &rbuf, trained);
     const n = try decodeInto(&r, &target);
     try testing.expectEqualSlices(u8, golden.dict_s00, target[0..n]);
     try sentinel.expect(&target, n);

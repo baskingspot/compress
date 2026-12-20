@@ -703,6 +703,17 @@ fn makeReaderBuffer(comptime window_len: usize) !*Reader.Buffer(window_len) {
     return testing.allocator.create(Reader.Buffer(window_len));
 }
 
+/// A parsed dictionary on the heap: a `Dictionary` is about 1.3 MiB and
+/// `Dictionary.parse`'s own debug frame holds four copies of it (~5.1 MiB),
+/// so tests keep values off the stack. The caller destroys the value through
+/// `testing.allocator`.
+fn parseDictionary(source: []const u8) !*Dictionary {
+    const dict = try testing.allocator.create(Dictionary);
+    errdefer testing.allocator.destroy(dict);
+    dict.* = try Dictionary.parse(source);
+    return dict;
+}
+
 /// Encode `source` through a `Writer` at `window_log` in `chunk`-sized
 /// writes (`chunk == 0` means one write), decode the frame through the
 /// landed `Reader` at the same window log, and require identity with the
@@ -1122,20 +1133,21 @@ test "Writer: a small window still compresses against a dictionary" {
     // parameters and an unknown source size clamps nothing, so the buffer's
     // table capacity must cover the dictionary's width, not the window's.
     const gpa = testing.allocator;
-    const trained = try Dictionary.parse(golden.dict_trained);
+    const trained = try parseDictionary(golden.dict_trained);
+    defer gpa.destroy(trained);
     var source: [8 * 1024]u8 = undefined;
     golden.fillShape(.text, &source);
     var out: Io.Writer.Allocating = .init(gpa);
     defer out.deinit();
     const buffer = try gpa.create(Buffer(.@"1", 10));
     defer gpa.destroy(buffer);
-    var w: Writer = .init(.@"1", 10, &out.writer, buffer, .{ .level = .@"1", .dict = &trained });
+    var w: Writer = .init(.@"1", 10, &out.writer, buffer, .{ .level = .@"1", .dict = trained });
     try w.writer.writeAll(&source);
     try w.finish();
     const plain = try gpa.alloc(u8, source.len + sentinel.len);
     defer gpa.free(plain);
     sentinel.fill(plain);
-    const written = try decode.decompress(out.written(), plain[0..source.len], &trained);
+    const written = try decode.decompress(out.written(), plain[0..source.len], trained);
     try testing.expectEqual(source.len, written);
     try testing.expectEqualSlices(u8, &source, plain[0..written]);
     try sentinel.expect(plain, written);
@@ -1148,7 +1160,8 @@ test "Writer: the with-dictionary frames are the CLI's pipe-form bytes" {
     // `zstd -D dict-trained.bin -1 -c` byte for byte on every recorded
     // fixture. Each decodes back through our decoder with the dictionary.
     const gpa = testing.allocator;
-    const trained = try Dictionary.parse(golden.dict_trained);
+    const trained = try parseDictionary(golden.dict_trained);
+    defer gpa.destroy(trained);
     var source: [300 * 1024]u8 = undefined;
     const cases = [_]struct {
         name: []const u8,
@@ -1184,7 +1197,7 @@ test "Writer: the with-dictionary frames are the CLI's pipe-form bytes" {
         defer gpa.destroy(buffer);
         var w: Writer = .init(.@"1", default_window_log, &out.writer, buffer, .{
             .level = .@"1",
-            .dict = &trained,
+            .dict = trained,
         });
         try w.writer.writeAll(input);
         try w.finish();
@@ -1193,7 +1206,7 @@ test "Writer: the with-dictionary frames are the CLI's pipe-form bytes" {
         const plain = try gpa.alloc(u8, input.len + sentinel.len);
         defer gpa.free(plain);
         sentinel.fill(plain);
-        const written = try decode.decompress(out.written(), plain[0..input.len], &trained);
+        const written = try decode.decompress(out.written(), plain[0..input.len], trained);
         try testing.expectEqual(input.len, written);
         try testing.expectEqualSlices(u8, input, plain[0..written]);
         try sentinel.expect(plain, written);
@@ -1285,7 +1298,8 @@ test "Writer: level 3 attaches a dictionary and round-trips it" {
     // RFC 8878 §5 — a streaming writer never knows its length, so a level-3
     // writer always attaches the dictionary as a separate match state
     // (`ZSTD_shouldAttachDict`), at the dictionary's own table widths.
-    const trained = try Dictionary.parse(golden.dict_trained);
+    const trained = try parseDictionary(golden.dict_trained);
+    defer testing.allocator.destroy(trained);
     var source: [300 * 1024]u8 = undefined;
     for ([_]golden.Shape{ .text, .rle, .random, .words }) |shape| {
         for ([_]usize{ 0, 100, 4096, 8192, 16385, 65536, 200000 }) |size| {
@@ -1295,7 +1309,7 @@ test "Writer: level 3 attaches a dictionary and round-trips it" {
                 level3_default_window_log,
                 source[0..size],
                 0,
-                .{ .level = .@"3", .dict = &trained },
+                .{ .level = .@"3", .dict = trained },
             );
         }
     }
@@ -1339,7 +1353,8 @@ test "Writer: level 2 round-trips through the landed Reader" {
 test "Writer: level 2 attaches a dictionary and round-trips it" {
     // RFC 8878 §5 — a streaming writer never knows its length, so it always
     // attaches the dictionary at the CDict's own widths and strategy.
-    const trained = try Dictionary.parse(golden.dict_trained);
+    const trained = try parseDictionary(golden.dict_trained);
+    defer testing.allocator.destroy(trained);
     var source: [300 * 1024]u8 = undefined;
     for ([_]golden.Shape{ .text, .rle, .random, .words }) |shape| {
         for ([_]usize{ 0, 100, 4096, 8192, 16385, 65536, 200000 }) |size| {
@@ -1349,7 +1364,7 @@ test "Writer: level 2 attaches a dictionary and round-trips it" {
                 level2_default_window_log,
                 source[0..size],
                 0,
-                .{ .level = .@"2", .dict = &trained },
+                .{ .level = .@"2", .dict = trained },
             );
         }
     }
@@ -1770,9 +1785,8 @@ test "Writer: levels 4 through 19 refuse dictionaries above level 3" {
     // 4-19 is not
     // implemented, so the pumps refuse rather than diverge from `zstd -D`.
     const gpa = testing.allocator;
-    const trained = try gpa.create(Dictionary);
+    const trained = try parseDictionary(golden.dict_trained);
     defer gpa.destroy(trained);
-    trained.* = try Dictionary.parse(golden.dict_trained);
     var source: [256]u8 = undefined;
     golden.fillShape(.text, &source);
     inline for (lazy_levels ++ high_levels) |level| {

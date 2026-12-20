@@ -697,6 +697,24 @@ pub const frame_header_len_max = frame.magic_len + 1 + 1 + 4 + 8;
 // the CLI v1.5.7 verdicts on the recorded fixtures are in `golden.zig`.
 // ---------------------------------------------------------------------------
 
+/// A parsed dictionary on the heap: a `Dictionary` is about 1.3 MiB and
+/// `Dictionary.parse`'s own debug frame holds four copies of it (~5.1 MiB),
+/// so tests keep values off the stack. The caller destroys the value through
+/// `testing.allocator`.
+fn parseDictionary(source: []const u8) !*Dictionary {
+    const dict = try testing.allocator.create(Dictionary);
+    errdefer testing.allocator.destroy(dict);
+    dict.* = try Dictionary.parse(source);
+    return dict;
+}
+
+/// `parseDictionary` for §5's raw-content form.
+fn initRawDictionary(content: []const u8) !*Dictionary {
+    const dict = try testing.allocator.create(Dictionary);
+    dict.* = Dictionary.initRaw(content);
+    return dict;
+}
+
 /// Compress `source` against `dict` and decode it back through the landed
 /// one-shot with the same dictionary, sentinel-checked (`§5`'s tables seed
 /// the decoder, so a frame this package's decoder rejects is malformed whatever the
@@ -1084,8 +1102,10 @@ test "compress round-trips at level 3 with a dictionary, both match-region shape
     // RFC 8878 §5 — the dictionary is virtual past at level 3 too: the attach
     // path (a source at or below the 16-KiB dfast cutoff) and the copy path
     // (a larger source, its tables copied into the frame's own).
-    const trained = try Dictionary.parse(golden.dict_trained);
-    const raw = Dictionary.initRaw(golden.dict_trained[115..]);
+    const trained = try parseDictionary(golden.dict_trained);
+    defer testing.allocator.destroy(trained);
+    const raw = try initRawDictionary(golden.dict_trained[115..]);
+    defer testing.allocator.destroy(raw);
     var source: [600 * 1024]u8 = undefined;
     const sizes = [_]usize{
         0,      1,      6,          7,    8,     31,    100,   255,
@@ -1102,12 +1122,12 @@ test "compress round-trips at level 3 with a dictionary, both match-region shape
             defer testing.allocator.free(frame_buffer);
             const written = try compress(source[0..size], frame_buffer, .{
                 .level = .@"3",
-                .dict = &trained,
+                .dict = trained,
             });
             const plain = try testing.allocator.alloc(u8, size);
             defer testing.allocator.free(plain);
             internal.sentinel.fill(plain);
-            const decoded = try decode.decompress(frame_buffer[0..written], plain, &trained);
+            const decoded = try decode.decompress(frame_buffer[0..written], plain, trained);
             try testing.expectEqual(size, decoded);
             try testing.expectEqualSlices(u8, source[0..size], plain[0..decoded]);
             try internal.sentinel.expect(plain, decoded);
@@ -1121,14 +1141,14 @@ test "compress round-trips at level 3 with a dictionary, both match-region shape
         defer testing.allocator.free(frame_buffer);
         const written = try compress(source[0..size], frame_buffer, .{
             .level = .@"3",
-            .dict = &raw,
+            .dict = raw,
         });
         const header = try frame.parseHeader(frame_buffer[frame.magic_len..written]);
         try testing.expectEqual(@as(?u32, null), header.dictionary_id);
         const plain = try testing.allocator.alloc(u8, size);
         defer testing.allocator.free(plain);
         internal.sentinel.fill(plain);
-        const decoded = try decode.decompress(frame_buffer[0..written], plain, &raw);
+        const decoded = try decode.decompress(frame_buffer[0..written], plain, raw);
         try testing.expectEqual(size, decoded);
         try testing.expectEqualSlices(u8, source[0..size], plain[0..decoded]);
         try internal.sentinel.expect(plain, decoded);
@@ -1142,7 +1162,8 @@ test "the level-3 with-dictionary frames are the CLI's own bytes" {
     // each CLI frame decodes back through our decoder with the dictionary.
     // The fixtures and their CLI verdicts are `golden.zig`'s `dict3_encode_*`
     // group; the 16-KiB pair brackets dfast's attach/copy switch.
-    const trained = try Dictionary.parse(golden.dict_trained);
+    const trained = try parseDictionary(golden.dict_trained);
+    defer testing.allocator.destroy(trained);
     var source: [600 * 1024]u8 = undefined;
     const cases = [_]struct {
         name: []const u8,
@@ -1192,13 +1213,13 @@ test "the level-3 with-dictionary frames are the CLI's own bytes" {
         golden.fillShape(case.shape, input);
         const target = try testing.allocator.alloc(u8, maxCompressedLength(input.len));
         defer testing.allocator.free(target);
-        const written = try compress(input, target, .{ .level = .@"3", .dict = &trained });
+        const written = try compress(input, target, .{ .level = .@"3", .dict = trained });
         try testing.expectEqual(case.expected.len, written);
         try testing.expectEqualSlices(u8, case.expected, target[0..written]);
         const plain = try testing.allocator.alloc(u8, input.len);
         defer testing.allocator.free(plain);
         internal.sentinel.fill(plain);
-        const decoded = try decode.decompress(case.expected, plain, &trained);
+        const decoded = try decode.decompress(case.expected, plain, trained);
         try testing.expectEqual(input.len, decoded);
         try testing.expectEqualSlices(u8, input, plain[0..decoded]);
         try internal.sentinel.expect(plain, decoded);
@@ -1325,8 +1346,10 @@ test "compress round-trips at level 2 with a dictionary, both match-region shape
     // copies its table into the frame. The trained dictionary's file length
     // lands in the <= 16-KiB class, so the CDict's strategy is fast even
     // when the source itself sits in the dfast size class (133005 bytes).
-    const trained = try Dictionary.parse(golden.dict_trained);
-    const raw = Dictionary.initRaw(golden.dict_trained[115..]);
+    const trained = try parseDictionary(golden.dict_trained);
+    defer testing.allocator.destroy(trained);
+    const raw = try initRawDictionary(golden.dict_trained[115..]);
+    defer testing.allocator.destroy(raw);
     var source: [300 * 1024]u8 = undefined;
     const sizes = [_]usize{
         0,     1,     31,    100,    1024,   4096,   8192, 8193,
@@ -1342,12 +1365,12 @@ test "compress round-trips at level 2 with a dictionary, both match-region shape
             defer testing.allocator.free(frame_buffer);
             const written = try compress(source[0..size], frame_buffer, .{
                 .level = .@"2",
-                .dict = &trained,
+                .dict = trained,
             });
             const plain = try testing.allocator.alloc(u8, size);
             defer testing.allocator.free(plain);
             internal.sentinel.fill(plain);
-            const decoded = try decode.decompress(frame_buffer[0..written], plain, &trained);
+            const decoded = try decode.decompress(frame_buffer[0..written], plain, trained);
             try testing.expectEqual(size, decoded);
             try testing.expectEqualSlices(u8, source[0..size], plain[0..decoded]);
             try internal.sentinel.expect(plain, decoded);
@@ -1361,12 +1384,12 @@ test "compress round-trips at level 2 with a dictionary, both match-region shape
         defer testing.allocator.free(frame_buffer);
         const written = try compress(source[0..size], frame_buffer, .{
             .level = .@"2",
-            .dict = &raw,
+            .dict = raw,
         });
         const plain = try testing.allocator.alloc(u8, size);
         defer testing.allocator.free(plain);
         internal.sentinel.fill(plain);
-        const decoded = try decode.decompress(frame_buffer[0..written], plain, &raw);
+        const decoded = try decode.decompress(frame_buffer[0..written], plain, raw);
         try testing.expectEqual(size, decoded);
         try testing.expectEqualSlices(u8, source[0..size], plain[0..decoded]);
         try internal.sentinel.expect(plain, decoded);
@@ -1378,7 +1401,8 @@ test "the level-2 with-dictionary frames are the CLI's own bytes" {
     // the CLI v1.5.7's `zstd -D dict-trained.bin -2` bytes exactly: the
     // 8-KiB attach/copy switch at 100 and 8193 bytes, and the 133005-byte
     // source whose dfast size class still runs the CDict's fast strategy.
-    const trained = try Dictionary.parse(golden.dict_trained);
+    const trained = try parseDictionary(golden.dict_trained);
+    defer testing.allocator.destroy(trained);
     var source: [300 * 1024]u8 = undefined;
     const cases = [_]struct {
         shape: golden.Shape,
@@ -1398,13 +1422,13 @@ test "the level-2 with-dictionary frames are the CLI's own bytes" {
         golden.fillShape(case.shape, input);
         const target = try testing.allocator.alloc(u8, maxCompressedLength(input.len));
         defer testing.allocator.free(target);
-        const written = try compress(input, target, .{ .level = .@"2", .dict = &trained });
+        const written = try compress(input, target, .{ .level = .@"2", .dict = trained });
         try testing.expectEqual(case.expected.len, written);
         try testing.expectEqualSlices(u8, case.expected, target[0..written]);
         const plain = try testing.allocator.alloc(u8, input.len);
         defer testing.allocator.free(plain);
         internal.sentinel.fill(plain);
-        const decoded = try decode.decompress(case.expected, plain, &trained);
+        const decoded = try decode.decompress(case.expected, plain, trained);
         try testing.expectEqual(input.len, decoded);
         try testing.expectEqualSlices(u8, input, plain[0..decoded]);
         try internal.sentinel.expect(plain, decoded);
@@ -1779,8 +1803,10 @@ test "compress round-trips with a dictionary, both match-region shapes" {
     // shapes are exercised: the attach path (a source at or below the 8-KiB
     // cutoff, the dictionary a separate match state) and the copy path (a
     // larger source, its table copied into the frame's own).
-    const trained = try Dictionary.parse(golden.dict_trained);
-    const raw = Dictionary.initRaw(golden.dict_trained[115..]);
+    const trained = try parseDictionary(golden.dict_trained);
+    defer testing.allocator.destroy(trained);
+    const raw = try initRawDictionary(golden.dict_trained[115..]);
+    defer testing.allocator.destroy(raw);
     var source: [600 * 1024]u8 = undefined;
     const sizes = [_]usize{
         0,      1,      6,          7,    8,    31,    100,   255,
@@ -1790,14 +1816,14 @@ test "compress round-trips with a dictionary, both match-region shapes" {
     for ([_]golden.Shape{ .text, .rle, .random, .skewlit }) |shape| {
         for (sizes) |size| {
             golden.fillShape(shape, source[0..size]);
-            _ = try expectDictRoundTrip(&trained, source[0..size]);
+            _ = try expectDictRoundTrip(trained, source[0..size]);
         }
     }
     // The remaining shapes at the region boundaries.
     for ([_]golden.Shape{ .html, .mixed, .words, .zeros }) |shape| {
         for ([_]usize{ 100, 8192, 8193, 65536 }) |size| {
             golden.fillShape(shape, source[0..size]);
-            _ = try expectDictRoundTrip(&trained, source[0..size]);
+            _ = try expectDictRoundTrip(trained, source[0..size]);
         }
     }
     // A raw dictionary: content only, no entropy tables, the default
@@ -1808,12 +1834,12 @@ test "compress round-trips with a dictionary, both match-region shapes" {
         defer testing.allocator.free(frame_buffer);
         const written = try compress(source[0..size], frame_buffer, .{
             .level = .@"1",
-            .dict = &raw,
+            .dict = raw,
         });
         const header = try frame.parseHeader(frame_buffer[frame.magic_len..written]);
         // A raw dictionary names no ID, so the header carries no DID field.
         try testing.expectEqual(@as(?u32, null), header.dictionary_id);
-        _ = try expectDictRoundTrip(&raw, source[0..size]);
+        _ = try expectDictRoundTrip(raw, source[0..size]);
     }
 }
 
@@ -1824,7 +1850,8 @@ test "the with-dictionary frames are the CLI's own bytes" {
     // each CLI frame decodes back through our decoder with the dictionary.
     // The fixtures and their CLI verdicts are `golden.zig`'s `dict_encode_*`
     // group; the 8-KiB pair brackets the C's attach/copy switch.
-    const trained = try Dictionary.parse(golden.dict_trained);
+    const trained = try parseDictionary(golden.dict_trained);
+    defer testing.allocator.destroy(trained);
     var source: [600 * 1024]u8 = undefined;
     const cases = [_]struct {
         name: []const u8,
@@ -1886,14 +1913,14 @@ test "the with-dictionary frames are the CLI's own bytes" {
         golden.fillShape(case.shape, input);
         const target = try testing.allocator.alloc(u8, maxCompressedLength(input.len));
         defer testing.allocator.free(target);
-        const written = try compress(input, target, .{ .level = .@"1", .dict = &trained });
+        const written = try compress(input, target, .{ .level = .@"1", .dict = trained });
         try testing.expectEqual(case.expected.len, written);
         try testing.expectEqualSlices(u8, case.expected, target[0..written]);
         // The CLI's frame decodes through our decoder with the dictionary.
         const plain = try testing.allocator.alloc(u8, input.len);
         defer testing.allocator.free(plain);
         internal.sentinel.fill(plain);
-        const decoded = try decode.decompress(case.expected, plain, &trained);
+        const decoded = try decode.decompress(case.expected, plain, trained);
         try testing.expectEqual(input.len, decoded);
         try testing.expectEqualSlices(u8, input, plain[0..decoded]);
         try internal.sentinel.expect(plain, decoded);
@@ -1923,10 +1950,11 @@ test "the with-dictionary fixtures the decode slice committed re-emit exactly" {
         .{ .dict = golden.dict_trained, .plain = golden.dict_big, .frame = golden.dict_frame_big },
     };
     for (cases) |case| {
-        const dict = try Dictionary.parse(case.dict);
+        const dict = try parseDictionary(case.dict);
+        defer testing.allocator.destroy(dict);
         const target = try testing.allocator.alloc(u8, maxCompressedLength(case.plain.len));
         defer testing.allocator.free(target);
-        const written = try compress(case.plain, target, .{ .level = .@"1", .dict = &dict });
+        const written = try compress(case.plain, target, .{ .level = .@"1", .dict = dict });
         try testing.expectEqualSlices(u8, case.frame, target[0..written]);
     }
 }
@@ -1938,18 +1966,19 @@ test "the byte class at level 1 is Treeless literals and Repeat sequences" {
     // reused from block 0) and Repeat_Mode on all three alphabets while
     // nbSeq < 1000; a source past 1,000 sequences recomputes (FSE ×3), the
     // ladder's own gate.
-    const trained = try Dictionary.parse(golden.dict_trained);
+    const trained = try parseDictionary(golden.dict_trained);
+    defer testing.allocator.destroy(trained);
     const target = try testing.allocator.alloc(u8, maxCompressedLength(golden.dict_big.len));
     defer testing.allocator.free(target);
 
-    const small = try compress(golden.dict_s00, target, .{ .level = .@"1", .dict = &trained });
+    const small = try compress(golden.dict_s00, target, .{ .level = .@"1", .dict = trained });
     const small_block = try firstBlock(target, small);
     try testing.expectEqual(literals.BlockType.treeless, small_block.literals_type);
     try testing.expectEqual(sequences.Mode.repeat, small_block.modes.literals_lengths);
     try testing.expectEqual(sequences.Mode.repeat, small_block.modes.offsets);
     try testing.expectEqual(sequences.Mode.repeat, small_block.modes.match_lengths);
 
-    const big = try compress(golden.dict_big, target, .{ .level = .@"1", .dict = &trained });
+    const big = try compress(golden.dict_big, target, .{ .level = .@"1", .dict = trained });
     const big_block = try firstBlock(target, big);
     try testing.expectEqual(literals.BlockType.treeless, big_block.literals_type);
     try testing.expectEqual(sequences.Mode.fse, big_block.modes.literals_lengths);
@@ -2495,9 +2524,8 @@ test "levels 4 through 19 refuse the stack form and dictionaries" {
     var source: [1024]u8 = undefined;
     golden.fillShape(.text, &source);
     var target: [2048]u8 = undefined;
-    const raw = try gpa.create(Dictionary);
+    const raw = try initRawDictionary("dictionary");
     defer gpa.destroy(raw);
-    raw.* = Dictionary.initRaw("dictionary");
     for (lazy_levels ++ high_levels) |level| {
         try testing.expectError(
             error.BufferRequired,

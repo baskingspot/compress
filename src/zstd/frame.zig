@@ -873,18 +873,24 @@ test "checkDictionary is the §5 ID matrix" {
     const header = try parseHeader(&.{ 0x01, 0x00, 0x2a });
     // A raw dictionary's ID is 0, so it is always a mismatch for a nonzero
     // frame ID.
-    const raw = Dictionary.initRaw("raw content");
-    try testing.expectError(error.DictionaryMismatch, checkDictionary(header, &raw));
-    var parsed = Dictionary.initRaw("raw content");
+    // The dictionaries are heap values: a `Dictionary` is about 1.3 MiB and
+    // `initRaw`'s own debug frame holds two copies of it.
+    const raw = try testing.allocator.create(Dictionary);
+    defer testing.allocator.destroy(raw);
+    raw.* = Dictionary.initRaw("raw content");
+    try testing.expectError(error.DictionaryMismatch, checkDictionary(header, raw));
+    const parsed = try testing.allocator.create(Dictionary);
+    defer testing.allocator.destroy(parsed);
+    parsed.* = Dictionary.initRaw("raw content");
     parsed.id = 0x2a;
-    try checkDictionary(header, &parsed);
+    try checkDictionary(header, parsed);
     parsed.id = 0x2b;
-    try testing.expectError(error.DictionaryMismatch, checkDictionary(header, &parsed));
+    try testing.expectError(error.DictionaryMismatch, checkDictionary(header, parsed));
     // The reserved ranges are not enforced (DT3): any nonzero ID matches
     // when the dictionary carries it, and a mismatch is a mismatch wherever
     // the value sits.
     parsed.id = 0x11223344;
-    try testing.expectError(error.DictionaryMismatch, checkDictionary(header, &parsed));
+    try testing.expectError(error.DictionaryMismatch, checkDictionary(header, parsed));
 }
 
 test "parseHeader is byte-fed" {

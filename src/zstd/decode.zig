@@ -243,6 +243,24 @@ fn expectDecodeDictError(
     try internal.sentinel.expect(&target, written);
 }
 
+/// A parsed dictionary on the heap: a `Dictionary` is about 1.3 MiB and
+/// `Dictionary.parse`'s own debug frame holds four copies of it (~5.1 MiB),
+/// so tests keep values off the stack. The caller destroys the value through
+/// `testing.allocator`.
+fn parseDictionary(source: []const u8) !*Dictionary {
+    const dict = try testing.allocator.create(Dictionary);
+    errdefer testing.allocator.destroy(dict);
+    dict.* = try Dictionary.parse(source);
+    return dict;
+}
+
+/// `parseDictionary` for §5's raw-content form.
+fn initRawDictionary(content: []const u8) !*Dictionary {
+    const dict = try testing.allocator.create(Dictionary);
+    dict.* = Dictionary.initRaw(content);
+    return dict;
+}
+
 test "the layer types are reachable through the decode namespace" {
     // The layer types the decoder is built from stay reachable under
     // `decode`: the one-shot and the streaming reader are composed from them,
@@ -537,27 +555,31 @@ test "decompress decodes the CLI's dictionary frames" {
     // dictionary's tables are load-bearing), its repeat offsets, and its
     // content. Each fixture is the CLI's own `-D` frame; each expectation is
     // the CLI's own decode of it.
-    const trained = try Dictionary.parse(golden.dict_trained);
-    try expectDecodeDict(golden.dict_frame_s00, &trained, golden.dict_s00);
-    try expectDecodeDict(golden.dict_frame_big, &trained, golden.dict_big);
+    const trained = try parseDictionary(golden.dict_trained);
+    defer testing.allocator.destroy(trained);
+    try expectDecodeDict(golden.dict_frame_s00, trained, golden.dict_s00);
+    try expectDecodeDict(golden.dict_frame_big, trained, golden.dict_big);
     // The same frame with `--no-dictID`: no ID to check, but the dictionary
     // still seeds it — Treeless literals from block 0 are legal only because
     // of the dictionary's tree.
-    try expectDecodeDict(golden.dict_frame_s00_noid, &trained, golden.dict_s00);
+    try expectDecodeDict(golden.dict_frame_s00_noid, trained, golden.dict_s00);
     // The 1-byte DID form, and a raw-content dictionary (no ID, no tables;
     // the frame's block is self-contained).
-    const id_100 = try Dictionary.parse(golden.dict_100);
-    try expectDecodeDict(golden.dict_frame_s01_r100, &id_100, golden.dict_s01);
-    const raw = Dictionary.initRaw(golden.dict_s02);
-    try expectDecodeDict(golden.dict_frame_s01_raw, &raw, golden.dict_s01);
+    const id_100 = try parseDictionary(golden.dict_100);
+    defer testing.allocator.destroy(id_100);
+    try expectDecodeDict(golden.dict_frame_s01_r100, id_100, golden.dict_s01);
+    const raw = try initRawDictionary(golden.dict_s02);
+    defer testing.allocator.destroy(raw);
+    try expectDecodeDict(golden.dict_frame_s01_raw, raw, golden.dict_s01);
     // The incomplete-statistics dictionary's own frame (DD11).
-    const zero_weight = try Dictionary.parse(golden.dict_zero_weight);
-    try expectDecodeDict(golden.dict_frame_zw, &zero_weight, golden.dict_s00);
+    const zero_weight = try parseDictionary(golden.dict_zero_weight);
+    defer testing.allocator.destroy(zero_weight);
+    try expectDecodeDict(golden.dict_frame_zw, zero_weight, golden.dict_s00);
     // The same frames decode with a dictionary that is not needed: a frame
     // with no DID field decodes with or without one (DD10). The plain frame
     // has DID flag 0, so a supplied dictionary seeds a frame that never used
     // it and the output is unchanged.
-    try expectDecodeDict(&golden.frame_checksum, &trained, "abcd");
+    try expectDecodeDict(&golden.frame_checksum, trained, "abcd");
 }
 
 test "decompress's dictionary matrix: required, mismatch, raw, and no-ID" {
@@ -569,18 +591,21 @@ test "decompress's dictionary matrix: required, mismatch, raw, and no-ID" {
     // dictionary's ID all fail "Dictionary mismatch"; the `--no-dictID`
     // frame fails "Data corruption detected" (the tables it reuses are the
     // dictionary's, and the mismatch check cannot see that).
-    const trained = try Dictionary.parse(golden.dict_trained);
-    const other = try Dictionary.parse(golden.dict_100);
-    const raw = Dictionary.initRaw(golden.dict_s02);
+    const trained = try parseDictionary(golden.dict_trained);
+    defer testing.allocator.destroy(trained);
+    const other = try parseDictionary(golden.dict_100);
+    defer testing.allocator.destroy(other);
+    const raw = try initRawDictionary(golden.dict_s02);
+    defer testing.allocator.destroy(raw);
     try expectDecodeDictError(error.DictionaryRequired, golden.dict_frame_s00, null, 0);
-    try expectDecodeDictError(error.DictionaryMismatch, golden.dict_frame_s00, &other, 0);
-    try expectDecodeDictError(error.DictionaryMismatch, golden.dict_frame_s00, &raw, 0);
+    try expectDecodeDictError(error.DictionaryMismatch, golden.dict_frame_s00, other, 0);
+    try expectDecodeDictError(error.DictionaryMismatch, golden.dict_frame_s00, raw, 0);
     // The mismatch lands before any body byte, and the frame's own decode
     // with the right dictionary still works after the failure (the state is
     // per-call).
-    try expectDecodeDict(golden.dict_frame_s00, &trained, golden.dict_s00);
+    try expectDecodeDict(golden.dict_frame_s00, trained, golden.dict_s00);
     // A raw dictionary never satisfies a DID frame (DT5): its ID is 0.
-    try expectDecodeDictError(error.DictionaryMismatch, golden.dict_frame_s01_r100, &raw, 0);
+    try expectDecodeDictError(error.DictionaryMismatch, golden.dict_frame_s01_r100, raw, 0);
     // The no-ID frame without a dictionary: its first block's sequences
     // section is Repeat mode, which needs a previous table and finds none —
     // the entropy layer's name for the same bytes the CLI fails with "Data
@@ -604,14 +629,15 @@ test "decompress's §5 boundary: the dictionary expires at Window_Size" {
     // at exactly Window_Size (allowed) and one byte past it (refused); the
     // pinned CLI decodes both, reading across the boundary in the second
     // (DT1: no reference enforces the rule as written).
-    const boundary = try Dictionary.parse(&golden.dict_boundary);
-    try expectDecodeDict(&golden.dict_frame_boundary, &boundary, golden.dict_boundary_expected);
+    const boundary = try parseDictionary(&golden.dict_boundary);
+    defer testing.allocator.destroy(boundary);
+    try expectDecodeDict(&golden.dict_frame_boundary, boundary, golden.dict_boundary_expected);
     // A match that straddles the boundary: one dictionary byte, then the
     // output's own first two (the C's "span extDict &
     // currentPrefixSegment"). The pinned CLI decodes it to the same bytes.
     try expectDecodeDict(
         &golden.dict_frame_boundary_straddle,
-        &boundary,
+        boundary,
         golden.dict_boundary_straddle_expected,
     );
     // The two RLE blocks wrote 1025 bytes before the match was refused; the
@@ -619,7 +645,7 @@ test "decompress's §5 boundary: the dictionary expires at Window_Size" {
     try expectDecodeDictError(
         error.OffsetTooFar,
         &golden.dict_frame_boundary_after,
-        &boundary,
+        boundary,
         1025,
     );
     // The dictionary is required for the first frame too: without it the
@@ -629,8 +655,9 @@ test "decompress's §5 boundary: the dictionary expires at Window_Size" {
     // A dictionary with the right ID but too little content: the three-byte
     // reach is past the content, so the same `OffsetTooFar` (the pinned CLI
     // decodes this one too, reading a byte in front of the content).
-    const short = try Dictionary.parse(&golden.dict_boundary_short);
-    try expectDecodeDictError(error.OffsetTooFar, &golden.dict_frame_boundary, &short, 1024);
+    const short = try parseDictionary(&golden.dict_boundary_short);
+    defer testing.allocator.destroy(short);
+    try expectDecodeDictError(error.OffsetTooFar, &golden.dict_frame_boundary, short, 1024);
 }
 
 test "decompress seeds the frame state from the dictionary, not per block" {
@@ -642,11 +669,13 @@ test "decompress seeds the frame state from the dictionary, not per block" {
     // matches but whose tables differ must not silently succeed through a
     // re-parse. The dictionary is parsed once: a second decode through the
     // same value is deterministic.
-    const trained = try Dictionary.parse(golden.dict_trained);
-    try expectDecodeDict(golden.dict_frame_s00, &trained, golden.dict_s00);
-    try expectDecodeDict(golden.dict_frame_s00, &trained, golden.dict_s00);
+    const trained = try parseDictionary(golden.dict_trained);
+    defer testing.allocator.destroy(trained);
+    try expectDecodeDict(golden.dict_frame_s00, trained, golden.dict_s00);
+    try expectDecodeDict(golden.dict_frame_s00, trained, golden.dict_s00);
     // A raw dictionary with the *right* ID cannot be built (initRaw names
     // none); a parsed dictionary's tables are what the frame sees.
-    const copy = try Dictionary.parse(golden.dict_trained);
-    try expectDecodeDict(golden.dict_frame_s00, &copy, golden.dict_s00);
+    const copy = try parseDictionary(golden.dict_trained);
+    defer testing.allocator.destroy(copy);
+    try expectDecodeDict(golden.dict_frame_s00, copy, golden.dict_s00);
 }
