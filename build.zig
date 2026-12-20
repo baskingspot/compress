@@ -21,6 +21,12 @@ const Fixture = struct { path: []const u8 };
 
 const fixtures = [_]Fixture{
     .{ .path = "src/brotli/dictionary.bin.base64" },
+    .{ .path = "src/brotli/encode_dict.bin.base64" },
+    .{ .path = "src/brotli/testdata/cli_golden_q0.br.base64" },
+    .{ .path = "src/brotli/testdata/cli_golden_q1.br.base64" },
+    .{ .path = "src/brotli/testdata/cli_golden_q2.br.base64" },
+    .{ .path = "src/brotli/testdata/cli_golden_q2_records.br.base64" },
+    .{ .path = "src/brotli/testdata/cli_golden_q3.br.base64" },
     .{ .path = "src/brotli/testdata/cli_golden_q9_w16.br.base64" },
     .{ .path = "src/flate/testdata/huffman-null-max.golden.base64" },
     .{ .path = "src/flate/testdata/huffman-null-max.in.base64" },

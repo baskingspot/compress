@@ -859,6 +859,46 @@ pub const cli_digits_q11: Stream = .{
     .plain = repeat.repeatString("0123456789", 40),
 };
 
+/// The pinned CLI's own output (brotli 1.2.1; the encoder source is
+/// identical to 1.2.0's) over the 8,192-byte conformance text
+/// (`"the quick brown fox jumps over the lazy dog. " * 200` truncated to
+/// 8,192) at each implemented encoder quality, file form (`brotli -q N -c
+/// FILE`): the compact per-quality encode anchors.
+pub const encode_golden_text_len = 8192;
+
+fn encodeGoldenPlain() []const u8 {
+    const repeated = repeat.repeatString("the quick brown fox jumps over the lazy dog. ", 200);
+    return repeated[0..encode_golden_text_len];
+}
+
+pub const cli_golden_q0: Stream = .{
+    .bytes = fixtures.cli_golden_q0_br,
+    .plain = encodeGoldenPlain(),
+};
+
+pub const cli_golden_q1: Stream = .{
+    .bytes = fixtures.cli_golden_q1_br,
+    .plain = encodeGoldenPlain(),
+};
+
+pub const cli_golden_q2: Stream = .{
+    .bytes = fixtures.cli_golden_q2_br,
+    .plain = encodeGoldenPlain(),
+};
+
+pub const cli_golden_q3: Stream = .{
+    .bytes = fixtures.cli_golden_q3_br,
+    .plain = encodeGoldenPlain(),
+};
+
+/// The q2 >128-command (fresh fast-tree) anchor: the CLI's file-form output
+/// over `testdata/cli_golden_records.in` (200 `id=NNNN,name=userNN` lines,
+/// 4,000 bytes).
+pub const cli_golden_q2_records: Stream = .{
+    .bytes = fixtures.cli_golden_q2_records_br,
+    .plain = @embedFile("testdata/cli_golden_records.in"),
+};
+
 /// The pinned CLI's own output (brotli 1.2.0, `brotli -q 9 -w 16 -c`): the
 /// largest CLI fixture, over this file's own text at the commit that landed
 /// it, frozen as `testdata/cli_golden_q9_w16.in` (later edits to this file do

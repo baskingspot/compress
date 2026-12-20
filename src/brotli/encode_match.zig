@@ -17,6 +17,8 @@ const assert = std.debug.assert;
 const fastmem = @import("fastmem");
 
 const common = @import("common.zig");
+const dict = @import("encode_dict.zig");
+const math = @import("encode_math.zig");
 
 /// The input history the matcher searches, addressed by absolute stream
 /// position. `bytes` is the ring (or, for the one-shot, the input itself)
@@ -64,35 +66,30 @@ fn hashBytes(bytes: []const u8, index: usize) u32 {
 }
 
 /// The reference's `Log2FloorNonZero`.
-pub fn log2FloorNonZero(n: usize) u32 {
-    assert(n != 0);
-    return @bitSizeOf(usize) - 1 - @as(u32, @clz(n));
-}
+pub const log2FloorNonZero = math.log2FloorNonZero;
 
-const literal_byte_score = 135;
-const distance_bit_penalty = 30;
-/// `BROTLI_SCORE_BASE`: "score must be positive after applying maximal
-/// penalty". The constant cancels from every comparison; it is here for the
-/// port's arithmetic to read like the reference's.
-const score_base = distance_bit_penalty * 8 * @sizeOf(usize);
-
-fn backwardReferenceScore(copy_length: usize, backward: usize) u64 {
-    return score_base + literal_byte_score * copy_length -
-        distance_bit_penalty * log2FloorNonZero(backward);
-}
-
-fn backwardReferenceScoreUsingLastDistance(copy_length: usize) u64 {
-    return literal_byte_score * copy_length + score_base + 15;
-}
+const literal_byte_score = math.literal_byte_score;
+const distance_bit_penalty = math.distance_bit_penalty;
+const score_base = math.score_base;
+const backwardReferenceScore = math.backwardReferenceScore;
+const backwardReferenceScoreUsingLastDistance = math.backwardReferenceScoreUsingLastDistance;
 
 /// The reference's `HasherSearchResult`: the best candidate `findLongestMatch`
-/// found. `len_code_delta` is always zero at this class (no dictionary
-/// matches), and is kept because the command's copy-code math reads it.
-pub const SearchResult = struct {
-    len: usize,
-    distance: usize,
-    score: u64,
-    len_code_delta: i32,
+/// found. `len_code_delta` is the dictionary word's length minus the produced
+/// length (zero for window matches), read by the command's copy-code math.
+pub const SearchResult = dict.SearchResult;
+
+/// The distance ceiling the dictionary class checks against
+/// (`BROTLI_MAX_DISTANCE`, the RFC 7932 distance ceiling at NPOSTFIX 0,
+/// NDIRECT 0).
+const max_dictionary_distance = 0x3FFFFFC;
+
+/// The hasher's quality variant: `q2` is `H2` (one bucket slot plus the
+/// shallow static-dictionary lookup), `q3` is `H3` (two sweep slots, no
+/// dictionary).
+pub const Mode = enum {
+    q2,
+    q3,
 };
 
 /// The q3 hasher's state: the bucket table, whose entries are absolute
@@ -102,6 +99,11 @@ pub const Hasher = struct {
     /// start, and the zero reads as "position 0", which the reference's
     /// zeroed table does too.
     buckets: []u32,
+    /// `q2`'s H2 or `q3`'s H3 behavior.
+    mode: Mode,
+    /// The reference's stream-scoped dictionary lookup throttle counters
+    /// (`HasherCommon.dict_num_lookups`/`dict_num_matches`), used by H2.
+    dict_counters: dict.Counters,
 
     /// The reference's `Prepare`: zero the whole table. (Its partial-prepare
     /// shortcut for one-shot inputs only skips buckets no lookup can read,
@@ -109,6 +111,7 @@ pub const Hasher = struct {
     pub fn init(self: *Hasher) void {
         assert(self.buckets.len == bucket_size);
         fastmem.set(u32, self.buckets, 0);
+        self.dict_counters = .zero;
     }
 
     /// The reference's `StitchToPreviousBlock`: the three bytes before the
@@ -122,9 +125,14 @@ pub const Hasher = struct {
     }
 
     /// The reference's `Store`: hash the five bytes at `position` and drop
-    /// the position into the sweep slot bit 3 selects.
+    /// the position into the sweep slot bit 3 selects (H3) or the one bucket
+    /// (H2).
     fn store(self: *Hasher, window: Window, position: usize) void {
         const key = hashBytes(window.bytes, position & window.mask);
+        if (self.mode == .q2) {
+            self.buckets[key] = @truncate(position);
+            return;
+        }
         const off = position & bucket_sweep_mask;
         self.buckets[(key + off) & bucket_mask] = @truncate(position);
     }
@@ -134,11 +142,115 @@ pub const Hasher = struct {
         while (i < end) : (i += 1) self.store(window, i);
     }
 
+    /// The reference's `FindLongestMatch` for the selected hasher.
+    fn findLongestMatch(
+        self: *Hasher,
+        window: Window,
+        dist_cache: *const [4]i32,
+        cur_ix: usize,
+        max_length: usize,
+        max_backward: usize,
+        block_end: usize,
+        out: *SearchResult,
+    ) void {
+        switch (self.mode) {
+            .q2 => self.findLongestMatchH2(
+                window,
+                dist_cache,
+                cur_ix,
+                max_length,
+                max_backward,
+                block_end,
+                out,
+            ),
+            .q3 => self.findLongestMatchH3(
+                window,
+                dist_cache,
+                cur_ix,
+                max_length,
+                max_backward,
+                block_end,
+                out,
+            ),
+        }
+    }
+
+    /// The reference's `FindLongestMatch` for `H2`: the last-distance
+    /// candidate, then the single bucket slot, then the shallow static
+    /// dictionary when no window match improved the score. A last-distance
+    /// win stores the position and returns without checking the bucket or
+    /// the dictionary; a bucket win stores (already stored) and returns
+    /// before the dictionary.
+    fn findLongestMatchH2(
+        self: *Hasher,
+        window: Window,
+        dist_cache: *const [4]i32,
+        cur_ix: usize,
+        max_length: usize,
+        max_backward: usize,
+        block_end: usize,
+        out: *SearchResult,
+    ) void {
+        const buckets = self.buckets;
+        const best_len_in = out.len;
+        const compare_char = window.compare(cur_ix + best_len_in, block_end);
+        const key = hashBytes(window.bytes, cur_ix & window.mask);
+        const min_score = out.score;
+        const best_score = out.score;
+        const best_len = best_len_in;
+        const cached_backward: usize = @intCast(dist_cache[0]);
+        out.len_code_delta = 0;
+        if (cached_backward != 0 and cached_backward <= cur_ix) {
+            const prev = (cur_ix - cached_backward) & window.mask;
+            if (compare_char == window.bytes[prev + best_len]) {
+                const len = findMatchLength(window, cur_ix - cached_backward, cur_ix, max_length);
+                if (len >= 4) {
+                    const score = backwardReferenceScoreUsingLastDistance(len);
+                    if (best_score < score) {
+                        out.len = len;
+                        out.distance = cached_backward;
+                        out.score = score;
+                        buckets[key] = @truncate(cur_ix);
+                        return;
+                    }
+                }
+            }
+        }
+        const stored = buckets[key];
+        buckets[key] = @truncate(cur_ix);
+        const backward = cur_ix - stored;
+        const prev = stored & window.mask;
+        if (compare_char != window.bytes[prev + best_len_in]) return;
+        if (backward == 0 or backward > max_backward) return;
+        const len = findMatchLength(window, stored, cur_ix, max_length);
+        if (len >= 4) {
+            const score = backwardReferenceScore(len, backward);
+            if (best_score < score) {
+                out.len = len;
+                out.distance = backward;
+                out.score = score;
+                return;
+            }
+        }
+        if (min_score == out.score) {
+            dict.searchShallow(
+                window.bytes,
+                window.mask,
+                cur_ix,
+                max_length,
+                max_backward,
+                max_dictionary_distance,
+                &self.dict_counters,
+                out,
+            );
+        }
+    }
+
     /// The reference's `FindLongestMatch` for `H3`: the last-distance
     /// candidate, then the two sweep slots, then the current position is
     /// stored. Every read is bounded by `block_end`; the compare byte may
     /// land exactly on it, which reads as zero (see `Window.compare`).
-    fn findLongestMatch(
+    fn findLongestMatchH3(
         self: *Hasher,
         window: Window,
         dist_cache: *const [4]i32,
@@ -338,20 +450,23 @@ pub const Command = struct {
     dist_extra: u32,
 };
 
-/// The reference's `InitCommand`, with `copylen_code_delta` 0.
-fn initCommand(
+/// The reference's `InitCommand`: `copylen_code_delta` is the dictionary
+/// word's length minus the produced copy length (zero for window matches).
+fn initCommandWithDelta(
     insertlen: usize,
     copylen: usize,
+    copylen_code_delta: i32,
     distance_code: usize,
     out: *Command,
 ) void {
     const dist = prefixEncodeCopyDistance(distance_code);
+    const code_len: usize = @intCast(@as(i64, @intCast(copylen)) + copylen_code_delta);
     out.insert_len = @intCast(insertlen);
     out.copy_len = @intCast(copylen);
-    out.copy_len_code = @intCast(copylen);
+    out.copy_len_code = @intCast(code_len);
     out.dist_prefix = dist.code;
     out.dist_extra = dist.extra;
-    out.cmd_prefix = lengthCode(insertlen, copylen, (dist.code & 0x3FF) == 0);
+    out.cmd_prefix = lengthCode(insertlen, code_len, (dist.code & 0x3FF) == 0);
 }
 
 /// The reference's `InitInsertCommand`: an insert-only command, whose copy is
@@ -522,7 +637,13 @@ pub const Matcher = struct {
                     self.dist_cache[0] = @intCast(sr.distance);
                 }
                 assert(commands.len < commands.buffer.len);
-                initCommand(insert_length, sr.len, distance_code, &commands.buffer[commands.len]);
+                initCommandWithDelta(
+                    insert_length,
+                    sr.len,
+                    sr.len_code_delta,
+                    distance_code,
+                    &commands.buffer[commands.len],
+                );
                 commands.len += 1;
                 commands.literals += insert_length;
                 insert_length = 0;
@@ -610,7 +731,7 @@ test "the matcher finds a copy and leaves the ring at the last distance" {
     const text = "abcabcabcabc";
     var buckets: [bucket_size]u32 = @splat(0);
     var matcher: Matcher = .init(
-        .{ .buckets = &buckets },
+        .{ .buckets = &buckets, .mode = .q3, .dict_counters = .zero },
         .{ .bytes = text, .mask = std.math.maxInt(usize) },
         22,
     );

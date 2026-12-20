@@ -2,7 +2,7 @@
 //! scaffolding in `examples/cli.zig`.
 //!
 //! `encode` runs the input through `brotli.Writer.streamAll` at the encoder's
-//! `q3` class and the library's default window (22). `decode` runs it through
+//! default `q3` class and the library's default window (22). `decode` runs it through
 //! `brotli.Reader.streamAll`, which decodes every stream in the input and
 //! writes the concatenation. Each stream is consumed exactly through its last
 //! byte, so the walk starts the next one at the right position; a tail that
@@ -49,6 +49,7 @@ fn encode(arena: Allocator, in: *Io.Reader, out: *Io.Writer) !void {
         in,
         out,
         buffer,
+        .{},
     );
 }
 

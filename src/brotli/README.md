@@ -3,10 +3,11 @@
 Brotli ([RFC 7932][rfc7932]) in pure Zig: a complete decoder — the stream
 header, the meta-block ladder, the canonical prefix codes in both tree forms,
 the block-switch and context-modeling layers, and the format's built-in static
-dictionary with its 121 word transforms — plus an encoder at the reference's
-`q3` class, and `std.Io` streaming forms of both. It is the codec behind the
-`br` HTTP content encoding. This is the `compress.brotli` namespace; it
-imports only `std` and `fastmem`, and it allocates nothing.
+dictionary with its 121 word transforms — plus encoders at the reference's
+`q0`, `q1`, `q2`, and `q3` classes, and `std.Io` streaming forms of both. It
+is the codec behind the `br` HTTP content encoding. This is the
+`compress.brotli` namespace; it imports only `std` and `fastmem`, and it
+allocates nothing.
 
 The format is vendored at `docs/specs/rfc7932-brotli.txt`; `§` cites
 in this directory are sections of that file.
@@ -14,8 +15,9 @@ in this directory are sections of that file.
 The namespace is exactly `{Reader, Writer, encode, decode}`: one-shot
 `brotli.encode.compress` and `brotli.decode.decompress`, and the streaming
 `brotli.Writer` and `brotli.Reader`. The decoder came first and is the fuller
-surface; the encoder implements the reference's `q3` class. The format's
-other qualities are different encoders, not options here.
+surface; the encoder implements the reference's `q0` through `q3` classes.
+The reference's `q4` through `q11` are different encoders and are not
+representable in `encode.Level`.
 
 ## Usage
 
@@ -122,70 +124,91 @@ brotli.Reader.streamAll(comptime window_wbits: usize, in: *Io.Reader, out: *Io.W
 ## Encoding
 
 `brotli.encode` (one-shot) and `brotli.Writer` (streaming) are the encoder's
-two names. The implemented class is the reference's `q3` — the quickly hasher
-with trivial trees, one emission path, no block splitter and no context
-machinery.
+two names. The implemented classes are the reference's `q0` through `q3`:
+the two fragment compressors and the quickly hasher with static or trivial
+trees. `q0`-`q3` are zero-allocation and take a caller-owned `Buffer` for the
+streaming form.
 
 ```text
 const brotli = @import("compress").brotli; // the encoder's two names: `encode`, `Writer`
 
+// The compression classes, named by the reference's quality numbers.
+brotli.encode.Level = enum(u8) { @"0" = 0, @"1" = 1, @"2" = 2, @"3" = 3 };
+brotli.encode.Level.fromInt(number: u8) ?Level
+    // the level for a numeric quality, or null when this encoder does not
+    // implement it (q4..q11 are null); a literal needs no conversion
+brotli.encode.Options = struct { level: Level = .@"3" };
+    // `.{}` is quality 3: the reference's default class here, and the
+    // existing bytes and speed are preserved
+
 // One-shot encode: one stream, header through last byte. `target` is a cap;
 // the return value is the compressed length.
-brotli.encode.compress(source: []const u8, target: []u8) error{BufferTooSmall}!usize
+brotli.encode.compress(source: []const u8, target: []u8, options: Options) error{BufferTooSmall}!usize
     // BufferTooSmall: `target` cannot hold the stream
 brotli.encode.maxCompressedLength(input_len: usize) usize
-    // input_len + 5 * (input_len >> 14) + 7 — the q3 class's worst case: a
-    // meta-block that does not shrink is stored uncompressed, and every
-    // meta-block but the last holds at least one 16-KiB input block, so at
+    // input_len + 5 * (input_len >> 14) + 7 — the worst case over q0..q3:
+    // a meta-block that does not shrink is stored uncompressed, and every
+    // meta-block but the last holds at least one full input block, so at
     // most five bytes of header land per 16 KiB
 // Streaming encode: one `Writer` writes one stream; `finish` is required.
 // You own the `Buffer`: the history ring, the hash table, the delayed
-// commands, the tree-build scratch, and the I/O windows.
+// commands, the tree-build scratch, and the I/O windows (the fragment
+// classes reuse those regions for their own scratch).
 brotli.Writer.Buffer(comptime window_wbits: usize) type
     // { ring: [(1 << (lgwin + 1)) + 16384]u8 — the reference's ring (twice
     //   the window, so a match at the window bound is resident) plus a
     //   16-KiB mirror of its first bytes; hash: [1 << 16]u32 — the q3 bucket
-    //   table; commands: [16384]Command — the 0x2FFF budget plus one input
-    //   block's worth; scratch: the tree-build region; staging: [16384]u8,
-    //   the input block; out: [65536]u8, the compressed-output window };
-    // window_wbits is 10..24
+    //   table (the fragment classes use it as their fragment table);
+    //   commands: [16384]Command — the 0x2FFF budget plus one input block's
+    //   worth (reused as the q1 command/literal buffers); scratch: the
+    //   tree-build region (reused as the fragment arena); staging:
+    //   [16384]u8, the input block; out: [65536]u8, the compressed-output
+    //   window }; window_wbits is 10..24
 brotli.Writer.default_window_wbits: usize // 22: the reference encoder library's own default
 brotli.Writer.DefaultBuffer // Buffer(22): 9,097,172 bytes (about 8.7 MiB)
 brotli.Writer.init(comptime window_wbits: usize, output: *Io.Writer,
-    buffer: *Buffer(window_wbits)) Writer
+    buffer: *Buffer(window_wbits), options: encode.Options) Writer
     // write through `&w.writer`, then call `finish`
 brotli.Writer.writer: Io.Writer
 brotli.Writer.finish(w: *Writer) Io.Writer.Error!void
     // writes the last meta-block; the stream is incomplete without it
 brotli.Writer.streamAll(comptime window_wbits: usize, in: *Io.Reader, out: *Io.Writer,
-    buffer: *Buffer(window_wbits)) error{ ReadFailed, WriteFailed }!usize
+    buffer: *Buffer(window_wbits), options: encode.Options)
+    error{ ReadFailed, WriteFailed }!usize
 ```
 
 The quality scale is the reference's, `q0` through `q11`:
 
-- `q0`: one-pass fragment compressor (a snappy adaptation).
-- `q1`: two-pass fragment compressor.
-- `q2`: quickly hasher with precomputed static entropy codes.
-- `q3`: quickly hasher with fresh trivial trees — the implemented class.
+- `q0`: one-pass fragment compressor (a snappy adaptation) — implemented.
+- `q1`: two-pass fragment compressor — implemented.
+- `q2`: quickly hasher with precomputed static entropy codes — implemented.
+- `q3`: quickly hasher with fresh trivial trees — implemented; the default.
 - `q4`: quickly hasher with block splitting.
 - `q5`: chain hasher with splitting and context modeling.
 - `q6`-`q9`: chain hashers, longer chains.
 - `q10`: zopfli with the clustering split.
 - `q11`: zopfli, 5 candidates.
 
-Of these, only `q3` is implemented.
+`encode.Level` carries exactly `q0`-`q3`; `Level.fromInt` returns `null`
+for `q4`-`q11`.
 
-The one-shot is byte-identical to the pinned CLI's file form at `brotli -q 3`
-— the window sized to the input, which is the CLI's own automatic-window rule
-(the smallest `lgwin` in 10..24 whose `(1 << lgwin) - 16` window holds the
-whole input). The pin is asserted per row by the oracle, over every
-conformance shape, the empty input, and a size ladder of 22 boundaries (the
-window steps, the 16-KiB meta-block cadence, and their neighbours); two runs
-of the same input are identical. The Go port diverges from the C at
-`q0`-`q4`, so the C is the port's algorithm source of record. A `Writer`
-flushes at its own buffer boundaries, so its streams are valid-stream, not
-byte-pinned: the pinned CLI, the Go port, and this package's decoder all
-decode them.
+The one-shot is byte-identical to the pinned CLI's file form at `brotli -q N`
+for every implemented quality `N` in 0..3 — the window sized to the input,
+which is the CLI's own automatic-window rule (the smallest `lgwin` in 10..24
+whose `(1 << lgwin) - 16` window holds the whole input), with the CLI's
+512-KiB read loop and size hint. At `q0` and `q1` the stream header's window
+is forced to at least 18 (`max(lgwin, 18)`), so the empty input is the single
+byte `33` and a one-byte input is `03 00 80 41 03`; `q2` and `q3` keep the
+automatic window (`a1 01` for empty). The pin is asserted per row by the
+oracle, over every conformance shape, the corpus shapes, the empty input, and
+a size ladder of 22 boundaries (the window steps, the meta-block cadence, and
+their neighbours); two runs of the same input are identical. The Go port
+diverges from the C at `q0`-`q4`, so the C is the port's algorithm source of
+record. A `Writer` flushes at its own buffer boundaries, so its streams are
+valid-stream, not byte-pinned: the pinned CLI, the Go port, and this package's
+decoder all decode them. At `q0` and `q1` the `Writer` processes its 16-KiB
+staging blocks through the fragment compressor and forces the header window
+to at least 18 as well.
 
 The pin is the CLI, and the CLI's file form is not always the reference
 *library*'s one-shot. Two corners, both the CLI's, both followed here:
@@ -234,14 +257,26 @@ The pin is the CLI, and the CLI's file form is not always the reference
   here.
 - **Encoding.** The one-shot's window is the CLI's automatic one: the smallest
   `lgwin` in 10..24 whose `(1 << lgwin) - 16` bound holds the whole input, so
-  the stream header records a window sized to the data. Meta-blocks are
-  emitted the reference's way: a meta-block flushes when its delayed-symbol
-  budget (`0x2FFF` literals-and-commands) is reached or when the next 16-KiB
-  input block would not fit the window's meta-block bound, and one that does
-  not shrink is stored uncompressed with its bytes passed through. The
-  streaming `Writer` takes its window from its comptime parameter instead and
-  flushes at its own input-block boundaries; `finish` writes the last
-  meta-block, and a mid-stream `flush` forces the pending one out.
+  the stream header records a window sized to the data; `q0` and `q1` force
+  the header window to at least 18 (`max(lgwin, 18)`), as the reference does
+  for its fragment classes. `q2` and `q3` share one meta-block path: a
+  meta-block flushes when its delayed-symbol budget (`0x2FFF`
+  literals-and-commands) is reached or when the next 16-KiB input block would
+  not fit the window's meta-block bound, and one that does not shrink is
+  stored uncompressed with its bytes passed through; `q2` encodes with
+  static command and distance trees up to 128 commands and fresh fast trees
+  above, and searches the static dictionary shallowly (one bucket per key),
+  while `q3` builds fresh trivial trees and does not search the dictionary.
+  `q0` runs the reference's one-pass fragment compressor (98,304-byte first
+  blocks, then 65,536-byte blocks merged while the sample says they fit, up
+  to a 1-MiB meta-block) and `q1` its two-pass fragment compressor (128-KiB
+  blocks with per-block fresh trees); neither searches the dictionary, and
+  both store a block uncompressed when it does not shrink. The streaming
+  `Writer` takes its window from its comptime parameter instead and flushes
+  at its own input-block boundaries; `q0` and `q1` feed their 16-KiB staging
+  blocks through the fragment compressors, so their streams are valid but
+  not byte-pinned. `finish` writes the last meta-block, and a mid-stream
+  `flush` forces the pending one out.
 - **Meta-blocks.** A stream is a header plus one or more meta-blocks, each
   producing 0 to 16,777,216 bytes (§2); the caller sees only the decoded bytes
   and the stream's end, never a meta-block boundary. Metadata meta-blocks are
@@ -288,10 +323,13 @@ The pin is the CLI, and the CLI's file form is not always the reference
   `decompressBuffered` and `decompressCounted` keep it where you place it,
   so their stack stays KiB-scale; `decompress` carries it as a stack local,
   so give its threads 4 MiB or more. A `Reader` keeps the region in its
-  `Buffer`, and its own stack stays KiB-scale. `compress` carries the 256-KiB bucket table, the
-  delayed-command buffer, and the tree-build scratch as comptime locals —
-  about 600 KiB — so give encoding threads 1 MiB or more; a `Writer` keeps
-  all three in its `Buffer`.
+  `Buffer`, and its own stack stays KiB-scale. `compress` carries the
+  per-level working arrays as its stack locals: at `q3` the 256-KiB bucket
+  table, the delayed-command buffer, and the tree-build scratch — about
+  600 KiB; at `q1` the 512-KiB fragment table, the command and literal
+  buffers for one 128-KiB block, and the fragment arena — about 900 KiB; at
+  `q0` about 150 KiB. Give encoding threads 1.5 MiB or more; a `Writer`
+  keeps all of its state in its `Buffer`.
 - **Reader input.** `input` needs a buffer of at least 4 bytes (the widest
   field the bit reader assembles is 24 bits); `Io.Reader.fixed` always
   qualifies. A contiguous `peek` or `take` is served up to the history ring's
@@ -299,8 +337,10 @@ The pin is the CLI, and the CLI's file form is not always the reference
 
 ## Limitations
 
-- **Encoder: quality 3 only.** The other rungs are different encoders.
-  `brotli.encode` and `brotli.Writer` are the encoder's two names.
+- **Encoder: qualities 0-3 only.** The reference's `q4` through `q11` are
+  different encoders, not representable in `encode.Level`; `Level.fromInt`
+  returns `null` for them. `brotli.encode` and `brotli.Writer` are the
+  encoder's two names.
 - **No dictionary-supplying API.** The built-in dictionary ships
   unconditionally — any stream can reference it, so there is nothing to
   configure — and a custom or shared dictionary is outside RFC 7932: a stream
@@ -322,23 +362,25 @@ repeat, run, and digits inputs at five qualities, the `-w 10` ring vector,
 and one 34,382-byte mixed text — each decoded byte-exact through both the
 one-shot and the streaming reader, with a check on every decode that no byte
 past the decoded length was written. The encoder's half: every shape round
-trips through `compress` and through a `Writer` at every window class (the
-streaming form fed everything at once emits the one-shot's exact bytes), a
-`Writer`'s forced flush is a valid stream prefix, the empty input and the
-one-byte input are pinned to the CLI's own bytes. The 45-vector reference
-corpus is not vendored.
+trips through `compress` and through a `Writer` at every window class and
+every implemented level, the compact per-quality CLI rows (and q2's
+>128-command fresh-tree row) are byte-identical, the empty and one-byte
+inputs are pinned to the CLI's own bytes per level, and a `Writer`'s forced
+flush stays a valid stream. The 45-vector reference corpus is not vendored.
 `just fuzz 1M` runs the fuzz targets (safe only): the decoder's corpus,
 mutation, differential, and layer targets, and the encoder's round trip —
 every stream `compress` or a `Writer` writes decodes back to its input, with
 the guard past the decoded length untouched.
 `just brotli-oracle` cross-checks both directions against the pinned reference
-CLI (brotli 1.2.0) and andybalholm/brotli. Decode: the CLI's quality sweep
-(eight inputs × qualities 0..11), its window, file, metadata, and
-trailing-byte rows, and the Go port's own 40 streams, with the truncation
+CLI (brotli 1.2.1 in the flake; the encoder source is identical to 1.2.0's
+and the check admits 1.2.0 up) and andybalholm/brotli. Decode: the CLI's
+quality sweep (eight inputs × qualities 0..11), its window, file, metadata,
+and trailing-byte rows, and the Go port's own 40 streams, with the truncation
 and corruption batteries asserting the references' verdicts. Encode: our
-one-shot's stream is byte-identical to the CLI's file form on every row, and
-every stream our encoder writes — one-shot and `Writer`, every window — is
-decoded by the CLI, the Go reference, and our own decoder.
+one-shot's stream is byte-identical to the CLI's file form at every
+implemented quality (q0-q3) on every row, and every stream our encoder writes
+— one-shot and `Writer`, every implemented quality and window — is decoded by
+the CLI, the Go reference, and our own decoder.
 `just bench` runs the local benchmarks; local numbers are not performance
 claims.
 

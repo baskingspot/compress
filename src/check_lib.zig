@@ -115,13 +115,14 @@ export fn checkBrotli() void {
     var reader_buffer: brotli.Reader.DefaultBuffer = undefined;
 
     _ = brotli.encode.maxCompressedLength(source.len);
-    _ = brotli.encode.compress(&source, &target) catch 0;
+    _ = brotli.encode.compress(&source, &target, .{}) catch 0;
     _ = brotli.decode.decompress(&source, &target) catch 0;
     _ = brotli.Writer.streamAll(
         brotli.Writer.default_window_wbits,
         &input,
         &output,
         &writer_buffer,
+        .{},
     ) catch 0;
     _ = brotli.Reader.streamAll(
         brotli.Reader.default_window_wbits,

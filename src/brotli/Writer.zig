@@ -28,10 +28,19 @@ const encode = @import("encode.zig");
 /// block-split qualities, so the matcher sees 16-KiB input blocks.
 const chunk_len = encode.input_block_size;
 const match = encode.match;
+const encode_bits = @import("encode_bits.zig");
+const fragment = @import("encode_fragment.zig");
+const fragment_common = @import("encode_fragment_common.zig");
+const fragment_two_pass = @import("encode_fragment_two_pass.zig");
 
 /// The output window the emission flushes through: compressed bytes reach
 /// `output` in blocks of at most this size.
 const out_len = 1 << 16;
+
+/// The q0/q1 streaming chunk: one staging block. A fragment call's output
+/// is bounded by the reference's `2*chunk + 503` bytes, which fits in
+/// `Buffer.out`.
+const fragment_command_capacity = 3 * chunk_len / 5 + 4;
 
 /// The ring's proper size, the reference's `ComputeRbBits`: at least
 /// `lgwin + 1` bits, so a whole input block fits and the copy tail is
@@ -47,6 +56,22 @@ fn ringSize(comptime window_wbits: usize) usize {
 /// tree-build scratch, the input staging block, and the compressed-output
 /// window.
 pub fn Buffer(comptime window_wbits: usize) type {
+    comptime {
+        if (@sizeOf(fragment_common.FragmentArena) > @sizeOf(encode.Scratch)) {
+            @compileError("the fragment arena does not fit in encode.Scratch");
+        }
+        if (@alignOf(fragment_common.FragmentArena) > @alignOf(encode.Scratch)) {
+            @compileError("the fragment arena needs more alignment than encode.Scratch");
+        }
+        if (fragment_command_capacity * @sizeOf(u32) + chunk_len >
+            @sizeOf([encode.max_commands]match.Command))
+        {
+            @compileError("the q1 fragment buffers do not fit in Buffer.commands");
+        }
+        if (2 * chunk_len + 503 > out_len) {
+            @compileError("a fragment chunk's storage can exceed Buffer.out");
+        }
+    }
     return struct {
         /// The ring plus a mirror of the ring's first 16 KiB: a read of up
         /// to one input block can run past the ring's end, and the
@@ -88,6 +113,17 @@ staging: []u8,
 state: encode.State,
 /// The stream's window bits.
 lgwin: u6,
+/// The stream's compression class.
+level: encode.Level,
+/// The q0/q1 fragment regions, overlaid on the buffer (see `Buffer`).
+fragment_arena: *fragment_common.FragmentArena,
+fragment_commands: []u32,
+fragment_literals: []u8,
+fragment_hash: []u32,
+fragment_out: []u8,
+/// The q0/q1 pending partial byte and its bit count between chunks.
+fragment_pending: u8,
+fragment_bits: u3,
 /// Whether the stream header is on the wire. It is written with the first
 /// meta-block, so `init` cannot fail.
 started: bool,
@@ -108,13 +144,33 @@ pub fn init(
     comptime window_wbits: usize,
     output: *Io.Writer,
     buffer: *Buffer(window_wbits),
+    options: encode.Options,
 ) Writer {
     assert(window_wbits >= 10);
     assert(window_wbits <= 24);
     const ring_size = ringSize(window_wbits);
+    const mode: match.Mode = switch (options.level) {
+        .@"0", .@"1" => .q3,
+        .@"2" => .q2,
+        .@"3" => .q3,
+    };
+    const arena: *fragment_common.FragmentArena = @ptrCast(@alignCast(&buffer.scratch));
+    const command_bytes: [*]u8 = @ptrCast(&buffer.commands);
+    const fragment_commands =
+        @as([*]u32, @ptrCast(@alignCast(command_bytes)))[0..fragment_command_capacity];
+    const fragment_literals =
+        command_bytes[fragment_command_capacity * @sizeOf(u32) ..][0..chunk_len];
+    var pending: u8 = 0;
+    var pending_bits: u3 = 0;
+    if (options.level == .@"0" or options.level == .@"1") {
+        const header = encode_bits.windowHeader(fragment.headerWindowBits(@intCast(window_wbits)));
+        pending = @truncate(header.value);
+        pending_bits = @intCast(header.bits);
+        if (options.level == .@"0") fragment.initCommandPrefixCodes(arena);
+    }
     var state: encode.State = .init(
         .init(
-            .{ .buckets = &buffer.hash },
+            .{ .buckets = &buffer.hash, .mode = mode, .dict_counters = .zero },
             .{ .bytes = &buffer.ring, .mask = ring_size - 1 },
             @intCast(window_wbits),
         ),
@@ -123,7 +179,7 @@ pub fn init(
         &buffer.scratch,
         encode.maxMetablockSize(@intCast(window_wbits)),
     );
-    state.matcher.hasher.init();
+    if (options.level == .@"2" or options.level == .@"3") state.matcher.hasher.init();
     return .{
         .writer = .{
             .buffer = &buffer.staging,
@@ -136,6 +192,14 @@ pub fn init(
         .staging = &buffer.staging,
         .state = state,
         .lgwin = @intCast(window_wbits),
+        .level = options.level,
+        .fragment_arena = arena,
+        .fragment_commands = fragment_commands,
+        .fragment_literals = fragment_literals,
+        .fragment_hash = &buffer.hash,
+        .fragment_out = &buffer.out,
+        .fragment_pending = pending,
+        .fragment_bits = pending_bits,
         .started = false,
     };
 }
@@ -209,6 +273,13 @@ fn rebase(w: *Io.Writer, preserve: usize, capacity: usize) Io.Writer.Error!void 
 /// this step; `is_last` ends the stream.
 fn process(self: *Writer, len: usize, is_last: bool, force_flush: bool) Io.Writer.Error!void {
     assert(len <= self.staging.len);
+    switch (self.level) {
+        .@"0", .@"1" => {
+            if (len == 0 and !is_last) return;
+            return self.processFragment(self.staging[0..len], is_last);
+        },
+        .@"2", .@"3" => {},
+    }
     if (!self.started) {
         // The stream header rides with the first meta-block, so `init` has
         // nothing to fail on.
@@ -221,6 +292,52 @@ fn process(self: *Writer, len: usize, is_last: bool, force_flush: bool) Io.Write
     // mid-stream must see them, and `finish`'s own flush then has nothing
     // left to do.
     self.state.writer.sink.stream.flush() catch |err| return emitError(err);
+}
+
+/// Process one q0/q1 chunk through the fragment compressor into the output
+/// window: partial bits are carried in `fragment_pending`/`fragment_bits`,
+/// complete bytes are handed to `output`.
+fn processFragment(
+    self: *Writer,
+    chunk: []const u8,
+    is_last: bool,
+) Io.Writer.Error!void {
+    self.fragment_out[0] = self.fragment_pending;
+    var storage: fragment_common.Storage = .over(self.fragment_out);
+    storage.pos = self.fragment_bits;
+    const quality: u8 = if (self.level == .@"0") 0 else 1;
+    const table_size = fragment_common.hashTableSize(quality, chunk.len);
+    fragment_common.zeroTable(self.fragment_hash, table_size);
+    const outcome = if (self.level == .@"0")
+        fragment.compressFragmentFast(
+            self.fragment_arena,
+            chunk,
+            is_last,
+            self.fragment_hash[0..table_size],
+            &storage,
+        )
+    else
+        fragment_two_pass.compressFragmentTwoPass(
+            self.fragment_arena,
+            chunk,
+            is_last,
+            self.fragment_commands,
+            self.fragment_literals,
+            self.fragment_hash[0..table_size],
+            &storage,
+        );
+    outcome catch |err| return emitError(err);
+    assert(storage.pos <= self.fragment_out.len * 8);
+    const out_bytes = storage.pos >> 3;
+    try self.output.writeAll(self.fragment_out[0..out_bytes]);
+    const remaining_bits: u3 = @intCast(storage.pos & 7);
+    if (remaining_bits != 0) {
+        self.fragment_pending = self.fragment_out[out_bytes];
+        self.fragment_bits = remaining_bits;
+    } else {
+        self.fragment_pending = 0;
+        self.fragment_bits = 0;
+    }
 }
 
 /// Copy one input block into the ring, splitting at the ring's end, and
@@ -262,8 +379,9 @@ pub fn streamAll(
     in: *Io.Reader,
     out: *Io.Writer,
     buffer: *Buffer(window_wbits),
+    options: encode.Options,
 ) error{ ReadFailed, WriteFailed }!usize {
-    var w: Writer = .init(window_wbits, out, buffer);
+    var w: Writer = .init(window_wbits, out, buffer, options);
     const n = try in.streamRemaining(&w.writer);
     try w.finish();
     return n;
@@ -275,16 +393,21 @@ pub fn streamAll(
 // length must be untouched.
 // ---------------------------------------------------------------------------
 
-/// Encode `source` through a `Writer` at `window_wbits`, then decode with the
-/// one-shot decoder and expect identity with the sentinel rule enforced.
-fn roundTrip(comptime window_wbits: usize, source: []const u8) !void {
+/// Encode `source` through a `Writer` at `window_wbits` and `level`, then
+/// decode with the one-shot decoder and expect identity with the sentinel
+/// rule enforced.
+fn roundTripLevel(
+    comptime window_wbits: usize,
+    source: []const u8,
+    level: encode.Level,
+) !void {
     const gpa = testing.allocator;
     var out: Io.Writer.Allocating = .init(gpa);
     defer out.deinit();
     const buffer = try gpa.create(Buffer(window_wbits));
     defer gpa.destroy(buffer);
     var in: Io.Reader = .fixed(source);
-    _ = try streamAll(window_wbits, &in, &out.writer, buffer);
+    _ = try streamAll(window_wbits, &in, &out.writer, buffer, .{ .level = level });
 
     const plain = try gpa.alloc(u8, source.len + 1);
     defer gpa.free(plain);
@@ -295,6 +418,10 @@ fn roundTrip(comptime window_wbits: usize, source: []const u8) !void {
     try testing.expectEqual(@as(u8, 0xA5), plain[decoded]);
 }
 
+fn roundTrip(comptime window_wbits: usize, source: []const u8) !void {
+    try roundTripLevel(window_wbits, source, .@"3");
+}
+
 test "round trip: the README's shapes through a Writer" {
     try roundTrip(22, "");
     try roundTrip(22, "A");
@@ -302,6 +429,25 @@ test "round trip: the README's shapes through a Writer" {
     try roundTrip(22, repeat.repeatString("the quick brown fox jumps over the lazy dog. ", 200));
     try roundTrip(10, repeat.repeatString("\x5a", 3000));
     try roundTrip(24, "abcabcabcabcabcabc");
+}
+
+test "round trip: every implemented level through a Writer" {
+    const text = repeat.repeatString("the quick brown fox jumps over the lazy dog. ", 200);
+    for ([_]encode.Level{ .@"0", .@"1", .@"2", .@"3" }) |level| {
+        try roundTripLevel(22, "", level);
+        try roundTripLevel(22, "A", level);
+        try roundTripLevel(10, text, level);
+        try roundTripLevel(22, text, level);
+        try roundTripLevel(24, repeat.repeatString("\x5a", 3000), level);
+    }
+}
+
+test "round trip: fragment writers across multi-block input" {
+    var source: [80 * 1024]u8 = undefined;
+    for (&source, 0..) |*byte, i| byte.* = @truncate((i * 13) ^ (i >> 4));
+    for ([_]encode.Level{ .@"0", .@"1" }) |level| {
+        try roundTripLevel(17, &source, level);
+    }
 }
 
 test "round trip: a multi-block input through a Writer" {
@@ -333,11 +479,11 @@ test "a Writer fed everything at once is the one-shot" {
     const buffer = try gpa.create(Buffer(comptime_lgwin));
     defer gpa.destroy(buffer);
     var in: Io.Reader = .fixed(&source);
-    _ = try streamAll(comptime_lgwin, &in, &streamed.writer, buffer);
+    _ = try streamAll(comptime_lgwin, &in, &streamed.writer, buffer, .{});
 
     const one_shot = try gpa.alloc(u8, encode.maxCompressedLength(source.len));
     defer gpa.free(one_shot);
-    const written = try encode.compress(&source, one_shot);
+    const written = try encode.compress(&source, one_shot, .{});
     try testing.expectEqualSlices(u8, one_shot[0..written], streamed.written());
 }
 
@@ -347,7 +493,7 @@ test "flush forces the pending meta-block out" {
     defer gpa.destroy(buffer);
     var out: Io.Writer.Allocating = .init(gpa);
     defer out.deinit();
-    var w: Writer = .init(22, &out.writer, buffer);
+    var w: Writer = .init(22, &out.writer, buffer, .{});
     try w.writer.writeAll("hello world, hello world, hello world");
     const before = out.written().len;
     try w.writer.flush();

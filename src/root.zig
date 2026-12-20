@@ -8,10 +8,10 @@
 const std = @import("std");
 const testing = std.testing;
 
-/// brotli (RFC 7932): one-shot `encode.compress` and `decode.decompress`, and
-/// the streaming `Reader` and `Writer`. Caller-owned buffers, no heap
-/// allocation. API: `src/brotli/README.md`. Format:
-/// docs/specs/rfc7932-brotli.txt.
+/// brotli (RFC 7932): one-shot `encode.compress` (qualities 0-3) and
+/// `decode.decompress`, and the streaming `Reader` and `Writer`.
+/// Caller-owned buffers, no heap allocation. API: `src/brotli/README.md`.
+/// Format: docs/specs/rfc7932-brotli.txt.
 pub const brotli = @import("brotli/root.zig");
 /// Raw DEFLATE (RFC 1951): one-shot `encode.compress` and `decode.decompress`,
 /// and the streaming `Reader` and `Writer`. Caller-owned buffers, no heap
@@ -57,6 +57,8 @@ test {
     // The consumer surface, spelled the way a consumer spells it: names are
     // reached through the codec namespaces, and nothing is flat at the root.
     _ = brotli.encode.compress;
+    _ = brotli.encode.Options;
+    _ = brotli.encode.Level;
     _ = brotli.decode.decompress;
     _ = brotli.decode.DecompressError;
     _ = brotli.Reader.streamAll;
