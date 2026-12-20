@@ -165,17 +165,22 @@ and dependency with a license that is not ours.
   Zig std's `std.compress.flate.Decompress.zig` (MIT, in-tree, studied).
   Reimplemented in this package's shape — wire-bit orientation, table
   packing, chain layout, and the completeness rules are ours; no code copied.
-- `src/zstd/` encoder (`match_compress.zig`, `block_compress.zig`,
-  `literals_compress.zig`, `sequences_compress.zig`, `fse_compress.zig`,
-  `huff0_compress.zig`, and the writer inverses in `bits.zig`): a port of the
-  algorithms in facebook/zstd v1.5.7 (BSD-3-Clause or GPLv2) — the level-1
-  fast match finder (`zstd_fast.c`), the block emission ladder
-  (`zstd_compress.c`), the literals and sequences sections
+- `src/zstd/` encoder (`match_compress.zig`, `dfast_compress.zig`,
+  `lazy_compress.zig`, `opt_compress.zig`, `post_split.zig`,
+  `split_compress.zig`, `block_compress.zig`, `literals_compress.zig`,
+  `sequences_compress.zig`, `fse_compress.zig`, `huff0_compress.zig`, and
+  the writer inverses in `bits.zig`): a port of the algorithms in
+  facebook/zstd v1.5.7 (BSD-3-Clause or GPLv2) — the fast/dfast match
+  finders (`zstd_fast.c`, `zstd_double_fast.c`), the greedy/lazy/lazy2/
+  btlazy2 finders (`zstd_lazy.c`), the optimal parser and `btultra` price
+  model (`zstd_opt.c`), the block emission ladder and post-sequence block
+  splitter/entropy estimator (`zstd_compress.c`), the pre-block splitter
+  (`zstd_preSplit.c`), the literals and sequences sections
   (`zstd_compress_literals.c`, `zstd_compress_sequences.c`), the FSE
   normalize/table builder and description writer (`fse_compress.c`), and the
-  Huffman tree builder, tree-description writer, and streams
-  (`huf_compress.c`), including the hash primes and the FSE rounding table
-  (`rtbTable`). The algorithm is ported, not the code; `encode.zig` and
+  Huffman tree builder, tree-description writer, optimal-depth search, and
+  streams (`huf_compress.c`), including the hash primes and the FSE rounding
+  table (`rtbTable`). The algorithm is ported, not the code; `encode.zig` and
   `Writer.zig` follow the same reference's frame-header and block-chain
   emission (`ZSTD_writeFrameHeader`, `ZSTD_compressContinue_internal`).
   Attribution: Copyright (c) Meta Platforms, Inc. and affiliates,
