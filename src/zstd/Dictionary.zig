@@ -428,34 +428,45 @@ test "parse accepts the incomplete statistics the references ship" {
 }
 
 test "parse rejects each malformed piece with its own name" {
+    // One heap-allocated value for every call: each `parse` call site holds a
+    // 1.3-MiB return slot on the stack, and this test makes too many calls
+    // for a small stack.
+    const dictionary = try testing.allocator.create(Dictionary);
+    defer testing.allocator.destroy(dictionary);
     // §5 — the magic. Fewer than four bytes cannot carry it (`Truncated`);
     // four wrong bytes are `BadDictionaryMagic`.
-    try testing.expectError(error.Truncated, parse(&.{}));
-    try testing.expectError(error.Truncated, parse(&.{ 0x37, 0xa4, 0x30 }));
-    try testing.expectError(error.BadDictionaryMagic, parse(&.{ 0x38, 0xa4, 0x30, 0xec }));
-    try testing.expectError(error.BadDictionaryMagic, parse(&golden.frame_magic));
+    try testing.expectError(error.Truncated, parseInto(&.{}, dictionary));
+    try testing.expectError(error.Truncated, parseInto(&.{ 0x37, 0xa4, 0x30 }, dictionary));
+    try testing.expectError(
+        error.BadDictionaryMagic,
+        parseInto(&.{ 0x38, 0xa4, 0x30, 0xec }, dictionary),
+    );
+    try testing.expectError(error.BadDictionaryMagic, parseInto(&golden.frame_magic, dictionary));
     // §5 — the ID: cut short is `Truncated`; zero is `InvalidDictionaryId`
     // (DT4: the C reads it, ours fails closed).
-    try testing.expectError(error.Truncated, parse(&.{ 0x37, 0xa4, 0x30, 0xec, 0x01 }));
+    try testing.expectError(
+        error.Truncated,
+        parseInto(&.{ 0x37, 0xa4, 0x30, 0xec, 0x01 }, dictionary),
+    );
     const zero_id = [_]u8{ 0x37, 0xa4, 0x30, 0xec, 0, 0, 0, 0 };
-    try testing.expectError(error.InvalidDictionaryId, parse(&zero_id));
+    try testing.expectError(error.InvalidDictionaryId, parseInto(&zero_id, dictionary));
     // §5's tables: an empty description is the literals reader's malformed
     // name, and a source that ends inside the three FSE descriptions is the
     // FSE reader's (the trained fixture truncated after each piece).
     const after_id = [_]u8{ 0x37, 0xa4, 0x30, 0xec, 1, 0, 0, 0 };
-    try testing.expectError(error.MalformedHuffmanWeights, parse(&after_id));
+    try testing.expectError(error.MalformedHuffmanWeights, parseInto(&after_id, dictionary));
     const tree_len = 1 + golden.dict_trained[8]; // the FSE-weight form's header byte
     try testing.expectError(
         error.MalformedHuffmanWeights,
-        parse(golden.dict_trained[0 .. 8 + tree_len - 1]),
+        parseInto(golden.dict_trained[0 .. 8 + tree_len - 1], dictionary),
     );
     try testing.expectError(
         error.MalformedFseTable,
-        parse(golden.dict_trained[0 .. 8 + tree_len + 1]),
+        parseInto(golden.dict_trained[0 .. 8 + tree_len + 1], dictionary),
     );
     // The 12 repcode bytes: a source that ends before them is `Truncated`.
     const before_reps = golden.dict_trained[0 .. golden.dict_trained.len - 14_378 - 1];
-    try testing.expectError(error.Truncated, parse(before_reps));
+    try testing.expectError(error.Truncated, parseInto(before_reps, dictionary));
     // §5 — "Each repeat offset must have a value less than the dictionary
     // size": a zero byte, and a value above the content size, are both
     // `InvalidDictionaryRepcode`. The trained fixture's bytes are patched at
@@ -465,10 +476,9 @@ test "parse rejects each malformed piece with its own name" {
     for ([_]u32{ 0, 14_379, 0xffff_ffff }) |bad| {
         fastmem.copy(u8, &patched, golden.dict_trained);
         common.writeInt(u32, patched[reps_at..][0..4], bad);
-        try testing.expectError(error.InvalidDictionaryRepcode, parse(&patched));
+        try testing.expectError(error.InvalidDictionaryRepcode, parseInto(&patched, dictionary));
     }
 }
-
 test "the trained dictionary promotes all four tables, the incomplete ones degrade" {
     // `ZSTD_loadCEntropy`'s promotion rules (`zstd_compress.c:5047-5079`):
     // the literals tree is `repeat_valid` only on 256 symbols with no zero
