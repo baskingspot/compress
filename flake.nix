@@ -65,6 +65,9 @@
               lz4
               bzip2
               xz
+              # The bench harness reaches boxes through SSM; ec2bench needs
+              # the session-manager-plugin on PATH.
+              ssm-session-manager-plugin
             ])
             # `just test-be` runs the unit tests on a big-endian target;
             # qemu-user builds only for Linux hosts.
