@@ -447,11 +447,12 @@ tests and sentinel overrun checks, an oracle lane, fuzz targets, the module
   (fast-mode class pin, ratio within about 0.2% of `xz -0`..`-3` on the 1.28
   MB words shape); all four Checks; levels 4-9 and the legacy `.lzma` format
   are out of scope.
-- zstd: levels 1-15 byte-pinned to the pinned CLI v1.5.7 file form (fast,
-  dfast, greedy, lazy, lazy2, btlazy2, btopt, btultra, with the post-sequence
-  splitter from level 13); buffers take a comptime level capacity; dictionaries
-  pinned at levels 1-3 and refused with `error.DictionaryUnsupported` at 4+;
-  levels 16-22 (btultra2, `--ultra`, LDM) unimplemented.
+- zstd: levels 1-19 byte-pinned to the pinned CLI v1.5.7 file form (fast,
+  dfast, greedy, lazy, lazy2, btlazy2, btopt, btultra, btultra2, with the
+  post-sequence splitter from level 13 and btultra2's two-pass first block
+  from level 16); buffers take a comptime level capacity; dictionaries pinned
+  at levels 1-3 and refused with `error.DictionaryUnsupported` at 4+; levels
+  20-22 (`--ultra`, LDM) unimplemented.
 - brotli: qualities 0-11 all byte-pinned to the pinned CLI file form (q0-q1
   fragment, q2-q3 quick, q4-q9 splitter/context/chain hashers, q10-q11
   zopfli/H10 optimal parsing); q4+ allocate setup state from
