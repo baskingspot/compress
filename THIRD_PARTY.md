@@ -98,19 +98,25 @@ and dependency with a license that is not ours.
   `encode_bits.zig`, `encode_math.zig`, `encode_params.zig`,
   `encode_fragment.zig`, `encode_fragment_common.zig`,
   `encode_fragment_two_pass.zig`, `encode_dict.zig`, `encode_dict_data.zig`,
-  `encode_static_data.zig`, `encode_dict.bin.base64`, and `Writer.zig`: the
-  brotli encoder at the reference's q0-q3 classes is ported from google/brotli
-  v1.2.1 (MIT) `c/enc/` (`encode.c`, `compress_fragment.c`,
-  `compress_fragment_two_pass.c`, `brotli_bit_stream.c`,
-  `entropy_encode.c`, `entropy_encode_static.h`, `hash.h`,
-  `hash_longest_match_quickly_inc.h`, `hash_base.h`, `backward_references_inc.h`,
-  `command.h`, `prefix.h`, `quality.h`, `params.h`, `fast_log.c`,
-  `dictionary_hash.c`/`dictionary_hash_inc.h`, `encoder_dict.c`) and
-  `c/tools/brotli.c`'s window/chunk rules. The fast static-dictionary table is
-  generated from the shipped dictionary and NDBITS by
-  `scripts/brotli_encoder_dict_gen.py`; the static entropy tables are
-  transcribed from `entropy_encode_static.h` and `encode.c`. The source of
-  record tag is v1.2.1: the flake's nixpkgs resolves brotli 1.2.1, and
+  `encode_static_data.zig`, `encode_dict.bin.base64`, `encode_high.zig`,
+  `encode_hasher.zig`, `encode_blocks.zig`, `encode_bitstream.zig`,
+  `encode_context.zig`, and `Writer.zig`: the brotli encoder at the
+  reference's q0-q9 classes is ported from google/brotli v1.2.1 (MIT)
+  `c/enc/` (`encode.c`, `compress_fragment.c`, `compress_fragment_two_pass.c`,
+  `brotli_bit_stream.c`, `block_encoder_inc.h`, `entropy_encode.c`,
+  `entropy_encode_static.h`, `hash.h`, `hash_base.h`,
+  `hash_longest_match_quickly_inc.h`, `hash_longest_match_inc.h`,
+  `hash_longest_match64_inc.h`, `hash_longest_match_simd_inc.h`,
+  `hash_longest_match64_simd_inc.h`, `hash_forgetful_chain_inc.h`,
+  `matching_tag_mask.h`, `find_match_length.h`, `backward_references.c`,
+  `backward_references_inc.h`, `metablock.c`, `metablock_inc.h`,
+  `histogram.h`, `histogram_inc.h`, `command.h`, `prefix.h`, `quality.h`,
+  `params.h`, `fast_log.c`, `dictionary_hash.c`/`dictionary_hash_inc.h`,
+  `encoder_dict.c`) and `c/tools/brotli.c`'s window/chunk rules. The fast
+  static-dictionary table is generated from the shipped dictionary and
+  NDBITS by `scripts/brotli_encoder_dict_gen.py`; the static entropy tables
+  are transcribed from `entropy_encode_static.h` and `encode.c`. The source
+  of record tag is v1.2.1: the flake's nixpkgs resolves brotli 1.2.1, and
   google/brotli's `c/enc` and `c/tools` are byte-for-byte identical between
   v1.2.0 and v1.2.1 (only the decoder's T9 fix and the version header
   moved; the two CLIs emit identical bytes on the research's 132-row sweep).

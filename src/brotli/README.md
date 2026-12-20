@@ -262,9 +262,12 @@ The pin is the CLI, and the CLI's file form is not always the reference
   abandoned writer. At `q4`-`q9` the setup allocation is dominated by the
   hasher table (from `0.5 MiB` at `q5`/`H40` to `32 MiB` at `q9`/`H6`, with
   `H54` `4 MiB` at `q4`), the splitter/histogram scratch (about `1.1 MiB`),
-  and the command buffer (`20` bytes per `maxMetaBlockSize / 8` commands).
-  The `Writer.Buffer` regions at `q4`-`q9` supply only the 16-KiB staging
-  block and the 64-KiB output window. `decompress` writes only into `target`,
+  and the command buffer (`20` bytes per `maxMetaBlockSize / 8` commands
+  plus one input block's worth). The `Writer.Buffer` regions at `q4`-`q9`
+  supply only the 16-KiB staging block and the 64-KiB output window; the
+  streaming state also allocates the history ring
+  (`1 << (1 + max(lgwin, lgblock))` bytes: 8 MiB at the default window, 32 MiB
+  at window 24). `decompress` writes only into `target`,
   leaves the bytes past the returned length untouched, and returns
   `error.BufferTooSmall` before any write that would pass the end. `compress`
   writes only into `target`, leaves the bytes past the returned length
@@ -378,10 +381,10 @@ The pin is the CLI, and the CLI's file form is not always the reference
   keeps all of its `q0`-`q3` state in its `Buffer`. At `q4`-`q9` the working
   state is heap-allocated from `Options.allocator` at setup (the hasher
   table, the splitter histograms and block arrays, and the command buffer),
-  so `compress`'s stack stays KiB-scale; the setup allocation is about 3 MiB
-  at `q4` on a 64-KiB input (`H4`), about 4.5 MiB at `q5` (`H58`), and up to
-  about 44 MiB at `q9` on a ≥1-MiB input (`H6` with its 32-MiB table and the
-  10-MiB command buffer).
+  so `compress`'s stack stays KiB-scale; the setup allocation is about
+  3.5 MiB at `q4` on a 64-KiB input (`H4`), about 4.5 MiB at `q5` (`H58`),
+  and about 48 MiB at `q9` on a ≥1-MiB input (`H6`'s 32-MiB table and the
+  14-MiB command buffer).
 - **Reader input.** `input` needs a buffer of at least 4 bytes (the widest
   field the bit reader assembles is 24 bits); `Io.Reader.fixed` always
   qualifies. A contiguous `peek` or `take` is served up to the history ring's

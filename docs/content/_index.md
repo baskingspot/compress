@@ -78,7 +78,7 @@ just test
 | [`gzip`](api/#compress.gzip)     | gzip, RFC 1952        | encode, decode, streaming                    |
 | [`zlib`](api/#compress.zlib)     | zlib, RFC 1950        | encode, decode, streaming, preset dictionary |
 | [`zstd`](api/#compress.zstd)     | Zstandard, RFC 8878   | encode, decode, streaming, dictionaries      |
-| [`brotli`](api/#compress.brotli) | Brotli, RFC 7932      | encode (qualities 0-3), decode, streaming    |
+| [`brotli`](api/#compress.brotli) | Brotli, RFC 7932      | encode (qualities 0-9), decode, streaming    |
 
 `flate` is the kernel: `gzip` and `zlib` are containers over it, each adding its framing, its checksum, and its own error names. `snappy`, `lz4`, `zstd`, and `brotli` are self-contained.
 
@@ -128,7 +128,7 @@ A `Writer` compresses into an `Io.Writer`, and a `Reader` decompresses from an `
 
 ## Who allocates
 
-The codec holds no allocator, and every call that allocates says so in its name. This table is the whole contract:
+The codec holds no allocator, and every call that allocates says so in its name — with one documented exception: Brotli `q4`-`q9` take a setup allocator in `encode.Options` (required at those levels) and free it before the call returns. This table is the whole contract:
 
 | Call                                                    | Allocates                                                                             |
 | ------------------------------------------------------- | ------------------------------------------------------------------------------------- |
@@ -170,7 +170,7 @@ Pick the format for the job, not the fastest name:
 | A zlib-shaped wire format       | zlib   | gzip without the file framing, plus a preset dictionary      |
 | In-memory blocks, latency-bound | snappy | No ratio to speak of; the framing here is this package's own |
 | Existing raw LZ4 block records  | lz4    | The decoded length stays out of band; no frame or dictionary |
-| Web text, either direction      | brotli | Encoder at qualities 0-3; the static dictionary ships inside |
+| Web text, either direction      | brotli | Encoder at qualities 0-9; the static dictionary ships inside |
 
 The zstd encoder is byte-identical to `zstd -1` at level 1 and `zstd -3` at level 3, which pins it to the fast class; its `Level` enum has `@"1"` and `@"3"`, and another number is not representable. The DEFLATE encoder's `Level` has `@"1"` (fixed-Huffman and stored blocks) and `@"6"` (dynamic-Huffman, byte-identical to klauspost/compress's level 6); `gzip` and `zlib` take the same type.
 
@@ -213,6 +213,6 @@ plot` from the recorded run.
 # Limits
 
 - LZ4 is the raw block format only. There is no frame, legacy format, high-compression mode, or dictionary API.
-- The Brotli encoder implements qualities 0-3 (`encode.Level` carries those four tags); the reference's q4-q11 are different encoders and `Level.fromInt` returns `null` for them.
+- The Brotli encoder implements qualities 0-9 (`encode.Level` carries those ten tags); the reference's q10 and q11 are the optimal-parse zopfli encoders, and `Level.fromInt` returns `null` for them. Qualities 4-9 allocate their setup state from `encode.Options.allocator` and return `error.AllocatorRequired` when it is null.
 - There is no zstd dictionary trainer. The `zstd` CLI trains, and this package consumes.
 - The zstd encoder implements levels 1 and 3. The CLI's other levels are different encoders, and `Level` cannot represent them.

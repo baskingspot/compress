@@ -901,9 +901,29 @@ pub const cli_golden_q5: Stream = .{
     .plain = encodeGoldenPlain(),
 };
 
+pub const cli_golden_q6: Stream = .{
+    .bytes = fixtures.cli_golden_q6_br,
+    .plain = encodeGoldenPlain(),
+};
+
+pub const cli_golden_q7: Stream = .{
+    .bytes = fixtures.cli_golden_q7_br,
+    .plain = encodeGoldenPlain(),
+};
+
+pub const cli_golden_q8: Stream = .{
+    .bytes = fixtures.cli_golden_q8_br,
+    .plain = encodeGoldenPlain(),
+};
+
+pub const cli_golden_q9: Stream = .{
+    .bytes = fixtures.cli_golden_q9_br,
+    .plain = encodeGoldenPlain(),
+};
+
 /// The 65,536-byte mixed-text anchor over `testdata/cli_golden_anchor64k.in`
 /// (prose, records, lowercase lists, and JSON-ish lines): the splitter and
-/// context-map classes at q4 and q5.
+/// context-map classes at q4, q5, and q9.
 pub const cli_golden_anchor_plain = @embedFile("testdata/cli_golden_anchor64k.in");
 
 pub const cli_golden_q4_anchor: Stream = .{
@@ -913,6 +933,11 @@ pub const cli_golden_q4_anchor: Stream = .{
 
 pub const cli_golden_q5_anchor: Stream = .{
     .bytes = fixtures.cli_golden_q5_anchor_br,
+    .plain = cli_golden_anchor_plain,
+};
+
+pub const cli_golden_q9_anchor: Stream = .{
+    .bytes = fixtures.cli_golden_q9_anchor_br,
     .plain = cli_golden_anchor_plain,
 };
 
@@ -977,6 +1002,26 @@ pub const big_prose_pins = [_]BigProsePin{
         .level = 5,
         .stream_len = 217151,
         .sha256_hex = "7d82dbd50fcee5ae09d9f40f6b9732b06fbeb23dff86e9856811af55d06b4723",
+    },
+    .{
+        .level = 6,
+        .stream_len = 204594,
+        .sha256_hex = "ca109064841278e0bf5eaf8466c8bb5bcb7a703b4659f36f5a6e73a6388e7537",
+    },
+    .{
+        .level = 7,
+        .stream_len = 195260,
+        .sha256_hex = "8bafe7d5217241416dce1a91455a5fe27e4dd85f64cbfa2f8ea346f417304d8b",
+    },
+    .{
+        .level = 8,
+        .stream_len = 190009,
+        .sha256_hex = "ac38fd318af79317ef43de1badaf78779eb98442ea873571cb61603dfc4d9d09",
+    },
+    .{
+        .level = 9,
+        .stream_len = 185245,
+        .sha256_hex = "f9adb6df63dbd79cdd555623689e91b39a9d1cf14ce3febed2ba794240854801",
     },
 };
 

@@ -649,7 +649,7 @@ one-shot's exact bytes (a test pins that); a caller that flushes mid-stream or
 writes in pieces gets a valid stream with the encoder's own meta-block
 boundaries, which is the README's contract and the zstd precedent.
 
-**`maxCompressedLength` is the q0-q3 classes' shared bound, not §11.1's.**
+**`maxCompressedLength` is the q0-q9 classes' shared bound, not §11.1's.**
 The research's `EQ6` recorded `input_len + 3 * (input_len >> 16) + 5` —
 §11.1's bound for the *trivial* compressor's 64-KiB blocks. The q2/q3 class
 emits 16-KiB-granular meta-blocks and a tree per meta-block, and the q0/q1
@@ -783,12 +783,14 @@ file form at every rung. The design decisions:
   the 16-KiB input staging and the 64-KiB output window, with the ring and
   tables in the heap setup state. The setup size is dominated by the hasher
   (`H4` 0.5 MiB, `H54` 4 MiB, `H40`/`H41` 0.5 MiB, `H42` 1.25 MiB, `H58`/`H5`
-  1.3-16 MiB, `H68`/`H6` 2.6-32 MiB, each with its tags where present), the
+  1.3-32 MiB, `H68`/`H6` 2.6-32 MiB, each with its tags where present), the
   splitter buffers (at most 260 literal histograms x 1 KiB + 257 command
   histograms x 2.75 KiB + 257 distance histograms x 256 B, about 1.1 MiB),
   and the command buffer (20 bytes per `maxMetaBlockSize / 8` commands plus a
-  block's worth; about 0.65 MiB on a 64-KiB input, 10.5 MiB on 1.1 MiB at
-  q7-q9, up to 20 MiB at window 22).
+  block's worth; about 1.1 MiB on a 64-KiB input, 14.4 MiB on 1.1 MiB at q9,
+  up to about 24 MiB at window 22 and 48 MiB at window 24 for q9). A `Writer`
+  adds its ring (`1 << (1 + max(lgwin, lgblock))` bytes: 8 MiB at the default
+  window, 32 MiB at window 24).
 - **Parameters (`encode_params.zig`).** `q4`-`q9` use the reference's
   `ComputeLgBlock` (`16` default; at `q9`, when `lgwin > 16`,
   `min(18, lgwin)`), `MaxMetablockSize = 1 << min(1 + max(lgwin, lgblock), 24)`,
@@ -1053,7 +1055,7 @@ file form at every rung. The design decisions:
   one-shot against the streaming `Reader` (`fuzzDifferential`: same verdict,
   same named class through `sharedName`, same bytes, `§9.1`'s window cap, and
   T4's exact boundary). The encode side's self-round-trip is `fuzzEncode` and
-  `fuzzEncodeStream`; `just brotli-oracle` is the external half (q0-q3 byte
+  `fuzzEncodeStream`; `just brotli-oracle` is the external half (q0-q9 byte
   parity for the one-shot). The targets:
   `fuzzGoldenCorpus` (every vector at the exact cap, with slack, and one byte
   short, the refusal classes pinned), `fuzzTruncation` (`§10`'s prefix rule,
@@ -1203,13 +1205,15 @@ harness: `decode <stream-file> <cap-bytes>` for the one-shot and, since slice
 
 **The quality ladder's extension.** The lane now pins `encode` parity for
 every implemented quality q0..q3 over the conformance inputs, the extra seed
-files, the 22-size boundary ladder, and the file-form decode lane (q0-q3 plus
-q5/q11 decode anchors); the Writer rows cover q0..q3 × windows 10/16/22/24
-and the stream contract (decoded by the CLI, Go, and ours). The fixed row
-total is `EXPECTED_ROWS = 590`; the truncation and corruption batteries scale
-with the input files and stream lengths and are reported separately. The
-oracle harness takes the numeric quality on `encode`/`encode-stream` and
-refuses q4..q11 with `UnsupportedQuality`.
+the 22-size boundary ladder, the small-window (≤65,520-byte) and ≥1-MiB
+size-hint inputs, and the file-form decode lane at every implemented quality;
+the Writer rows cover q0..q9 × windows 10/16/22/24 and the stream contract
+(decoded by the CLI, Go, and ours). The fixed row total is
+`EXPECTED_ROWS = 1090`; the truncation and corruption batteries scale with
+the input files and stream lengths and are reported separately. The oracle
+harness takes the numeric quality on `encode`/`encode-stream` and refuses
+q10 and q11 with `UnsupportedQuality`. The brotli harness is built safe so
+the q4-q9 setup allocations do not dominate the lane's runtime.
 
 The corpus row (the 45 reference vectors) is deferred per F8. `just test`
 keeps the committed golden vectors (the CLI-verified ones) in the unit suite,
