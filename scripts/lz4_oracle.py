@@ -74,6 +74,10 @@ SIZES = (
     128 * 1024,
 )
 
+# The exact row count the run must produce: every family is seeded and fixed,
+# so a change in coverage edits this constant and nothing shrinks silently.
+EXPECTED_ROWS = 8980
+
 # One mutation per base. The sweep's rows are the corpus's blocks times this.
 MUTATIONS_PER_BASE = 25
 
@@ -185,13 +189,13 @@ def check_round_trip(label: str, data: bytes) -> None:
         raise SystemExit(f"{label}: our decoder disagrees with our encoder")
     rows += 2
 
+    # Unconditional: Go's empty-input return is the single zero token, and our
+    # decoder rejects the bare empty block, so a reference that stops returning
+    # the token fails here, naming the input, instead of losing a row.
     theirs = go_encode(data)
-    if theirs or data:
-        if our_decode(theirs, len(data)) != data:
-            raise SystemExit(f"{label}: our decoder could not decode Go's block")
-        rows += 1
-    # Go's empty-input zero return is its no-block convention. The canonical
-    # empty block is the single zero token, checked below.
+    if our_decode(theirs, len(data)) != data:
+        raise SystemExit(f"{label}: our decoder could not decode Go's block")
+    rows += 1
 
     if not c_decode(ours, data):
         raise SystemExit(f"{label}: liblz4 could not decode our block")
@@ -376,6 +380,7 @@ def main() -> int:
 
     mutation_sweep()
 
+    assert rows == EXPECTED_ROWS, f"lz4-oracle: {rows} rows, expected {EXPECTED_ROWS}"
     print(
         f"lz4-oracle: {rows} rows against pierrec/lz4 v4.1.34, liblz4, and "
         f"lz4_flex {flex_version()}, both directions, {len(SIZES)} sizes in three "
