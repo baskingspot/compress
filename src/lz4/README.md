@@ -150,9 +150,9 @@ lz4.encode.maxCompressedLength(input_len: usize) usize
     // EndMark, and a content checksum
 lz4.encode.compress(source: []const u8, target: []u8, options: Options)
     error{BufferTooSmall}!usize
-    // stack form: 64 KB blocks about 384 KiB, 256 KB about 584 KiB, 1 MB about
-    // 1.3 MiB, 4 MB about 4.3 MiB (the encoder state plus one block staging)
-lz4.encode.Buffer // one-shot scratch: 4 MiB block staging + encoder state (~4.3 MiB)
+    // stack form: 64 KB blocks about 320 KiB, 256 KB about 512 KiB, 1 MB about
+    // 1.25 MiB, 4 MB about 4.25 MiB (the encoder state plus one block staging)
+lz4.encode.Buffer // one-shot scratch: 4 MiB block staging + encoder state (~4.25 MiB)
 lz4.encode.compressBuffered(source: []const u8, target: []u8, buffer: *Buffer,
     options: Options) error{BufferTooSmall}!usize
 

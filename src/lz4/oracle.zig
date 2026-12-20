@@ -5,6 +5,9 @@
 //!
 //! Usage:
 //!   lz4-oracle encode <input-file> > block
+//!   lz4-oracle encode-level <input-file> <level> > block
+//!   lz4-oracle encode-frame <input-file> <level> <bsid> <linked> <block-crc>
+//!                           <content-crc> <store-size> > frame
 //!   lz4-oracle decode <block-file> <decoded-length> > out
 //!   lz4-oracle verdicts <records-file> > one 1/0 line per record
 //!
@@ -80,6 +83,58 @@ pub fn main(init: std.process.Init) !u8 {
         if (args.len != 3) return 1;
         const target = try arena.alloc(u8, lz4.encode.maxCompressedBlockLength(source.len));
         const written = lz4.encode.compressBlock(source, target) catch |err| {
+            print("lz4-oracle: {s}\n", .{@errorName(err)});
+            return 1;
+        };
+        try stdout_writer.interface.writeAll(target[0..written]);
+        return 0;
+    }
+
+    if (mem.eql(u8, args[1], "encode-level")) {
+        if (args.len != 4) return 1;
+        const level_number = parseInt(u8, args[3], 10) catch {
+            print("lz4-oracle: level must be 1-9\n", .{});
+            return 1;
+        };
+        const level = lz4.encode.Level.fromInt(level_number) orelse {
+            print("lz4-oracle: unimplemented level\n", .{});
+            return 1;
+        };
+        const target = try arena.alloc(u8, lz4.encode.maxCompressedBlockLength(source.len));
+        const written = lz4.encode.compressBlockLevel(source, target, level) catch |err| {
+            print("lz4-oracle: {s}\n", .{@errorName(err)});
+            return 1;
+        };
+        try stdout_writer.interface.writeAll(target[0..written]);
+        return 0;
+    }
+
+    if (mem.eql(u8, args[1], "encode-frame")) {
+        if (args.len != 9) return 1;
+        const level_number = parseInt(u8, args[3], 10) catch return 1;
+        const level = lz4.encode.Level.fromInt(level_number) orelse return 1;
+        const bsid = parseInt(u8, args[4], 10) catch return 1;
+        const block_size: lz4.encode.BlockSize = switch (bsid) {
+            4 => .@"64KB",
+            5 => .@"256KB",
+            6 => .@"1MB",
+            7 => .@"4MB",
+            else => return 1,
+        };
+        const linked = (parseInt(u8, args[5], 10) catch return 1) != 0;
+        const block_crc = (parseInt(u8, args[6], 10) catch return 1) != 0;
+        const content_crc = (parseInt(u8, args[7], 10) catch return 1) != 0;
+        const store_size = (parseInt(u8, args[8], 10) catch return 1) != 0;
+        const options: lz4.encode.Options = .{
+            .level = level,
+            .block_size = block_size,
+            .linked_blocks = linked,
+            .block_checksum = block_crc,
+            .content_checksum = content_crc,
+            .store_content_size = store_size,
+        };
+        const target = try arena.alloc(u8, lz4.encode.maxCompressedLength(source.len));
+        const written = lz4.encode.compress(source, target, options) catch |err| {
             print("lz4-oracle: {s}\n", .{@errorName(err)});
             return 1;
         };

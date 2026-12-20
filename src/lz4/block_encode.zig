@@ -19,12 +19,16 @@ const fastmem = @import("fastmem");
 const common = @import("common.zig");
 const readInt = common.readInt;
 const writeInt = common.writeInt;
+const hc = @import("hc.zig");
+const source_view = @import("source.zig");
+const DirectView = source_view.DirectView;
+const HistoryView = source_view.HistoryView;
 
 /// Largest input a block encoder accepts (the reference LZ4 maximum).
 pub const max_block_size: usize = 0x7E00_0000;
 
 /// The format's match window. Offset 65,536 cannot be encoded.
-pub const window_size: usize = 1 << 16;
+pub const window_size: usize = source_view.window_size;
 const window_mask: usize = window_size - 1;
 
 const table_bits = 16;
@@ -51,18 +55,18 @@ pub const FastState = struct {
 /// uses the fast tables and the HC state at the same time.
 pub const EncodeState = union(enum) {
     fast: FastState,
+    hc: hc.HcState,
 };
 
-/// The level scale for the private block encoder. The public `encode.Level`
-/// maps onto it; keeping the encoder free of the public enum avoids a cycle
-/// with `hc.zig`.
-pub const Strategy = enum(u8) { fast = 1 };
+/// Which block strategy a level selects.
+pub const Strategy = enum { fast, lz4mid, hash_chain };
 
-/// Cap `history` to the format's 64 KiB window.
-inline fn historyTail(history: []const u8) []const u8 {
-    if (history.len <= window_size) return history;
-    return history[history.len - window_size ..];
-}
+/// The parameters for one block encode.
+pub const Params = struct {
+    strategy: Strategy,
+    searches: i32 = 0,
+    pattern_analysis: bool = false,
+};
 
 /// Hash the low six bytes of `word` into a position-table index.
 inline fn hash6(word: u64) usize {
@@ -97,87 +101,6 @@ inline fn putPosition(
     table[hash] = @truncate(position);
     occupied[hash / 32] |= @as(u32, 1) << @intCast(hash & 31);
 }
-
-/// A direct source view: virtual position equals block position.
-const DirectView = struct {
-    source: []const u8,
-
-    inline fn blockStart(self: DirectView) usize {
-        _ = self;
-        return 0;
-    }
-    inline fn sourceLen(self: DirectView) usize {
-        return self.source.len;
-    }
-    inline fn totalLen(self: DirectView) usize {
-        return self.source.len;
-    }
-    inline fn sourceSlice(self: DirectView) []const u8 {
-        return self.source;
-    }
-    inline fn load64(self: DirectView, position: usize) u64 {
-        return readInt(u64, self.source[position..][0..8]);
-    }
-    inline fn load32(self: DirectView, position: usize) u32 {
-        return readInt(u32, self.source[position..][0..4]);
-    }
-    inline fn byte(self: DirectView, position: usize) u8 {
-        return self.source[position];
-    }
-    inline fn seed(self: DirectView, table: *HashTable, occupied: *Occupancy) void {
-        _ = self;
-        _ = table;
-        _ = occupied;
-    }
-};
-
-/// A linked history view: virtual positions `0..history.len` are history and
-/// the current block begins at `history.len`.
-const HistoryView = struct {
-    history: []const u8,
-    source: []const u8,
-
-    inline fn blockStart(self: HistoryView) usize {
-        return self.history.len;
-    }
-    inline fn sourceLen(self: HistoryView) usize {
-        return self.source.len;
-    }
-    inline fn totalLen(self: HistoryView) usize {
-        return self.history.len + self.source.len;
-    }
-    inline fn sourceSlice(self: HistoryView) []const u8 {
-        return self.source;
-    }
-    inline fn byte(self: HistoryView, position: usize) u8 {
-        if (position < self.history.len) return self.history[position];
-        return self.source[position - self.history.len];
-    }
-    inline fn load32(self: HistoryView, position: usize) u32 {
-        const h = self.history.len;
-        if (position + 4 <= h) return readInt(u32, self.history[position..][0..4]);
-        if (position >= h) return readInt(u32, self.source[position - h ..][0..4]);
-        var bytes: [4]u8 = undefined;
-        for (0..4) |i| bytes[i] = self.byte(position + i);
-        return readInt(u32, &bytes);
-    }
-    inline fn load64(self: HistoryView, position: usize) u64 {
-        const h = self.history.len;
-        if (position + 8 <= h) return readInt(u64, self.history[position..][0..8]);
-        if (position >= h) return readInt(u64, self.source[position - h ..][0..8]);
-        var bytes: [8]u8 = undefined;
-        for (0..8) |i| bytes[i] = self.byte(position + i);
-        return readInt(u64, &bytes);
-    }
-    inline fn seed(self: HistoryView, table: *HashTable, occupied: *Occupancy) void {
-        // The caller only reaches the scan when source.len >= 14, so every
-        // history position has eight combined bytes available to hash.
-        var index: usize = 0;
-        while (index < self.history.len) : (index += 1) {
-            putPosition(table, occupied, hash6(self.load64(index)), index);
-        }
-    }
-};
 
 /// A candidate is useful only inside the encodable window and with four equal
 /// bytes. Hash collisions and stale segments fail the same comparison.
@@ -366,30 +289,58 @@ fn compressFast(
     return written;
 }
 
-/// Compress one raw block at `level` (currently only the fast level) into
-/// `target`, using `history` as linked-block history and `state` as scratch.
-/// Returns `error.BufferTooSmall` when `target` cannot hold the result or
-/// when the limited-output checks fail. `source.len` must be at most
-/// `max_block_size` (asserted).
+fn compressWithView(
+    comptime View: type,
+    view: View,
+    target: []u8,
+    params: Params,
+    state: *EncodeState,
+) error{BufferTooSmall}!usize {
+    const bound = view.sourceLen() + view.sourceLen() / 255 + 16;
+    const limited = target.len < bound;
+    switch (params.strategy) {
+        .fast => {
+            state.* = .{ .fast = undefined };
+            return compressFast(View, view, target, &state.fast);
+        },
+        .lz4mid => {
+            state.* = .{ .hc = undefined };
+            return hc.compressMid(View, view, target, limited, &state.hc);
+        },
+        .hash_chain => {
+            state.* = .{ .hc = undefined };
+            return hc.compressChain(
+                View,
+                view,
+                target,
+                params.searches,
+                params.pattern_analysis,
+                limited,
+                &state.hc,
+            );
+        },
+    }
+}
+
+/// Compress one raw block at the strategy in `params` into `target`, using
+/// `history` as linked-block history and `state` as scratch. Returns
+/// `error.BufferTooSmall` when `target` cannot hold the result or when the
+/// limited-output checks fail. `source.len` must be at most `max_block_size`
+/// (asserted).
 pub fn compressBlock(
     source: []const u8,
     target: []u8,
     history: []const u8,
-    strategy: Strategy,
+    params: Params,
     state: *EncodeState,
 ) error{BufferTooSmall}!usize {
     std.debug.assert(source.len <= max_block_size);
-    switch (strategy) {
-        .fast => {
-            state.* = .{ .fast = undefined };
-            if (history.len == 0) {
-                const direct: DirectView = .{ .source = source };
-                return compressFast(DirectView, direct, target, &state.fast);
-            }
-            const view: HistoryView = .{ .history = historyTail(history), .source = source };
-            return compressFast(HistoryView, view, target, &state.fast);
-        },
+    if (history.len == 0) {
+        const direct: DirectView = .{ .source = source };
+        return compressWithView(DirectView, direct, target, params, state);
     }
+    const view: HistoryView = .{ .history = source_view.historyTail(history), .source = source };
+    return compressWithView(HistoryView, view, target, params, state);
 }
 
 test "block encode: history is capped to the last 64 KiB" {
@@ -398,7 +349,7 @@ test "block encode: history is capped to the last 64 KiB" {
     defer gpa.free(history);
     var i: usize = 0;
     while (i < history.len) : (i += 1) history[i] = @truncate(i);
-    const capped = historyTail(history);
+    const capped = source_view.historyTail(history);
     try std.testing.expectEqual(window_size, capped.len);
     try std.testing.expectEqual(history[16], capped[0]);
 }

@@ -61,11 +61,32 @@ pub fn maxCompressedLength(input_len: usize) usize {
 /// The compression levels, named by the liblz4 frame/CLI scale.
 ///
 /// `@"1"` is the fast block encoder: valid LZ4 with no promise of matching
-/// liblz4's bytes. The high-compression levels are added by the HC slice.
+/// liblz4's bytes. Levels 2-9 are byte-identical to liblz4 v1.10.0
+/// `LZ4_compress_HC(level)` on independent blocks: `@"2"` is lz4mid, and
+/// `@"3"..@"9"` are hash chains with 4, 8, 16, 32, 64, 128, and 256
+/// searches; level 9 enables pattern analysis. Linked-block output is valid
+/// and decodes everywhere but does not promise liblz4's streaming bytes.
 pub const Level = enum(u8) {
     /// The fast block encoder (the existing pierrec-derived finder): class
     /// parity with liblz4's fast frame path, not byte parity.
     @"1" = 1,
+    /// lz4mid, byte-pinned to liblz4 v1.10.0 `LZ4_compress_HC(2)`.
+    @"2" = 2,
+    /// Hash chain with 4 searches, byte-pinned to `LZ4_compress_HC(3)`.
+    @"3" = 3,
+    /// Hash chain with 8 searches, byte-pinned to `LZ4_compress_HC(4)`.
+    @"4" = 4,
+    /// Hash chain with 16 searches, byte-pinned to `LZ4_compress_HC(5)`.
+    @"5" = 5,
+    /// Hash chain with 32 searches, byte-pinned to `LZ4_compress_HC(6)`.
+    @"6" = 6,
+    /// Hash chain with 64 searches, byte-pinned to `LZ4_compress_HC(7)`.
+    @"7" = 7,
+    /// Hash chain with 128 searches, byte-pinned to `LZ4_compress_HC(8)`.
+    @"8" = 8,
+    /// Hash chain with 256 searches and pattern analysis, byte-pinned to
+    /// `LZ4_compress_HC(9)` (the liblz4 default HC level).
+    @"9" = 9,
 
     /// The level for a numeric value, or `null` when this encoder does not
     /// implement it. A literal needs no conversion.
@@ -129,10 +150,18 @@ pub const Buffer = struct {
     state: block_encode.EncodeState,
 };
 
-/// Map a public level onto the block encoder's strategy.
-fn strategyFor(level: Level) block_encode.Strategy {
+/// Map a public level onto the block encoder's parameters.
+fn paramsFor(level: Level) block_encode.Params {
     return switch (level) {
-        .@"1" => .fast,
+        .@"1" => .{ .strategy = .fast },
+        .@"2" => .{ .strategy = .lz4mid },
+        .@"3" => .{ .strategy = .hash_chain, .searches = 4 },
+        .@"4" => .{ .strategy = .hash_chain, .searches = 8 },
+        .@"5" => .{ .strategy = .hash_chain, .searches = 16 },
+        .@"6" => .{ .strategy = .hash_chain, .searches = 32 },
+        .@"7" => .{ .strategy = .hash_chain, .searches = 64 },
+        .@"8" => .{ .strategy = .hash_chain, .searches = 128 },
+        .@"9" => .{ .strategy = .hash_chain, .searches = 256, .pattern_analysis = true },
     };
 }
 
@@ -238,7 +267,7 @@ fn compressFrame(
     if (target.len < header_len) return error.BufferTooSmall;
     fastmem.copy(u8, target[0..header_len], header_bytes[0..header_len]);
 
-    const strategy = strategyFor(options.level);
+    const params = paramsFor(options.level);
     var written: usize = header_len;
     var at: usize = 0;
     while (at < source.len) {
@@ -253,7 +282,7 @@ fn compressFrame(
             history,
             options,
             scratch,
-            strategy,
+            params,
             state,
         );
         at += block_len;
@@ -281,14 +310,14 @@ fn emitFrameBlock(
     history: []const u8,
     options: Options,
     scratch: []u8,
-    strategy: block_encode.Strategy,
+    params: block_encode.Params,
     state: *block_encode.EncodeState,
 ) error{BufferTooSmall}!usize {
     var compressed_len: usize = 0;
     var is_compressed = false;
     if (block.len > 1) {
         const cap = block.len - 1;
-        if (block_encode.compressBlock(block, scratch[0..cap], history, strategy, state)) |length| {
+        if (block_encode.compressBlock(block, scratch[0..cap], history, params, state)) |length| {
             if (length < block.len) {
                 compressed_len = length;
                 is_compressed = true;
@@ -332,7 +361,7 @@ pub fn compressBlockLevel(
 ) error{BufferTooSmall}!usize {
     assert(source.len <= max_block_size);
     var state: block_encode.EncodeState = undefined;
-    return block_encode.compressBlock(source, target, &.{}, strategyFor(level), &state);
+    return block_encode.compressBlock(source, target, &.{}, paramsFor(level), &state);
 }
 
 /// Compress one raw LZ4 block with linked history and return the length.
@@ -349,7 +378,7 @@ pub fn compressBlockWithHistory(
 ) error{BufferTooSmall}!usize {
     assert(source.len <= max_block_size);
     var state: block_encode.EncodeState = undefined;
-    return block_encode.compressBlock(source, target, history, strategyFor(level), &state);
+    return block_encode.compressBlock(source, target, history, paramsFor(level), &state);
 }
 
 /// Compress `source` into `target` as one raw LZ4 block and return the bytes
@@ -364,7 +393,7 @@ pub fn compressBlockWithHistory(
 pub fn compressBlock(source: []const u8, target: []u8) error{BufferTooSmall}!usize {
     assert(source.len <= max_block_size);
     var state: block_encode.EncodeState = undefined;
-    return block_encode.compressBlock(source, target, &.{}, .fast, &state);
+    return block_encode.compressBlock(source, target, &.{}, .{ .strategy = .fast }, &state);
 }
 
 fn runExpectEncoderBlock(input: []const u8, block: []const u8) void {
@@ -503,7 +532,8 @@ test "encode: level 1 dispatch matches compressBlock" {
     const b = try compressBlockLevel(input, &second, .@"1");
     try testing.expectEqualSlices(u8, first[0..a], second[0..b]);
     try testing.expectEqual(@as(?Level, .@"1"), Level.fromInt(1));
-    try testing.expectEqual(@as(?Level, null), Level.fromInt(2));
+    try testing.expectEqual(@as(?Level, .@"2"), Level.fromInt(2));
+    try testing.expectEqual(@as(?Level, null), Level.fromInt(10));
 }
 
 test "encode: history-aware block encode round-trips with history" {
@@ -707,7 +737,7 @@ test "encode frame: compressBuffered matches compress and Buffer pins its size" 
     const b = try compressBuffered(source, second, buffer, options);
     try testing.expectEqual(a, b);
     try testing.expectEqualSlices(u8, first[0..a], second[0..b]);
-    try testing.expectEqual(@as(usize, 4194304 + 139264), @sizeOf(Buffer));
+    try testing.expectEqual(@as(usize, 4194304 + 262152), @sizeOf(Buffer));
 }
 
 test "encode frame: a short target reports BufferTooSmall without overrun" {
@@ -735,4 +765,167 @@ test "encode frame: Level.fromInt and BlockSize bytes" {
     try testing.expectEqual(@as(usize, 4 * 1024 * 1024), BlockSize.@"4MB".bytes());
     try testing.expectEqual(@as(?Level, null), Level.fromInt(0));
     try testing.expectEqual(@as(?Level, null), Level.fromInt(255));
+}
+
+const two64 =
+    "\x61\x61\x61\x62\x62\x61\x62\x61\x61\x61\x61\x62\x62\x62\x61\x61\x62\x62\x62\x62" ++
+    "\x61\x61\x62\x61\x61\x61\x61\x62\x62\x62\x62\x61\x62\x62\x61\x61\x62\x62\x61\x61" ++
+    "\x62\x62\x61\x62\x62\x61\x61\x61\x61\x61\x61\x61\x61\x61\x61\x62\x61\x62\x62\x61" ++
+    "\x62\x61\x62\x61";
+const two64_l2 =
+    "\x81\x61\x61\x61\x62\x62\x61\x62\x61\x08\x00\x11\x62\x05\x00\x00\x06\x00\x03\x10" ++
+    "\x00\x10\x62\x1d\x00\x04\x04\x00\x00\x07\x00\x04\x02\x00\x90\x62\x61\x62\x62\x61" ++
+    "\x62\x61\x62\x61";
+const two64_l3 =
+    "\x81\x61\x61\x61\x62\x62\x61\x62\x61\x08\x00\x11\x62\x05\x00\x00\x06\x00\x03\x10" ++
+    "\x00\x10\x62\x1d\x00\x04\x04\x00\x00\x07\x00\x04\x01\x00\x90\x62\x61\x62\x62\x61" ++
+    "\x62\x61\x62\x61";
+const text128_l2 =
+    "\xf0\x10\x74\x68\x65\x20\x71\x75\x69\x63\x6b\x20\x62\x72\x6f\x77\x6e\x20\x66\x6f" ++
+    "\x78\x20\x6a\x75\x6d\x70\x73\x20\x6f\x76\x65\x72\x20\x1f\x00\xf1\x05\x6c\x61\x7a" ++
+    "\x79\x20\x64\x6f\x67\x2e\x20\x61\x6e\x64\x20\x61\x67\x61\x69\x6e\x2c\x19\x00\x0f" ++
+    "\x38\x00\x2c\x50\x72\x6f\x77\x6e\x20";
+const text128_l3 =
+    "\xf0\x10\x74\x68\x65\x20\x71\x75\x69\x63\x6b\x20\x62\x72\x6f\x77\x6e\x20\x66\x6f" ++
+    "\x78\x20\x6a\x75\x6d\x70\x73\x20\x6f\x76\x65\x72\x20\x1f\x00\xff\x06\x6c\x61\x7a" ++
+    "\x79\x20\x64\x6f\x67\x2e\x20\x61\x6e\x64\x20\x61\x67\x61\x69\x6e\x2c\x20\x38\x00" ++
+    "\x30\x50\x72\x6f\x77\x6e\x20";
+const text128_frame_l9 =
+    "\x04\x22\x4d\x18\x6c\x40\x80\x00\x00\x00\x00\x00\x00\x00\xc6\x43\x00\x00\x00\xf0" ++
+    "\x10\x74\x68\x65\x20\x71\x75\x69\x63\x6b\x20\x62\x72\x6f\x77\x6e\x20\x66\x6f\x78" ++
+    "\x20\x6a\x75\x6d\x70\x73\x20\x6f\x76\x65\x72\x20\x1f\x00\xff\x06\x6c\x61\x7a\x79" ++
+    "\x20\x64\x6f\x67\x2e\x20\x61\x6e\x64\x20\x61\x67\x61\x69\x6e\x2c\x20\x38\x00\x30" ++
+    "\x50\x72\x6f\x77\x6e\x20\x00\x00\x00\x00\xdd\xa1\x64\xd1";
+
+test "encode hc: levels 2-9 match liblz4 v1.10.0 block vectors" {
+    // docs/specs/lz4-block-format.md, "Compressed block format": the block
+    // bytes are pinned to liblz4 v1.10.0 `LZ4_compress_HC(level)`.
+    var two_input: [two64.len]u8 = undefined;
+    internal.constant.copyInto(two64, &two_input);
+    var two_out: [maxCompressedBlockLength(two64.len)]u8 = undefined;
+    for (2..10) |lv| {
+        const level: Level = Level.fromInt(@intCast(lv)).?;
+        const n = try compressBlockLevel(&two_input, &two_out, level);
+        const want = if (lv == 2) two64_l2 else two64_l3;
+        try testing.expectEqualSlices(u8, want, two_out[0..n]);
+        try golden.expectEncoderBlock(&two_input, two_out[0..n]);
+    }
+
+    const phrase = "the quick brown fox jumps over the lazy dog. and again, ";
+    var text_input: [128]u8 = undefined;
+    for (&text_input, 0..) |*byte, i| byte.* = phrase[i % phrase.len];
+    var text_out: [maxCompressedBlockLength(text_input.len)]u8 = undefined;
+    for (2..10) |lv| {
+        const level: Level = Level.fromInt(@intCast(lv)).?;
+        const n = try compressBlockLevel(&text_input, &text_out, level);
+        const want = switch (lv) {
+            2 => text128_l2,
+            else => text128_l3,
+        };
+        try testing.expectEqualSlices(u8, want, text_out[0..n]);
+        try golden.expectEncoderBlock(&text_input, text_out[0..n]);
+    }
+}
+
+test "encode hc: level 9 frame bytes match liblz4 v1.10.0" {
+    // docs/specs/lz4-frame-format.md, "Frame Descriptor", "Data Blocks", and
+    // "General Structure — Content Checksum". Requesting 4 MB for a 128-byte
+    // source must reduce to 64 KB and force independent blocks, giving the
+    // exact liblz4 LZ4F_compressFrame bytes.
+    const phrase = "the quick brown fox jumps over the lazy dog. and again, ";
+    var source: [128]u8 = undefined;
+    for (&source, 0..) |*byte, i| byte.* = phrase[i % phrase.len];
+    var target: [maxCompressedLength(source.len)]u8 = undefined;
+    const n = try compress(&source, &target, .{ .level = .@"9" });
+    try testing.expectEqualSlices(u8, text128_frame_l9, target[0..n]);
+
+    const other = try compress(&source, &target, .{
+        .level = .@"9",
+        .block_size = .@"4MB",
+        .linked_blocks = true,
+    });
+    try testing.expectEqual(n, other);
+    try testing.expectEqualSlices(u8, text128_frame_l9, target[0..other]);
+    try expectFrameRoundTrip(target[0..other], &source);
+}
+
+test "encode hc: levels 2-9 blocks and frames round-trip at every option" {
+    // docs/specs/lz4-block-format.md, "Compressed block format" and
+    // docs/specs/lz4-frame-format.md, "Frame Descriptor" flags.
+    const gpa = testing.allocator;
+    const phrase = "the quick brown fox jumps over the lazy dog. ";
+    const len = 70_000;
+    const source = try gpa.alloc(u8, len);
+    defer gpa.free(source);
+    for (source, 0..) |*byte, i| byte.* = phrase[i % phrase.len];
+    const block_out = try gpa.alloc(u8, maxCompressedBlockLength(len));
+    defer gpa.free(block_out);
+    const frame_out = try gpa.alloc(u8, maxCompressedLength(len));
+    defer gpa.free(frame_out);
+    const decoded = try gpa.alloc(u8, len + @as(usize, sentinel.len));
+    defer gpa.free(decoded);
+
+    const history = phrase;
+    for (2..10) |lv| {
+        const level: Level = Level.fromInt(@intCast(lv)).?;
+        const n = try compressBlockLevel(source, block_out, level);
+        try golden.expectEncoderBlock(source, block_out[0..n]);
+        sentinel.fill(decoded);
+        const dn = try decode.decompressBlock(block_out[0..n], decoded[0..len]);
+        try testing.expectEqual(len, dn);
+        try testing.expectEqualSlices(u8, source, decoded[0..dn]);
+        try sentinel.expect(decoded, dn);
+
+        const linked_len = try compressBlockWithHistory(source, block_out, history, level);
+        sentinel.fill(decoded);
+        const ldn = try decode.decompressBlockWithHistory(
+            block_out[0..linked_len],
+            decoded[0..len],
+            history,
+        );
+        try testing.expectEqual(len, ldn);
+        try testing.expectEqualSlices(u8, source, decoded[0..ldn]);
+        try sentinel.expect(decoded, ldn);
+
+        const independent = try compress(source, frame_out, .{
+            .level = level,
+            .block_checksum = true,
+        });
+        try testing.expect(independent <= maxCompressedLength(len));
+        try expectFrameRoundTrip(frame_out[0..independent], source);
+
+        const linked = try compress(source, frame_out, .{
+            .level = level,
+            .linked_blocks = true,
+            .block_checksum = true,
+        });
+        try testing.expect(linked <= maxCompressedLength(len));
+        try expectFrameRoundTrip(frame_out[0..linked], source);
+    }
+}
+
+test "encode frame: block sizes and levels round-trip 1-byte and boundary inputs" {
+    const gpa = testing.allocator;
+    const lengths = [_]usize{ 0, 1, 2, 13, 14, 65535, 65536, 65537 };
+    const block_choices = [_]BlockSize{ .@"64KB", .@"256KB", .@"1MB", .@"4MB" };
+    for (lengths) |len| {
+        const source = try gpa.alloc(u8, len);
+        defer gpa.free(source);
+        for (source, 0..) |*byte, i| byte.* = @truncate(i *% 31 +% i / 97);
+        const bound = maxCompressedLength(len);
+        const out = try gpa.alloc(u8, bound);
+        defer gpa.free(out);
+        for (block_choices) |block_size| {
+            const levels = [_]Level{ .@"1", .@"2", .@"9" };
+            for (levels) |level| {
+                const n = try compress(source, out, .{
+                    .level = level,
+                    .block_size = block_size,
+                    .block_checksum = true,
+                });
+                try testing.expect(n <= bound);
+                try expectFrameRoundTrip(out[0..n], source);
+            }
+        }
+    }
 }

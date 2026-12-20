@@ -63,12 +63,13 @@ headings cited by name; the frame spec has no numbered sections).
   serving region + 64 KiB history (~8.1 MiB); `Writer.Buffer` = 4 MiB block
   assembly + 4 MiB compressed staging + 64 KiB history + encoder scratch
   (~8.5 MiB); `encode.Buffer` = 4 MiB block staging + encoder scratch
-  (~4.3 MiB). The encoder scratch is a union of the fast tables (139,264 B)
-  and the HC state (hash 128 KiB + chain 128 KiB + optimal scratch 65,584 B).
-  `encode.compress` dispatches on `options.block_size` to per-size `noinline`
-  helpers so only the chosen size's staging array is on the stack; the 4 MiB
-  block form needs ~4.3 MiB of stack and `compressBuffered` is the constrained
-  thread route. `Writer.streamAll` and `Reader.streamFrame/streamAll` take
+  (4.25 MiB). The encoder scratch is a union of the fast tables (139,264 B)
+  and the HC state (hash 128 KiB + chain 128 KiB + a 4-byte cursor, 262,152 B
+  as a union variant). `encode.compress` dispatches on `options.block_size` to
+  per-size `noinline` helpers so only the chosen size's staging array is on
+  the stack; the 4 MiB block form needs ~4.25 MiB of stack and
+  `compressBuffered` is the constrained thread route. The optimal-parser
+  scratch is not reserved because levels 10-12 are not implemented. `Writer.streamAll` and `Reader.streamFrame/streamAll` take
   the caller's buffer instead of stacking 8+ MiB (the `ulimit -s 8192`
   precedent in the root AGENTS.md).
 - Frame policy matches the note's D4: one-shot decode and `Reader` skip
@@ -181,6 +182,10 @@ headings cited by name; the frame spec has no numbered sections).
 - The occupancy bitmap avoids a 128-KiB table clear per call. On the other
   side of that trade, the table is larger than the reference C's small-block
   table. Measure before changing either size.
-- The HC port resets its hash table per independent block for parity; the
-  optimal scratch is reserved in the shared encoder scratch so levels 10-12
-  need no buffer-size change if they land.
+- The HC port resets its hash table per independent block for parity. Its
+  limited-output guards are liblz4's exact `LZ4HC_encodeSequence` checks when
+  the target is smaller than `maxCompressedBlockLength(source.len)`, and the
+  not-limited path skips those guards, matching `LZ4_compress_HC`'s choice
+  from `dstCapacity < LZ4_compressBound(srcSize)`. Frame block attempts pass
+  `srcSize - 1`, so they take the limited path and store the block
+  uncompressed on failure exactly as `LZ4F_makeBlock` does.
