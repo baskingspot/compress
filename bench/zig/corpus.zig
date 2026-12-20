@@ -23,17 +23,18 @@
 //! so a different PATH binary fails the run instead of silently rewriting the
 //! corpus.
 //!
-//! The `.br` streams come from the pinned brotli CLI (1.2.0, from the flake),
-//! because compress has no brotli encoder. Every shape uses quality 11, the
-//! CLI's default and the class of a precompressed `.br` asset; quality is a
-//! coverage choice here, not a fairness one, since no arm compresses brotli.
+//! The `.br` streams come from the brotli CLI (1.2.0 or newer, from the
+//! flake's nixpkgs, which pins no version), because compress has no brotli
+//! encoder. Every shape uses quality 11, the CLI's default and the class of a
+//! precompressed `.br` asset; quality is a coverage choice here, not a
+//! fairness one, since no arm compresses brotli.
 //! The CLI reads the file by path, so it picks the window from the file size
 //! (WBITS 16 for 32 KiB, 17 for 64 KiB) and passes the size as a hint; piping
 //! the same bytes through stdin writes WBITS 24 and different streams. The
 //! generator decodes each stream with our decoder
 //! (`compress.brotli.decode.decompress`) and requires the raw bytes back
-//! before writing it, and checks `brotli --version` against
-//! `brotli_cli_version` first.
+//! before writing it, and checks `brotli --version` against the 1.2.0 floor
+//! (`brotli_cli_min_version`) first.
 //!
 //! After writing every file the generator checks the result against the
 //! committed anchor, file by file, and fails naming any disagreement. The
@@ -47,6 +48,7 @@ const Io = std.Io;
 const mem = std.mem;
 const Allocator = mem.Allocator;
 const DefaultPrng = std.Random.DefaultPrng;
+const SemanticVersion = std.SemanticVersion;
 const Sha256 = std.crypto.hash.sha2.Sha256;
 
 const fastmem = @import("fastmem");
@@ -108,9 +110,13 @@ fn zstdLevel(shape: Shape) []const u8 {
 /// was not generated with.
 const zstd_cli_version = "v1.5.7";
 
-/// The pinned brotli CLI version the `.br` reference streams come from
-/// (1.2.0, the flake; the same tag as the brotli-c arm's source pin).
-const brotli_cli_version = "brotli 1.2.0";
+/// The brotli CLI version floor the `.br` reference streams are validated
+/// against: 1.2.0, the release the port was validated against. The flake
+/// takes brotli from nixpkgs, which pins no version, so every run admits
+/// any release from 1.2.0 up rather than matching 1.2.0 exactly (the brotli
+/// oracle's rule). The anchor check below still catches a release that moves
+/// the encoder.
+const brotli_cli_min_version: SemanticVersion = .{ .major = 1, .minor = 2, .patch = 0 };
 
 /// The brotli CLI quality of every shape's `.br` stream: 11, the CLI's
 /// default (`-Z`, `--best`).
@@ -217,7 +223,7 @@ pub fn main(init: std.process.Init) !void {
     }
     try refuseCommittedDir(arena, dir_path);
     try checkCliVersion(io, arena, "zstd", zstd_cli_version);
-    try checkCliVersion(io, arena, "brotli", brotli_cli_version);
+    try checkBrotliCliVersion(io, arena);
 
     // The prose shape's source: the committed vendored RFC, read from the
     // repo root (the generator runs from there, as the CLI invocations do).
@@ -330,7 +336,7 @@ fn writeZstdBlob(
     }
 }
 
-/// Compress `raw` with the pinned brotli CLI at `brotli_cli_quality`, reading
+/// Compress `raw` with the brotli CLI at `brotli_cli_quality`, reading
 /// the file by path (the file form: the CLI sizes the window to the file),
 /// and write the stream as `<base_name>.br`, but only after our decoder
 /// reproduces the raw bytes exactly. The manifest entry is added by the
@@ -400,18 +406,57 @@ fn hashSorted(
     }
 }
 
-/// `<tool> --version` against the pin: a mismatch fails the run before any
-/// blob is written, so the committed corpus's provenance is the pinned CLIs
-/// alone.
-fn checkCliVersion(io: Io, arena: Allocator, tool: []const u8, pin: []const u8) !void {
+/// Run `<tool> --version` and return its combined output (some tools report
+/// the version on stderr).
+fn cliVersion(io: Io, arena: Allocator, tool: []const u8) ![]const u8 {
     const result = try std.process.run(arena, io, .{ .argv = &.{ tool, "--version" } });
     switch (result.term) {
         .exited => |code| if (code != 0) return error.CliFailed,
         else => return error.CliFailed,
     }
-    if (mem.indexOf(u8, result.stdout, pin) == null) {
+    if (result.stderr.len == 0) return result.stdout;
+    return std.fmt.allocPrint(arena, "{s}{s}", .{ result.stdout, result.stderr });
+}
+
+/// `<tool> --version` against the pin: a mismatch fails the run before any
+/// blob is written, so the committed corpus's provenance is the pinned CLI
+/// alone.
+fn checkCliVersion(io: Io, arena: Allocator, tool: []const u8, pin: []const u8) !void {
+    const reported = try cliVersion(io, arena, tool);
+    if (mem.find(u8, reported, pin) == null) {
         std.debug.print("corpus: `{s} --version` is not the pinned {s}: {s}\n", .{
-            tool, pin, result.stdout,
+            tool, pin, mem.trim(u8, reported, " \t\r\n"),
+        });
+        return error.CliVersionMismatch;
+    }
+}
+
+/// The semantic version after `brotli ` in `brotli --version` output, or
+/// null when the output does not carry one.
+fn parseBrotliVersion(reported: []const u8) ?SemanticVersion {
+    const prefix = "brotli ";
+    const at = mem.find(u8, reported, prefix) orelse return null;
+    const rest = reported[at + prefix.len ..];
+    const end = mem.findAny(u8, rest, " \t\r\n") orelse rest.len;
+    return SemanticVersion.parse(rest[0..end]) catch null;
+}
+
+/// `brotli --version` against the 1.2.0 floor: parse the semantic version
+/// after the `brotli ` prefix and require at least `brotli_cli_min_version`.
+fn checkBrotliCliVersion(io: Io, arena: Allocator) !void {
+    const reported = try cliVersion(io, arena, "brotli");
+    const found = parseBrotliVersion(reported) orelse {
+        std.debug.print("corpus: unexpected `brotli --version` output: {s}\n", .{
+            mem.trim(u8, reported, " \t\r\n"),
+        });
+        return error.CliVersionMismatch;
+    };
+    if (SemanticVersion.order(found, brotli_cli_min_version) == .lt) {
+        std.debug.print("corpus: `brotli --version` is older than {d}.{d}.{d}: {s}\n", .{
+            brotli_cli_min_version.major,
+            brotli_cli_min_version.minor,
+            brotli_cli_min_version.patch,
+            mem.trim(u8, reported, " \t\r\n"),
         });
         return error.CliVersionMismatch;
     }

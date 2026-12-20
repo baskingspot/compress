@@ -82,8 +82,9 @@ shapes that exercise zstd's Huffman path.
 
 Next to each raw file sit reference blobs: `.flate`, `.gz`, `.zz`, and `.snappy`
 from the compress encoders, `.zst` from the pinned zstd CLI (v1.5.7, from
-the flake), and `.br` from the pinned brotli CLI (1.2.0, from the flake). Every arm's decompression rows decode these identical bytes. The
-CLI writes the `.zst` frames at level 1, the fast class that every arm's rows
+the flake), and `.br` from the brotli CLI (1.2.0 or newer, from the flake).
+Every arm's decompression rows decode these identical bytes. The CLI writes
+the `.zst` frames at level 1, the fast class that every arm's rows
 measure, except for `words` and `skewlit`, which use level 19 so that their
 frames carry Huffman-coded literals. The frames carry XXH64 checksums, and the
 generator checks each one byte for byte with our decoder before writing it.

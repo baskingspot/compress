@@ -23,9 +23,9 @@ a pipe's length is unknown when the header goes out, so the CLI's pipe frame
 carries the FCS-unknown header and its streaming parameters (windowLog 19 at
 level 1, 21 at level 3), while its file frame is single-segment with the
 exact Frame_Content_Size under the window cap and the source-size parameter
-class. On a 3.4-KiB file the CLI's own two forms differ by 102 bytes
-(`README.md`: 1767 against 1869); our one-shot is the file form byte for byte
-and our Writer the pipe form.
+class. On the frozen README snapshot the CLI's own two forms differ by 117
+bytes (`oracle-readme.txt`: 1911 against 2028); our one-shot is the file form
+byte for byte and our Writer the pipe form.
 
 The input set covers the two blind spots the encoder's own tests cannot see:
 bytes of 0x81 and above (a literals tree that lists more than 128 weights
@@ -132,18 +132,23 @@ def _inputs() -> list[tuple[str, bytes, bool]]:
             False,
         ),
         # Two prose files whose literals list more than 128 weights: without
-        # the FSE weight form either row alone fails parity. The first is a
-        # frozen copy of src/zstd/AGENTS.md rather than the document itself:
-        # the pin is a property of these bytes, and the document keeps being
-        # edited, so reading it live turns a docs commit into an oracle
+        # the FSE weight form either row alone fails parity. Both are frozen
+        # copies of repo documents rather than the documents themselves: the
+        # pin is a property of these bytes, and the documents keep being
+        # edited, so reading them live turns a docs commit into an oracle
         # failure (the encoder stays inside the documented Huffman tie order,
-        # TE11, while the tree description moves).
+        # TE11, while the tree description moves). The first is
+        # src/zstd/AGENTS.md, the second README.md.
         (
             "repo prose (frozen src/zstd/AGENTS.md)",
             (root / "src/zstd/testdata/oracle-prose.txt").read_bytes(),
             True,
         ),
-        ("repo prose (README.md)", (root / "README.md").read_bytes(), True),
+        (
+            "repo prose (frozen README.md)",
+            (root / "src/zstd/testdata/oracle-readme.txt").read_bytes(),
+            True,
+        ),
     ]
 
 
