@@ -8,7 +8,7 @@ dependencies = ["boto3>=1.43", "click>=8.5", "ec2bench", "pydantic>=2.14", "rich
 bench = "ec2bench.cli:main"
 
 [tool.uv.sources]
-ec2bench = { git = "https://github.com/baskingspot/infra", rev = "v0.1.0", subdirectory = "harness" }
+ec2bench = { git = "https://github.com/baskingspot/infra", rev = "da6216daf135912e5e4fadc059f59d2f5b9476ed", subdirectory = "harness" }
 
 [build-system]
 requires = ["hatchling"]

@@ -80,7 +80,7 @@ dev = [
 requires-dist = [
     { name = "boto3", specifier = ">=1.43" },
     { name = "click", specifier = ">=8.5" },
-    { name = "ec2bench", git = "https://github.com/baskingspot/infra?subdirectory=harness&rev=v0.1.0" },
+    { name = "ec2bench", git = "https://github.com/baskingspot/infra?subdirectory=harness&rev=da6216daf135912e5e4fadc059f59d2f5b9476ed" },
     { name = "pydantic", specifier = ">=2.14" },
     { name = "rich", specifier = ">=15" },
 ]
@@ -94,8 +94,8 @@ dev = [
 
 [[package]]
 name = "ec2bench"
-version = "0.1.0"
-source = { git = "https://github.com/baskingspot/infra?subdirectory=harness&rev=v0.1.0#9b82c5784a518cef4eb3eac30ef2a1b646ffabcf" }
+version = "0.2.0"
+source = { git = "https://github.com/baskingspot/infra?subdirectory=harness&rev=da6216daf135912e5e4fadc059f59d2f5b9476ed#da6216daf135912e5e4fadc059f59d2f5b9476ed" }
 dependencies = [
     { name = "boto3" },
     { name = "click" },
