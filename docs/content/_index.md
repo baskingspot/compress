@@ -7,7 +7,7 @@ Compression codecs in pure Zig: Snappy, LZ4, DEFLATE, gzip, zlib, Zstandard, Bro
 One module, a namespace per codec, the same buffer discipline everywhere: the caller owns every buffer, the default APIs do not allocate, and every failure has a name. Streaming goes through `std.Io`. The encoders target the speed class — the zstd encoder is byte-identical to `zstd -1` through `zstd -12` at levels 1-12 — and the zstd decoder verifies what the C library does not.
 
 - [Codecs](#codecs): one namespace per format, and which of them are containers over `flate`.
-- [Choose std or compress](#choose-std-or-compress): what `std.compress` has in 0.17, and what this package adds. gzip, zlib, Snappy, and LZ4 are missing from std entirely; zstd in std is decode-only.
+- [Choose std or compress](#choose-std-or-compress): what `std.compress` has in 0.17, and what this package adds. gzip, zlib, Snappy, LZ4, Brotli, bzip2, and the xz container are missing from std entirely; zstd in std is decode-only.
 - [One-shot encode and decode](#one-shot-encode-and-decode): the same shape in every codec. Encode returns the compressed length, decode returns the decoded length, and both take caller-owned buffers.
 - [Size the buffers](#size-the-buffers): every encoder exports its exact worst case, and decode never writes past the length it returns.
 - [Streaming](#streaming): `Writer` and `Reader` over `std.Io`, with one-call pumps.
@@ -86,7 +86,7 @@ just test
 
 # Choose std or compress
 
-`std.compress` in Zig 0.17 ships `flate` with both directions, `zstd` with decode only, and the LZMA family. It does not ship gzip, zlib, Snappy, LZ4, or Brotli at all.
+`std.compress` in Zig 0.17 ships `flate` with both directions, `zstd` with decode only, and the LZMA family. It does not ship gzip, zlib, Snappy, LZ4, Brotli, bzip2, or the xz container at all.
 
 | Format  | std.compress 0.17 | this package                                                  |
 | ------- | ----------------- | ------------------------------------------------------------- |
@@ -95,8 +95,12 @@ just test
 | zlib    | not present       | both, one-shot and streaming, preset history                  |
 | Snappy  | not present       | both, one-shot and streaming                                  |
 | LZ4     | not present       | both, blocks and frames, HC levels 1-12, streaming            |
-| zstd    | decode only       | both, byte-identical to `zstd -1` through `-10`, dictionaries |
+| zstd    | decode only       | both, byte-identical to `zstd -1` through `-12`, dictionaries |
 | Brotli  | not present       | both, one-shot and streaming                                  |
+| xz      | decode only       | both, LZMA2 in `.xz`, fast-mode levels 0-3                    |
+| bzip2   | not present       | both, levels 1-9, byte-identical to libbzip2                  |
+| xz      | decode only       | both, LZMA2 in `.xz`, fast-mode levels 0-3                    |
+| bzip2   | not present       | both, levels 1-9, byte-identical to libbzip2                  |
 
 Use std when it has the direction you need and its shape fits. Use this package when you need the missing formats, a zstd encoder, or the same buffer discipline across every codec you touch. The decode paths here also check what std's zstd decoder does not: the frame checksum, the content size, and the dictionary ID, each with a named error.
 
@@ -214,7 +218,7 @@ plot` from the recorded run.
 
 # Limits
 
-- LZ4 is the raw block format only. There is no frame, legacy format, high-compression mode, or dictionary API.
+- LZ4 supports blocks and frames: levels 1-12 (level 1 fast, levels 2-12 HC byte-pinned to liblz4), streaming, and skippable frames. There is no legacy frame format or dictionary API, and linked-block HC is interop-only (not byte-pinned).
 - The Brotli encoder implements qualities 0-9 (`encode.Level` carries those ten tags); the reference's q10 and q11 are the optimal-parse zopfli encoders, and `Level.fromInt` returns `null` for them. Qualities 4-9 allocate their setup state from `encode.Options.allocator` and return `error.AllocatorRequired` when it is null.
 - There is no zstd dictionary trainer. The `zstd` CLI trains, and this package consumes.
 - The zstd encoder implements levels 1-12 (`Level` carries those twelve tags). Levels 13 and up are different encoders (the post-sequence splitter, btultra, HUF optimal-depth search, and btultra2) and `Level` cannot represent them. Encoder dictionary parity covers levels 1-3; levels 4-12 return `error.DictionaryUnsupported` for a dictionary. The streaming `Writer` is byte-pinned only at level 1; levels 2-12 are valid streaming classes checked round-trip.

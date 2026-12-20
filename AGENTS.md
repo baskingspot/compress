@@ -86,24 +86,64 @@ it before you change a kernel or make a performance claim.
   bitstream; `literals_compress.zig` the literals ladder; `bits.zig` also
   carries their writer inverses. The encoders are `encode.zig` (the one-shot,
   `ZSTD_compress`'s class) and `Writer.zig` (the streaming form), over
-  `block_compress.zig` and `match_compress.zig` (the C's `ZSTD_fast` port);
-  the public namespace is `{encode, decode, Writer, Reader}`. `oracle.zig` is
+  `block_compress.zig` and the match finders: `match_compress.zig` (the C's
+  `ZSTD_fast`), `dfast_compress.zig` (`ZSTD_dfast`), `lazy_compress.zig`
+  (row/chain greedy, lazy, lazy2, btlazy2), and `opt_compress.zig` (`btopt`);
+  the splitter is `split_compress.zig`. Levels 1-12 are byte-pinned to the
+  pinned CLI's file form; dictionaries are pinned at levels 1-3 and refused
+  with `error.DictionaryUnsupported` at 4-12. Buffer types take a comptime
+  level capacity (`Buffer(max_level[, window_log])`); the streaming `Writer`
+  is byte-pinned only at level 1, the other levels are round-trip classes.
+  The public namespace is `{encode, decode, Writer, Reader}`. `oracle.zig` is
   the external-oracle harness behind `just zstd-oracle`.
   `bench.zig` is the local benchmark; the
   fleet rows live in `bench/zig/bench_compress.zig` (`just bench-run`). Fuzz
   targets are in `fuzz.zig`.
-- `src/brotli/`: Brotli (RFC 7932), decoder and `q3` encoder. `common.zig` the
+- `src/brotli/`: Brotli (RFC 7932), decoder and `q0`-`q9` encoder. `common.zig` the
   little-endian `readInt`; `bits.zig` the bit reader; `frame.zig` the stream header and the meta-block ladder;
   `huffman.zig` both prefix-code forms; `context.zig` the context maps;
   `command.zig` the command stream; `distance.zig` the distance codes;
   `dictionary.zig` + `dictionary_data.zig` the 122,784-byte static dictionary
   and its 121 transforms; `decode.zig` the one-shot decode; `Reader.zig` the
   streaming decode over the comptime `Buffer(window_wbits)`, 16.7 MiB at the
-  default 24; `encode.zig` the one-shot encode over `encode_match.zig` and
-  `encode_huffman.zig`; `Writer.zig` the streaming encode; `golden.zig` the
-  corpus; `bench.zig` the local benchmark; `oracle.zig` behind `just brotli-oracle`;
-  `fuzz.zig` the targets; `probe32.zig` the 32-bit proof probe
-  (`just check-32`). API: `src/brotli/README.md`.
+  default 24. The encoder is the q0-q9 ladder: `encode.zig` (Options/Level,
+  dispatch), `encode_fragment.zig` + `encode_fragment_two_pass.zig` (q0/q1),
+  `encode_match.zig` + `encode_hasher.zig` (H2-H68 chain hashers, context
+  scoring), `encode_blocks.zig` + `encode_bitstream.zig` +
+  `encode_context.zig` (block splitter, context maps, meta-block writer),
+  `encode_high.zig` (q4-q9 driver), `encode_huffman.zig` + `encode_math.zig` +
+  `encode_params.zig` + `encode_static_data.zig` + `encode_dict*.zig`;
+  `Writer.zig` the streaming encode. q0-q9 one-shot output is byte-identical
+  to the pinned CLI's file form; q4+ allocate setup state from
+  `Options.allocator` (q0-q3 stay zero-allocation); q10/q11 are not
+  representable. `golden.zig` the corpus; `bench.zig` the local benchmark;
+  `oracle.zig` behind `just brotli-oracle`; `fuzz.zig` the targets;
+  `probe32.zig` the 32-bit proof probe (`just check-32`). API:
+  `src/brotli/README.md`.
+- `src/xz/`: xz (`.xz` container, LZMA2 filter) decoder and encoder levels
+  0-3. Decoder: `range.zig`, `lzma.zig` (LZMA1 symbol core), `lzma2.zig`
+  (chunk layer), `frame.zig` (container/VLI/Block Header/Index/Footer),
+  `check.zig` + `crc64.zig` (Checks; the CRC-32 kernel is
+  `src/internal/crc32.zig`), `decode.zig`, `Reader.zig` (`Buffer(dict_len)`).
+  Encoder: `range_encode.zig`, `match_encode.zig` (HC4-style hash chain),
+  `lzma_encode.zig`, `lzma2_encode.zig` (64 KiB chunks with raw fallback),
+  `stream_encode.zig` (Header/Block/Index/Footer), `encode.zig`, `Writer.zig`.
+  Levels 0-3 are the CLI fast-mode presets (class pin, not byte parity);
+  levels 4-9 are not representable. `golden.zig` (hand streams + curated XZ
+  Utils fixtures), `fuzz.zig`, `oracle.zig` behind `just xz-oracle` (xz CLI +
+  Python lzma). Specs: `docs/specs/xz-file-format.txt` and
+  `docs/specs/lzma-specification.txt`. API: `src/xz/README.md`.
+- `src/bzip2/`: bzip2 decoder and encoder levels 1-9, byte-pinned to
+  libbzip2 1.0.8 (no official spec; tests cite libbzip2 source lines).
+  Decoder: `bits.zig` (MSB bit reader), `crc32.zig` (CRC-32/BZIP2),
+  `buffer.zig` (pinned 3,637,440-byte workspace), `frame.zig`, `huffman.zig`,
+  `bwt.zig`, `block.zig` (MTF/RLE2, inverse BWT, RLE1, randomized mask),
+  `decode.zig`, `Reader.zig`. Encoder: `encode_bwt.zig` (RLE1, both libbzip2
+  sorts, MTF/RLE2), `encode_huffman.zig` (Huffman, selectors, bit writer),
+  `encode.zig` (fixed 7,518,052-byte level-9-envelope `Buffer`, levels 1-9,
+  one-shot), `Writer.zig` (streaming). `golden.zig`, `fuzz.zig`, `oracle.zig`
+  behind `just bzip2-oracle` (bzip2 CLI, Python bz2, Go compress/bzip2).
+  API: `src/bzip2/README.md`.
 - `src/internal/`: the codec-agnostic shares (plan, "Architecture"): the
   sentinel test machinery, the overlapping match copy (`match.zig`) that
   snappy and LZ4 decode share, the reader lifecycle + generated reader vtable
@@ -111,8 +151,9 @@ it before you change a kernel or make a performance claim.
   and the poisoned `finish`), the endian-bound integer helpers the codec
   `common.zig` files bind, the container driver over a codec's framing
   type, `constant.copyInto` (a copy whose source is a comptime constant;
-  `constant.zig` explains why fastmem refuses one), and `match.copyMatch`
-  (the shared overlapping-match SIMD kernel). Imports only
+  `constant.zig` explains why fastmem refuses one), `match.copyMatch`
+  (the shared overlapping-match SIMD kernel), and `crc32.zig` (the
+  slice-by-16 CRC-32 kernel shared by gzip and xz). Imports only
   `std` and `fastmem`; reached by relative import
   (`@import("../internal/root.zig")`), never a build module, and never
   re-exported by the barrel; a codec that uses it lifts with it in tow,
@@ -233,9 +274,20 @@ onto a nearly-full disk):
   every pull request.
 - `just zstd-oracle`: external-oracle conformance for zstd — the reference
   CLI v1.5.7 and klauspost/compress (the strict Window_Size check the C
-  decoder does not make), both directions and byte-parity with `zstd -1` on
-  non-ASCII and over-512-KiB inputs; the layer is `scripts/zstd_oracle.py`
-  with the `scripts/zstd_klauspost` decoder.
+  decoder does not make), both directions, file-form byte parity at levels
+  1-12 and dictionary rows at levels 1-3 with refusal rows at 4-12; the
+  layer is `scripts/zstd_oracle.py` with the `scripts/zstd_klauspost`
+  decoder.
+- `just xz-oracle`: external-oracle conformance for xz — the xz CLI 5.8.4
+  and Python lzma in both directions, the Check matrix (none, CRC32, CRC64,
+  SHA-256), dictionary and property corners, multi-Stream files, the curated
+  XZ Utils fixtures, corruption and truncation batteries, and the encoder
+  class ratio report; the layer is `scripts/xz_oracle.py`.
+- `just bzip2-oracle`: external-oracle conformance for bzip2 — Python bz2
+  (libbz2 1.0.8), the bzip2 CLI, and Go compress/bzip2 in both directions:
+  one-shot and fed-once Writer byte parity at levels 1-9, decode rows over
+  the shape/boundary/concatenation/truncation/corruption matrix; the layer
+  is `scripts/bzip2_oracle.py` with `scripts/bzip2_go`.
 - `just bench [ARGS]`: local benchmarks (testingx). Local numbers are
   never quoted as claims.
 - `just example <codec> ...`: run a codec's example CLI (e.g. `just example
