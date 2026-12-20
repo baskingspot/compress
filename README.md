@@ -8,10 +8,10 @@
 Compression codecs in pure Zig: Snappy, LZ4, DEFLATE, gzip, zlib, Zstandard, Brotli, bzip2, and xz.
 
 `compress` is one Zig module with a namespace per codec. The caller owns
-every buffer, and the default APIs do not allocate: zstd's streaming
-`*Alloc` variants are the opt-in that takes an allocator, for buffers too
-large for a stack. Streaming goes through `std.Io`. The module imports only
-`std` and [fastmem](https://github.com/baskingspot/fastmem).
+every buffer, and the default APIs do not allocate; the allocator paths say
+so in their names or options (zstd's `*Alloc` pumps, brotli's q4+ setup
+allocator in `encode.Options`). Streaming goes through `std.Io`. The module
+imports only `std` and [fastmem](https://github.com/baskingspot/fastmem).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/static/throughput-dark.svg">
@@ -27,7 +27,7 @@ large for a stack. Streaming goes through `std.Io`. The module imports only
 | [`flate`](src/flate/README.md)   | raw DEFLATE, RFC 1951        | encode, decode, streaming, preset dictionary          |
 | [`gzip`](src/gzip/README.md)     | gzip, RFC 1952, over `flate` | encode, decode, streaming                             |
 | [`zlib`](src/zlib/README.md)     | zlib, RFC 1950, over `flate` | encode, decode, streaming, preset dictionary          |
-| [`zstd`](src/zstd/README.md)     | Zstandard, RFC 8878          | encode (levels 1-12), decode, streaming, dictionaries |
+| [`zstd`](src/zstd/README.md)     | Zstandard, RFC 8878          | encode (levels 1-15), decode, streaming, dictionaries |
 | [`brotli`](src/brotli/README.md) | Brotli, RFC 7932             | encode (qualities 0-11), decode, streaming            |
 | [`xz`](src/xz/README.md)         | xz, LZMA2                    | encode (levels 0-3), decode, streaming                |
 | [`bzip2`](src/bzip2/README.md)   | bzip2                        | encode (levels 1-9), decode, streaming                |

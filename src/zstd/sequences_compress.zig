@@ -582,8 +582,11 @@ fn nCountCost(
 
 /// The table a repeat-cost estimate reads: the previous block's resolved
 /// table, `null` when it cannot be a repeat source (RLE has no FSE table).
-fn repeatTable(state: *const State, alphabet: Alphabet) ?*const fse_compress.Table {
-    const resolved = state.tables.get(alphabet) orelse return null;
+fn repeatTableFrom(
+    tables: *const std.EnumArray(Alphabet, ?Resolved),
+    alphabet: Alphabet,
+) ?*const fse_compress.Table {
+    const resolved = tables.get(alphabet) orelse return null;
     return switch (resolved) {
         .fse => |table| table,
         .predefined => &predefined_tables[@backingInt(alphabet)],
@@ -612,29 +615,50 @@ fn selectMode(
     state: *State,
     strategy: common.Strategy,
 ) sequences.Mode {
+    return selectModeWith(
+        alphabet,
+        stats,
+        sequence_count,
+        &state.repeat,
+        &state.tables,
+        strategy,
+    );
+}
+
+/// The mode ladder over explicit repeat-mode and resolved-table views, so
+/// the post-sequence block splitter's estimator can run it without touching
+/// the frame's state.
+fn selectModeWith(
+    alphabet: Alphabet,
+    stats: *const Stats,
+    sequence_count: u32,
+    repeat: *std.EnumArray(Alphabet, Repeat),
+    tables: *const std.EnumArray(Alphabet, ?Resolved),
+    strategy: common.Strategy,
+) sequences.Mode {
     const spec = specOf(alphabet);
     // Predefined_Mode is not allowed for the offset alphabet once a code
     // above the default distribution's range appears
     // (`zstd_compress_sequences.c:2822`: `max <= DefaultMaxOff`).
     const default_allowed = stats.max_code <= spec.default_symbol_max;
     if (stats.most_frequent == sequence_count) {
-        state.repeat.set(alphabet, .none);
+        repeat.set(alphabet, .none);
         if (default_allowed and sequence_count <= 2) return .predefined;
         return .rle;
     }
     if (@backingInt(strategy) < @backingInt(common.Strategy.lazy)) {
         if (default_allowed) {
-            if (state.repeat.get(alphabet) == .valid and sequence_count < 1000) return .repeat;
+            if (repeat.get(alphabet) == .valid and sequence_count < 1000) return .repeat;
             const mult: u32 = 10 - @as(u32, @backingInt(strategy));
             const dynamic_min = ((@as(u32, 1) << spec.accuracy_log_default) * mult) >> 3;
             if (sequence_count < dynamic_min or
                 stats.most_frequent < (sequence_count >> (spec.accuracy_log_default - 1)))
             {
-                state.repeat.set(alphabet, .none);
+                repeat.set(alphabet, .none);
                 return .predefined;
             }
         }
-        state.repeat.set(alphabet, .check);
+        repeat.set(alphabet, .check);
         return .fse;
     }
     const basic_cost: ?usize = if (default_allowed)
@@ -646,8 +670,8 @@ fn selectMode(
         )
     else
         null;
-    const repeat_cost: ?usize = if (state.repeat.get(alphabet) != .none)
-        if (repeatTable(state, alphabet)) |table|
+    const repeat_cost: ?usize = if (repeat.get(alphabet) != .none)
+        if (repeatTableFrom(tables, alphabet)) |table|
             fseBitCost(table, &stats.counts, stats.max_code)
         else
             null
@@ -658,16 +682,19 @@ fn selectMode(
     else
         std.math.maxInt(usize);
     if (basic_cost) |basic| {
-        const repeat_ok = if (repeat_cost) |repeat| basic <= repeat else true;
+        const repeat_ok = if (repeat_cost) |repeat_cost_one|
+            basic <= repeat_cost_one
+        else
+            true;
         if (repeat_ok and basic <= compressed_cost) {
-            state.repeat.set(alphabet, .none);
+            repeat.set(alphabet, .none);
             return .predefined;
         }
     }
-    if (repeat_cost) |repeat| {
-        if (repeat <= compressed_cost) return .repeat;
+    if (repeat_cost) |repeat_cost_one| {
+        if (repeat_cost_one <= compressed_cost) return .repeat;
     }
-    state.repeat.set(alphabet, .check);
+    repeat.set(alphabet, .check);
     return .fse;
 }
 
@@ -877,6 +904,178 @@ fn highBit(value: u32) u5 {
     return @intCast(31 - @clz(value));
 }
 
+/// `FSE_bitCost` (`fse.h:485-500`) from a normalized distribution without
+/// building the full encode table: the per-symbol bit cost depends only on
+/// that symbol's transform delta (`FSE_buildCTable_wksp`,
+/// `fse_compress.c:176-215`).
+fn bitCostFromNorm(norm: *const fse_compress.Norm, symbol: u8, accuracy_log: u5) u32 {
+    assert(symbol < norm.symbol_count);
+    const log: u32 = norm.accuracy_log;
+    const table_size: u32 = @as(u32, 1) << @intCast(log);
+    const count = norm.counts[symbol];
+    const delta: u32 = if (count == 0)
+        ((log + 1) << 16) -% table_size
+    else if (count == -1 or count == 1)
+        (log << 16) -% table_size
+    else blk: {
+        const count_u: u32 = @intCast(count);
+        const max_bits_out: u32 = log - @as(u32, highBit(count_u - 1));
+        const min_state_plus: u32 = count_u << @intCast(max_bits_out);
+        break :blk (max_bits_out << 16) -% min_state_plus;
+    };
+    const min_nb_bits: u32 = delta >> 16;
+    const threshold: u32 = (min_nb_bits + 1) << 16;
+    const delta_from_threshold: u32 = threshold -% (delta +% table_size);
+    const normalized_delta: u32 = (delta_from_threshold << accuracy_log) >> @intCast(log);
+    const bit_multiplier: u32 = @as(u32, 1) << accuracy_log;
+    return (min_nb_bits + 1) * bit_multiplier - normalized_delta;
+}
+
+/// `ZSTD_fseBitCost` over a normalized distribution (`zstd_compress_sequences.c:92-119`),
+/// matching the exact formula on a built table to the bit.
+fn fseBitCostNorm(
+    norm: *const fse_compress.Norm,
+    counts: []const u32,
+    max_code: u16,
+) ?usize {
+    const accuracy_log: u5 = 8;
+    if (norm.symbol_count - 1 < max_code) return null;
+    const bad_cost = (@as(u32, norm.accuracy_log) + 1) << accuracy_log;
+    var cost: u64 = 0;
+    for (0..@as(usize, max_code) + 1) |symbol| {
+        if (counts[symbol] == 0) continue;
+        const bit_cost = bitCostFromNorm(norm, @intCast(symbol), accuracy_log);
+        if (bit_cost >= bad_cost) return null;
+        cost += @as(u64, counts[symbol]) * bit_cost;
+    }
+    return @intCast(cost >> accuracy_log);
+}
+
+/// The additional bits the sequence codes carry in the bitstream
+/// (`ZSTD_estimateBlockSize_symbolType`'s loop over the code table).
+fn symbolExtraBits(alphabet: Alphabet, stats: *const Stats) usize {
+    var total: usize = 0;
+    for (0..@as(usize, stats.max_code) + 1) |symbol| {
+        const count = stats.counts[symbol];
+        if (count == 0) continue;
+        const extra: usize = switch (alphabet) {
+            .literals_lengths => sequences.literals_length_codes[symbol].extra_bits,
+            .offsets => symbol,
+            .match_lengths => sequences.match_length_codes[symbol].extra_bits,
+        };
+        total += @as(usize, count) * extra;
+    }
+    return total;
+}
+
+/// `ZSTD_estimateBlockSize_symbolType` (`zstd_compress.c:3862-3897`) for one
+/// alphabet over a chunk: the mode's coded bits plus the extra bits, in
+/// whole bytes; a repeat/compressed table that cannot cover the chunk's
+/// codes returns the C's `nbSeq * 10` fallback.
+fn symbolTypeEstimate(
+    alphabet: Alphabet,
+    mode: sequences.Mode,
+    stats: *const Stats,
+    sequence_count: usize,
+    table: ?*const fse_compress.Table,
+    norm: ?*const fse_compress.Norm,
+) usize {
+    const spec = specOf(alphabet);
+    var cost_bits: usize = switch (mode) {
+        .predefined => crossEntropyCost(
+            defaultDistribution(alphabet),
+            spec.accuracy_log_default,
+            &stats.counts,
+            stats.max_code,
+        ),
+        .rle => 0,
+        .repeat => fseBitCost(table.?, &stats.counts, stats.max_code) orelse
+            return sequence_count * 10,
+        .fse => fseBitCostNorm(norm.?, &stats.counts, stats.max_code) orelse
+            return sequence_count * 10,
+    };
+    cost_bits += symbolExtraBits(alphabet, stats);
+    return cost_bits >> 3;
+}
+
+/// `ZSTD_buildBlockEntropyStats_sequences` + `ZSTD_estimateBlockSize_sequences`
+/// (`zstd_compress.c:3753-3796,3900-3928`): the post-sequence block
+/// splitter's sequences-section size estimate for a chunk of sequences,
+/// without touching the frame's state. Returns `null` when the C's table
+/// build would fail (the split helper then stops without splitting there).
+pub fn estimateBlockSize(
+    source: []const Sequence,
+    state: *const State,
+    strategy: common.Strategy,
+) ?usize {
+    const n = source.len;
+    assert(n > 0);
+    const stats_all = countStats(source);
+    var repeat = state.repeat;
+    const last_codes = codesOf(source[n - 1]);
+    var desc_total: usize = 0;
+    var symbol_total: usize = 0;
+    var norms: [alphabet_count]fse_compress.Norm = undefined;
+    for (description_order) |alphabet| {
+        const index = @backingInt(alphabet);
+        const stats = &stats_all[index];
+        const mode = selectModeWith(
+            alphabet,
+            stats,
+            @intCast(n),
+            &repeat,
+            &state.tables,
+            strategy,
+        );
+        var desc_len: usize = 0;
+        var table: ?*const fse_compress.Table = null;
+        var norm: ?*const fse_compress.Norm = null;
+        switch (mode) {
+            .predefined => {},
+            .rle => desc_len = 1,
+            .repeat => {
+                table = repeatTableFrom(&state.tables, alphabet) orelse return null;
+            },
+            .fse => {
+                const spec = specOf(alphabet);
+                const accuracy_log = fse_compress.optimalAccuracyLog(
+                    spec.accuracy_log_max,
+                    @intCast(n),
+                    stats.max_code,
+                    2,
+                );
+                var counts = stats.counts;
+                var count_1: u32 = @intCast(n);
+                const last_code = codeOf(alphabet, last_codes);
+                if (counts[last_code] > 1) {
+                    counts[last_code] -= 1;
+                    count_1 -= 1;
+                }
+                fse_compress.normalize(
+                    &norms[index],
+                    &counts,
+                    count_1,
+                    stats.max_code,
+                    accuracy_log,
+                    if (count_1 >= 2048) .minus_one else .one,
+                ) catch return null;
+                var scratch: [512]u8 = undefined;
+                desc_len = fse_compress.writeDescription(
+                    &scratch,
+                    &norms[index],
+                ) catch return null;
+                norm = &norms[index];
+            },
+        }
+        desc_total += desc_len;
+        symbol_total += symbolTypeEstimate(alphabet, mode, stats, n, table, norm);
+    }
+    const header_size: usize = 1 + 1 +
+        @as(usize, @intFromBool(n >= 128)) +
+        @as(usize, @intFromBool(n >= 0x7f00));
+    return symbol_total + desc_total + header_size;
+}
+
 // ---------------------------------------------------------------------------
 // Tests. Spec: docs/specs/rfc8878-zstd.txt §3.1.1.3.2 (the section),
 // §3.1.1.3.2.1 (the header and the modes), §3.1.1.3.2.1.1 (Tables 16/17),
@@ -884,6 +1083,50 @@ fn highBit(value: u32) u5 {
 // §3.1.1.4 (sequence execution). Every round trip runs the landed decoder
 // over the writer's bytes.
 // ---------------------------------------------------------------------------
+
+test "the estimator's norm bit cost matches a built FSE table" {
+    // The splitter's sequences estimate computes `FSE_bitCost` straight from
+    // a normalized distribution (`bitCostFromNorm`) instead of building the
+    // full encode table; the shortcut must agree with the table to the bit.
+    const cases = [_]struct { max_symbol: u16, total: u32, weight: u16 }{
+        .{ .max_symbol = 5, .total = 40, .weight = 3 },
+        .{ .max_symbol = 35, .total = 300, .weight = 7 },
+        .{ .max_symbol = 52, .total = 2048, .weight = 13 },
+        .{ .max_symbol = 31, .total = 150, .weight = 5 },
+    };
+    for (cases) |case| {
+        var counts: [256]u32 = @splat(0);
+        for (0..@as(usize, case.max_symbol) + 1) |symbol| {
+            counts[symbol] = case.weight + @as(u32, @intCast(symbol % 5)) + 1;
+        }
+        var total: u32 = 0;
+        for (counts[0 .. @as(usize, case.max_symbol) + 1]) |count| total += count;
+        for ([_]fse_compress.LowProbability{ .one, .minus_one }) |low| {
+            const accuracy_log = fse_compress.optimalAccuracyLog(
+                9,
+                total,
+                case.max_symbol,
+                2,
+            );
+            var norm: fse_compress.Norm = undefined;
+            try fse_compress.normalize(
+                &norm,
+                &counts,
+                total,
+                case.max_symbol,
+                accuracy_log,
+                low,
+            );
+            const table = fse_compress.buildTable(norm);
+            for (0..@as(usize, case.max_symbol) + 1) |symbol| {
+                try testing.expectEqual(
+                    table.bitCost(@intCast(symbol), 8),
+                    bitCostFromNorm(&norm, @intCast(symbol), 8),
+                );
+            }
+        }
+    }
+}
 
 test "the code tables are Tables 16 and 17" {
     // RFC 8878 §3.1.1.3.2.1.1 — "Literals length codes are values ranging

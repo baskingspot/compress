@@ -196,8 +196,12 @@ pub fn write(
         return writeTreeless(&state.table.?, source, target, strategy, single_stream);
     }
 
-    const table = huff0_compress.buildTable(&histogram, @intCast(source.len)) catch
-        return writeRaw(source, target);
+    const optimal_depth = @backingInt(strategy) >= @backingInt(common.Strategy.btultra);
+    const table = huff0_compress.buildTableFor(
+        &histogram,
+        @intCast(source.len),
+        optimal_depth,
+    ) catch return writeRaw(source, target);
     const header_len = compressedHeaderLength(source.len);
     if (target.len < header_len) return error.BufferTooSmall;
     // A tree with no legal description, or a target too small for the
@@ -400,11 +404,7 @@ fn estimateSize(
     table: *const huff0_compress.Table,
     histogram: *const huff0_compress.Histogram,
 ) usize {
-    var bits: usize = 0;
-    for (histogram.counts[0 .. @as(usize, histogram.max_symbol) + 1], 0..) |count, symbol| {
-        bits += @as(usize, table.codes[symbol].len) * count;
-    }
-    return bits >> 3;
+    return huff0_compress.estimateCompressedSize(table, histogram);
 }
 
 /// `HUF_validateCTable` (`huf_compress.c:804-818`): a previous tree can
@@ -416,6 +416,76 @@ fn covers(table: *const huff0_compress.Table, histogram: *const huff0_compress.H
         if (count != 0 and table.codes[symbol].len == 0) return false;
     }
     return true;
+}
+
+/// `ZSTD_buildBlockEntropyStats_literals` + `ZSTD_estimateBlockSize_literal`
+/// (`zstd_compress.c:3633-3736,3832-3856`): the post-sequence block
+/// splitter's literal-section size estimate for `source`, without mutating
+/// `prev_state`. Returns `null` when the C's stats builder would return an
+/// error (the split search then stops without splitting there).
+///
+/// This is a different ladder from `write`: the entropy-statistics builder
+/// uses the C's fixed `COMPRESS_LITERALS_SIZE_MIN` 63 floor regardless of
+/// strategy, and its estimate charges the fixed 3-byte section header plus
+/// the 6-byte Jump_Table for the four-stream form.
+pub fn estimateBlockSize(
+    source: []const u8,
+    prev_state: *const State,
+    strategy: common.Strategy,
+) ?usize {
+    // `COMPRESS_LITERALS_SIZE_MIN` (`zstd_compress.c:3664`): 63, or 6 when a
+    // dictionary-valid tree is reusable.
+    const min_lit_size: usize = if (prev_state.repeat == .valid) 6 else 63;
+    if (source.len <= min_lit_size) return source.len;
+    const histogram: huff0_compress.Histogram = .count(source);
+    if (histogram.largest == source.len) return 1;
+    if (histogram.largest <= (source.len >> 7) + 4) return source.len;
+    var reuse = prev_state.repeat;
+    if (reuse == .check and !covers(&prev_state.table.?, &histogram)) reuse = .none;
+    const optimal_depth = @backingInt(strategy) >= @backingInt(common.Strategy.btultra);
+    const table = huff0_compress.buildTableFor(
+        &histogram,
+        @intCast(source.len),
+        optimal_depth,
+    ) catch return null;
+    const new_c_size = huff0_compress.estimateCompressedSize(&table, &histogram);
+    var description: [1024]u8 = undefined;
+    const h_size = huff0_compress.writeTree(&description, &table) catch
+        std.math.maxInt(usize);
+    if (reuse != .none) {
+        const previous = &prev_state.table.?;
+        const old_c_size = huff0_compress.estimateCompressedSize(previous, &histogram);
+        // The C's size comparisons wrap like `size_t` when hSize is an error
+        // code; reproduce the arithmetic so the branch choice matches.
+        if (old_c_size < source.len and
+            (old_c_size <= h_size +% new_c_size or h_size +% 12 >= source.len))
+        {
+            return literalEstimate(previous, &histogram, source.len, false, 0);
+        }
+    }
+    if (new_c_size +% h_size >= source.len) return source.len;
+    // The C returns the (error) hSize to `ZSTD_buildBlockEntropyStats`,
+    // which fails the whole estimate; the split helper then stops.
+    if (h_size == std.math.maxInt(usize)) return null;
+    return literalEstimate(&table, &histogram, source.len, true, h_size);
+}
+
+/// `ZSTD_estimateBlockSize_literal` (`zstd_compress.c:3832-3856`) over a
+/// built table and histogram: the fixed 3-byte header, the multi-stream
+/// Jump_Table, the coded bytes, and the description when one is written.
+fn literalEstimate(
+    table: *const huff0_compress.Table,
+    histogram: *const huff0_compress.Histogram,
+    lit_size: usize,
+    write_entropy: bool,
+    h_size: usize,
+) usize {
+    var c_lit_size = huff0_compress.estimateCompressedSize(table, histogram);
+    if (write_entropy) c_lit_size += h_size;
+    if (lit_size >= 256) c_lit_size += 6;
+    const header = 3 + @as(usize, @intFromBool(lit_size >= 1024)) +
+        @as(usize, @intFromBool(lit_size >= 16384));
+    return c_lit_size + header;
 }
 
 // ---------------------------------------------------------------------------

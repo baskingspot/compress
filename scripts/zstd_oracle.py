@@ -1,14 +1,14 @@
 """Check zstd against the reference CLI and klauspost/compress.
 
-The encoder's classes are the CLI v1.5.7's levels 1-12, so every input is
-encoded through both public forms at all twelve levels — the one-shot (the
+The encoder's classes are the CLI v1.5.7's levels 1-15, so every input is
+encoded through both public forms at all fifteen levels — the one-shot (the
 file form) and the streaming Writer — and every frame is checked all the way
 around: it must decode through the CLI, through klauspost/compress, and
 through our own decoder. The one-shot is byte-identical to the CLI's own
 file-form frame for the same input and level (its header declares the exact
-Frame_Content_Size): `zstd -1` through `zstd -12` on a file with default
+Frame_Content_Size): `zstd -1` through `zstd -15` on a file with default
 threading, for inputs up to the level's job size (2 MiB at level 1, 4 MiB at
-level 2, 8 MiB at levels 3-8, 16 MiB at levels 9-12); above it the CLI's
+level 2, 8 MiB at levels 3-8, 16 MiB at levels 9-15); above it the CLI's
 multithreaded form splits jobs and the row is round-trip-only. The CLI's
 frames decode through our decoder too.
 
@@ -20,10 +20,13 @@ boundaries from a chunked Writer. Levels 2-12's Writer frames are the
 streaming classes: the CLI's pipe form reaches the same window and tables but
 its own chunking, so those frames are checked all the way around, not
 byte-pinned. Levels 2 and 4 cross over between finder strategies by size
-class, levels 5-10 run greedy/lazy/lazy2/btlazy2 by class, and levels 11-12
+class, levels 5-10 run greedy/lazy/lazy2/btlazy2 by class, levels 11-12
 run lazy2 (default), btlazy2 (<= 256 KiB / <= 128 KiB), and the btopt
-optimal parser (<= 16 KiB) by class, so the boundary rows below exercise each
-class switch explicitly at every implemented level.
+optimal parser (<= 16 KiB) by class, and levels 13-15 run btlazy2 in the
+default class, btopt in the <= 256 KiB / <= 128 KiB classes (with the
+post-sequence block splitter above 64 KiB), and btultra in the <= 16 KiB
+class, so the boundary rows below exercise each class switch explicitly at
+every implemented level.
 
 The two forms are two different classes and must not be compared across:
 a pipe's length is unknown when the header goes out, so the CLI's pipe frame
@@ -53,9 +56,10 @@ mismatch rows pin the error names (no dictionary, a second trained
 dictionary), and the hand-built §5 boundary pair records the pinned CLI's
 verdict against ours (it decodes the late reach, we refuse it — DT1). The
 encode parity rows run at levels 1, 2, and 3 (`zstd -D dict -1`/`-2`/`-3`);
-levels 4-12 refuse dictionaries with `error.DictionaryUnsupported` (the
-greedy/lazy dictionary paths need the CLI's dedicated dictionary search,
-which is deferred), and the refusal rows pin that on both encoder forms.
+levels 4-15 refuse dictionaries with `error.DictionaryUnsupported` (the
+greedy/lazy and optimal-parser dictionary paths need the CLI's dedicated
+dictionary search, which is deferred), and the refusal rows pin that on both
+encoder forms.
 """
 
 import base64
@@ -621,12 +625,12 @@ def check_dictionary_rows() -> int:
         raise AssertionError(f"our straddle decode: {ours.stderr.decode().strip()}")
     checked += 1
 
-    # Levels 4-12 refuse dictionaries: the greedy/lazy dictionary paths need
-    # the CLI's dedicated dictionary search (DDS), which is deferred. Both
-    # encoder forms and the raw-dictionary mode return
+    # Levels 4-15 refuse dictionaries: the greedy/lazy and optimal-parser
+    # dictionary paths need the CLI's dedicated dictionary search (DDS),
+    # which is deferred. Both encoder forms and the raw-dictionary mode return
     # `error.DictionaryUnsupported` rather than diverge from `zstd -D`.
     refusal_data = common.SHAPES["text"]
-    for level in range(4, 13):
+    for level in range(4, 16):
         for mode in ("encode-dict", "encode-stream-dict", "encode-raw-dict"):
             with tempfile.TemporaryDirectory() as tmp:
                 input_path = Path(tmp) / "in"
@@ -777,6 +781,37 @@ shape_extra_rows = [
 ]
 
 rows = _inputs()
+
+
+def level_high_rows() -> list[tuple[str, bytes]]:
+    """The compact levels 13-15 matrix: one input per size class and shape
+    family (empty, random, rle, mixed, the RFC texts, the frozen prose), the
+    exact class-boundary texts (including the 64 KiB W17 post-splitter gate
+    and its shoulders), and the shape-extra rows (random and rle across the
+    classes, mixed binary). Every row is within the levels' 16 MiB job size,
+    so all are file-form byte-parity rows; the Writer row is checked
+    round-trip through the CLI, klauspost, and our decoder."""
+    selected = {
+        "empty",
+        "random",
+        "rle",
+        "non-ASCII utf-8 (4 KiB)",
+        "long text (multi-block)",
+        "mixed binary (1.5 MiB)",
+        "RFC 8878 text",
+        "RFC 7932 text",
+        "repo prose (frozen src/zstd/AGENTS.md)",
+        "repo prose (frozen README.md)",
+    }
+    high = [(desc, data) for desc, data, _ in rows if desc in selected]
+    for size in (16384, 16385, 65536, 65537, 131072, 131073, 262144, 262145):
+        data = (boundary_phrase * (size // len(boundary_phrase) + 1))[:size]
+        high.append((f"boundary text ({size} B)", data))
+    high.extend(shape_extra_rows)
+    return high
+
+
+high_level_rows = level_high_rows()
 for desc, data, parity in rows:
     check(desc, data, parity)
 for desc, data in level2_boundaries:
@@ -786,6 +821,9 @@ for level in range(4, 13):
         check_level(desc, data, True, level)
     for desc, data in shape_extra_rows:
         check_level(f"level-{level} {desc}", data, True, level)
+for level in (13, 14, 15):
+    for desc, data in high_level_rows:
+        check_level(f"level-{level} {desc}", data, True, level)
 parity_rows = sum(1 for _, _, parity in rows if parity)
 dict_rows = check_dictionary_rows()
 
@@ -793,11 +831,13 @@ print(
     f"zstd-oracle: {len(rows)} inputs x 2 encoder forms x levels 1-12 "
     f"+ {len(level2_boundaries)} level-2 class-boundary rows "
     f"+ {9 * (len(level_boundaries(4)) + len(shape_extra_rows))} "
-    "level-4..12 boundary/shape rows -> zstd -t, zstd -d, klauspost DecodeAll "
+    "level-4..12 boundary/shape rows "
+    f"+ {len(high_level_rows) * 3} level-13..15 shape/class-boundary rows "
+    "-> zstd -t, zstd -d, klauspost DecodeAll "
     "+ stream, our decode; one-shot byte parity with the zstd -<level> file "
     f"form for {parity_rows} of them, Writer byte parity with the zstd -1 "
     "pipe form (split-triggering rows round-trip-only); "
     f"{dict_rows} dictionary rows (CLI-trained, the mismatch matrix, "
     "level-2 attach/copy and dfast-dictionary rows, the §5 boundary, levels "
-    "1-3 encode parity, and the levels 4-12 DictionaryUnsupported refusals): OK"
+    "1-3 encode parity, and the levels 4-15 DictionaryUnsupported refusals): OK"
 )

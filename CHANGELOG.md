@@ -16,6 +16,18 @@ All notable changes to compress are recorded here. The format follows
   per-input-block and per-meta-block working arrays from it and free them
   before `compress` returns or in `Writer.finish`/`Writer.deinit`. The
   q4-q9 levels' bytes and allocations are unchanged.
+- `zstd.encode.Level` gains `@"13"`, `@"14"`, and `@"15"`: btlazy2 in the
+  default class, `btopt` (with the post-sequence block splitter above
+  64 KiB) in the <= 256 KiB and <= 128 KiB classes, and `btultra`
+  (fractional price weights, extra literal lookahead, the Huffman
+  optimal-depth search, literals floor 16, minGain shift 7) in the <= 16 KiB
+  class, byte-identical to the pinned CLI's `zstd -13`, `-14`, and `-15` file
+  form up to each level's 16 MiB job size. `encode.Buffer` and
+  `Writer.Buffer` grow to about 48.8-65.3 MiB and 53.1-69.5 MiB at levels
+  13-15 (the row tag table overlays the chain table from level 13);
+  `encode.compress` returns `error.BufferRequired` for levels 4-15, and a
+  dictionary at levels 4-15 returns `error.DictionaryUnsupported`. Levels 16
+  and up remain unrepresentable.
 - `zstd.encode.Level` gains `@"11"` and `@"12"`: lazy2 in the default size
   class, btlazy2 in the <= 256 KiB and <= 128 KiB classes, and the `btopt`
   optimal parser (with level 12's minMatch 3 HC3 table) in the <= 16 KiB

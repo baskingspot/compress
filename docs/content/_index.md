@@ -4,7 +4,7 @@ title = "compress"
 
 Compression codecs in pure Zig: Snappy, LZ4, DEFLATE, gzip, zlib, Zstandard, Brotli, bzip2, and xz.
 
-One module, a namespace per codec, the same buffer discipline everywhere: the caller owns every buffer, the default APIs do not allocate, and every failure has a name. Streaming goes through `std.Io`. The encoders target the speed class — the zstd encoder is byte-identical to `zstd -1` through `zstd -12` at levels 1-12 — and the zstd decoder verifies what the C library does not.
+One module, a namespace per codec, the same buffer discipline everywhere: the caller owns every buffer, the default APIs do not allocate, and every failure has a name. Streaming goes through `std.Io`. The encoders target the speed class — the zstd encoder is byte-identical to `zstd -1` through `zstd -15` at levels 1-15 — and the zstd decoder verifies what the C library does not.
 
 - [Codecs](#codecs): one namespace per format, and which of them are containers over `flate`.
 - [Choose std or compress](#choose-std-or-compress): what `std.compress` has in 0.17, and what this package adds. gzip, zlib, Snappy, LZ4, Brotli, bzip2, and the xz container are missing from std entirely; zstd in std is decode-only.
@@ -95,7 +95,7 @@ just test
 | zlib    | not present       | both, one-shot and streaming, preset history                  |
 | Snappy  | not present       | both, one-shot and streaming                                  |
 | LZ4     | not present       | both, blocks and frames, HC levels 1-12, streaming            |
-| zstd    | decode only       | both, byte-identical to `zstd -1` through `-12`, dictionaries |
+| zstd    | decode only       | both, byte-identical to `zstd -1` through `-15`, dictionaries |
 | Brotli  | not present       | both, one-shot and streaming                                  |
 | xz      | decode only       | both, LZMA2 in `.xz`, fast-mode levels 0-3                    |
 | bzip2   | not present       | both, levels 1-9, byte-identical to libbzip2                  |
@@ -178,7 +178,7 @@ Pick the format for the job, not the fastest name:
 | LZ4 blocks or frame streams     | lz4    | HC levels 1-12 and streaming; no legacy format or dictionary  |
 | Web text, either direction      | brotli | Encoder at qualities 0-11; the static dictionary ships inside |
 
-The zstd encoder is byte-identical to `zstd -1` through `zstd -12` at levels 1-12 on the CLI's file form (levels cross between the fast, dfast, greedy, lazy, lazy2, btlazy2, and btopt finders by input size class); its `Level` enum has `@"1"` through `@"12"`, and another number is not representable. Encoder dictionaries are pinned at levels 1-3; levels 4-12 refuse one with `error.DictionaryUnsupported` until the dedicated dictionary search lands. The DEFLATE encoder's `Level` has `@"1"` (fixed-Huffman and stored blocks) and `@"6"` (dynamic-Huffman, byte-identical to klauspost/compress's level 6); `gzip` and `zlib` take the same type.
+The zstd encoder is byte-identical to `zstd -1` through `zstd -15` at levels 1-15 on the CLI's file form (levels cross between the fast, dfast, greedy, lazy, lazy2, btlazy2, btopt, and btultra finders by input size class, with the post-sequence block splitter from level 13); its `Level` enum has `@"1"` through `@"15"`, and another number is not representable. Encoder dictionaries are pinned at levels 1-3; levels 4-15 refuse one with `error.DictionaryUnsupported` until the dedicated dictionary search lands. The DEFLATE encoder's `Level` has `@"1"` (fixed-Huffman and stored blocks) and `@"6"` (dynamic-Huffman, byte-identical to klauspost/compress's level 6); `gzip` and `zlib` take the same type.
 
 # Errors and corrupt input
 
@@ -221,6 +221,6 @@ plot` from the recorded run.
 - LZ4 supports blocks and frames: levels 1-12 (level 1 fast, levels 2-12 HC byte-pinned to liblz4), streaming, and skippable frames. There is no legacy frame format or dictionary API, and linked-block HC is interop-only (not byte-pinned).
 - The Brotli encoder implements qualities 0-11 (`encode.Level` carries all twelve tags); q10 and q11 are the optimal-parse zopfli classes, byte-identical to the pinned CLI's file form like q0-q9, and slow by design. Qualities 4-11 allocate their working state from `encode.Options.allocator` and return `error.AllocatorRequired` when it is null; q10/q11 allocate per-block working arrays as they encode, and a `Writer` whose allocator fails mid-stream reports `WriteFailed`.
 - There is no zstd dictionary trainer. The `zstd` CLI trains, and this package consumes.
-- The zstd encoder implements levels 1-12 (`Level` carries those twelve tags). Levels 13 and up are different encoders (the post-sequence splitter, btultra, HUF optimal-depth search, and btultra2) and `Level` cannot represent them. Encoder dictionary parity covers levels 1-3; levels 4-12 return `error.DictionaryUnsupported` for a dictionary. The streaming `Writer` is byte-pinned only at level 1; levels 2-12 are valid streaming classes checked round-trip.
+- The zstd encoder implements levels 1-15 (`Level` carries those fifteen tags). Levels 13-15 add the post-sequence block splitter, `btultra`'s optimal parser, and the Huffman optimal-depth search; levels 16 and up are different encoders (`btultra2`'s two-pass first block) and `Level` cannot represent them. Encoder dictionary parity covers levels 1-3; levels 4-15 return `error.DictionaryUnsupported` for a dictionary. The streaming `Writer` is byte-pinned only at level 1; levels 2-15 are valid streaming classes checked round-trip.
 - The `xz` encoder implements the CLI fast-mode classes 0-3 (256 KiB to 4 MiB dictionaries); levels 4-9 (BT4/optimal parser) are not representable, and the ratio is a class pin against `xz -0`..`-3`, not byte parity. Encoder and decoder handle `.xz` Streams whose Blocks use a single LZMA2 filter: the BCJ, ARM64, and Delta filters are refused with `UnsupportedFilter`, the legacy `.lzma` format is out of scope, and reserved Check IDs are refused (`UnsupportedCheck`). The encoder emits one Stream with one Block (or the 32-byte zero-Block Stream for empty input) and no BCJ/Delta filters.
 - The bzip2 encoder implements levels 1-9 (byte-identical to libbzip2 1.0.8's `bzip2 -<level> -c` and Python `bz2.compress`, default 9) with the fixed 7,518,052-byte level-9 workspace at every level; it always writes the non-randomized bit. The decoder reads levels 1 through 9, including randomized blocks.
