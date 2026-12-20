@@ -4,7 +4,7 @@ title = "compress"
 
 Compression codecs in pure Zig: Snappy, LZ4, DEFLATE, gzip, zlib, Zstandard, and Brotli.
 
-One module, a namespace per codec, the same buffer discipline everywhere: the caller owns every buffer, the default APIs do not allocate, and every failure has a name. Streaming goes through `std.Io`. The encoders target the speed class — the zstd encoder is byte-identical to `zstd -1`, `zstd -2`, and `zstd -3` at levels 1, 2, and 3 — and the zstd decoder verifies what the C library does not.
+One module, a namespace per codec, the same buffer discipline everywhere: the caller owns every buffer, the default APIs do not allocate, and every failure has a name. Streaming goes through `std.Io`. The encoders target the speed class — the zstd encoder is byte-identical to `zstd -1` through `zstd -10` at levels 1-10 — and the zstd decoder verifies what the C library does not.
 
 - [Codecs](#codecs): one namespace per format, and which of them are containers over `flate`.
 - [Choose std or compress](#choose-std-or-compress): what `std.compress` has in 0.17, and what this package adds. gzip, zlib, Snappy, and LZ4 are missing from std entirely; zstd in std is decode-only.
@@ -86,15 +86,15 @@ just test
 
 `std.compress` in Zig 0.17 ships `flate` with both directions, `zstd` with decode only, and the LZMA family. It does not ship gzip, zlib, Snappy, LZ4, or Brotli at all.
 
-| Format  | std.compress 0.17 | this package                                                    |
-| ------- | ----------------- | --------------------------------------------------------------- |
-| DEFLATE | both directions   | both, one-shot and streaming, preset history                    |
-| gzip    | not present       | both, one-shot and streaming                                    |
-| zlib    | not present       | both, one-shot and streaming, preset history                    |
-| Snappy  | not present       | both, one-shot and streaming                                    |
-| LZ4     | not present       | both, raw blocks only                                           |
-| zstd    | decode only       | both, byte-identical to `zstd -1`, `-2`, and `-3`, dictionaries |
-| Brotli  | not present       | both, one-shot and streaming                                    |
+| Format  | std.compress 0.17 | this package                                                  |
+| ------- | ----------------- | ------------------------------------------------------------- |
+| DEFLATE | both directions   | both, one-shot and streaming, preset history                  |
+| gzip    | not present       | both, one-shot and streaming                                  |
+| zlib    | not present       | both, one-shot and streaming, preset history                  |
+| Snappy  | not present       | both, one-shot and streaming                                  |
+| LZ4     | not present       | both, raw blocks only                                         |
+| zstd    | decode only       | both, byte-identical to `zstd -1` through `-10`, dictionaries |
+| Brotli  | not present       | both, one-shot and streaming                                  |
 
 Use std when it has the direction you need and its shape fits. Use this package when you need the missing formats, a zstd encoder, or the same buffer discipline across every codec you touch. The decode paths here also check what std's zstd decoder does not: the frame checksum, the content size, and the dictionary ID, each with a named error.
 
@@ -172,7 +172,7 @@ Pick the format for the job, not the fastest name:
 | Existing raw LZ4 block records  | lz4    | The decoded length stays out of band; no frame or dictionary |
 | Web text, either direction      | brotli | Encoder at qualities 0-3; the static dictionary ships inside |
 
-The zstd encoder is byte-identical to `zstd -1`, `zstd -2`, and `zstd -3` at levels 1, 2, and 3 (level 2 switches between the fast and dfast finders by input size class); its `Level` enum has `@"1"`, `@"2"`, and `@"3"`, and another number is not representable. The DEFLATE encoder's `Level` has `@"1"` (fixed-Huffman and stored blocks) and `@"6"` (dynamic-Huffman, byte-identical to klauspost/compress's level 6); `gzip` and `zlib` take the same type.
+The zstd encoder is byte-identical to `zstd -1` through `zstd -10` at levels 1-10 on the CLI's file form (levels cross between the fast, dfast, greedy, lazy, lazy2, and btlazy2 finders by input size class); its `Level` enum has `@"1"` through `@"10"`, and another number is not representable. Encoder dictionaries are pinned at levels 1-3; levels 4-10 refuse one with `error.DictionaryUnsupported` until the dedicated dictionary search lands. The DEFLATE encoder's `Level` has `@"1"` (fixed-Huffman and stored blocks) and `@"6"` (dynamic-Huffman, byte-identical to klauspost/compress's level 6); `gzip` and `zlib` take the same type.
 
 # Errors and corrupt input
 
@@ -215,4 +215,4 @@ plot` from the recorded run.
 - LZ4 is the raw block format only. There is no frame, legacy format, high-compression mode, or dictionary API.
 - The Brotli encoder implements qualities 0-3 (`encode.Level` carries those four tags); the reference's q4-q11 are different encoders and `Level.fromInt` returns `null` for them.
 - There is no zstd dictionary trainer. The `zstd` CLI trains, and this package consumes.
-- The zstd encoder implements levels 1, 2, and 3. The CLI's other levels are different encoders, and `Level` cannot represent them.
+- The zstd encoder implements levels 1-10 (`Level` carries those ten tags). Levels 11 and up are different encoders and `Level` cannot represent them. Encoder dictionary parity covers levels 1-3; levels 4-10 return `error.DictionaryUnsupported` for a dictionary. The streaming `Writer` is byte-pinned only at level 1; levels 2-10 are valid streaming classes checked round-trip.
