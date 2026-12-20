@@ -50,7 +50,7 @@ const fragment_command_capacity = 3 * chunk_len / 5 + 4;
 fn ringSize(comptime window_wbits: usize) usize {
     const lgwin: usize = @max(window_wbits, 14);
     const bits: u6 = @intCast(1 + lgwin);
-    return @as(usize, 1) << bits;
+    return @as(usize, 1) << @intCast(bits);
 }
 
 /// The caller-provided buffer for `Buffer(window_wbits)`: the history ring

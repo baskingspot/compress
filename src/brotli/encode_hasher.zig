@@ -239,13 +239,13 @@ pub const Hasher = struct {
         errdefer self.deinit();
         switch (spec.kind) {
             .h4, .h54 => {
-                const bucket_size: usize = @as(usize, 1) << spec.bucket_bits;
+                const bucket_size: usize = @as(usize, 1) << @intCast(spec.bucket_bits);
                 self.buckets = try allocator.alloc(u32, bucket_size);
                 fastmem.set(u32, self.buckets, 0);
             },
             .h5, .h6, .h58, .h68 => {
-                const bucket_size: usize = @as(usize, 1) << spec.bucket_bits;
-                const block_size: usize = @as(usize, 1) << spec.block_bits;
+                const bucket_size: usize = @as(usize, 1) << @intCast(spec.bucket_bits);
+                const block_size: usize = @as(usize, 1) << @intCast(spec.block_bits);
                 self.num = try allocator.alloc(u16, bucket_size);
                 if (spec.kind == .h58 or spec.kind == .h68) {
                     fastmem.set(u8, std.mem.sliceAsBytes(self.num), 0xFF);
@@ -260,11 +260,11 @@ pub const Hasher = struct {
             .h10 => {
                 self.lgwin = lgwin;
                 const bucket_size: usize = @as(usize, 1) << 17;
-                self.window_mask = (@as(usize, 1) << lgwin) - 1;
+                self.window_mask = (@as(usize, 1) << @intCast(lgwin)) - 1;
                 self.invalid_pos = @truncate(0 -% self.window_mask);
                 self.buckets = try allocator.alloc(u32, bucket_size);
                 fastmem.set(u32, self.buckets, self.invalid_pos);
-                var num_nodes: usize = @as(usize, 1) << lgwin;
+                var num_nodes: usize = @as(usize, 1) << @intCast(lgwin);
                 if (one_shot_input) |n| {
                     if (n < num_nodes) num_nodes = n;
                 }
@@ -281,7 +281,7 @@ pub const Hasher = struct {
                 fastmem.set(u8, self.tiny_hash, 0);
                 self.bank_bits = if (spec.kind == .h42) 9 else 16;
                 const num_banks: usize = if (spec.kind == .h42) 512 else 1;
-                self.banks = try allocator.alloc(Slot, num_banks << self.bank_bits);
+                self.banks = try allocator.alloc(Slot, num_banks << @intCast(self.bank_bits));
                 fastmem.set(u8, std.mem.sliceAsBytes(self.banks), 0);
                 self.free_slot_idx = try allocator.alloc(u16, num_banks);
                 fastmem.set(u16, self.free_slot_idx, 0);
@@ -414,13 +414,13 @@ pub const Hasher = struct {
                 const hash_len: usize = if (self.spec.kind == .h4) 5 else 7;
                 const key = hashQuickly(window, position, hash_len, self.spec.bucket_bits);
                 const off = position & 24;
-                const mask = (@as(usize, 1) << self.spec.bucket_bits) - 1;
+                const mask = (@as(usize, 1) << @intCast(self.spec.bucket_bits)) - 1;
                 self.buckets[(key + off) & mask] = @truncate(position);
             },
             .h5 => {
                 const shift: u5 = @intCast(32 - @as(usize, self.spec.bucket_bits));
                 const key: usize = hash4(window, position, shift);
-                const block_size: usize = @as(usize, 1) << self.spec.block_bits;
+                const block_size: usize = @as(usize, 1) << @intCast(self.spec.block_bits);
                 const minor = @as(usize, self.num[key]) & (block_size - 1);
                 const offset = minor + (key << @intCast(self.spec.block_bits));
                 self.num[key] +%= 1;
@@ -430,7 +430,7 @@ pub const Hasher = struct {
                 const hash_mul = hash_mul64 << (64 - 40);
                 const h = window.load64(position) *% hash_mul;
                 const key: usize = @intCast(h >> @intCast(64 - 15));
-                const block_size: usize = @as(usize, 1) << self.spec.block_bits;
+                const block_size: usize = @as(usize, 1) << @intCast(self.spec.block_bits);
                 const minor = @as(usize, self.num[key]) & (block_size - 1);
                 const offset = minor + (key << @intCast(self.spec.block_bits));
                 self.num[key] +%= 1;
@@ -466,7 +466,7 @@ pub const Hasher = struct {
     }
 
     fn storeTagged(self: *Hasher, key: usize, tag: u8, position: usize) void {
-        const block_size: usize = @as(usize, 1) << self.spec.block_bits;
+        const block_size: usize = @as(usize, 1) << @intCast(self.spec.block_bits);
         const minor = @as(usize, self.num[key]) & (block_size - 1);
         const offset = minor + (key << @intCast(self.spec.block_bits));
         self.num[key] -%= 1;
@@ -477,7 +477,7 @@ pub const Hasher = struct {
     fn storeForgetful(self: *Hasher, window: Window, position: usize) void {
         const key: usize = hash4(window, position, 32 - 15);
         const bank_bits = self.bank_bits;
-        const bank_size: usize = @as(usize, 1) << bank_bits;
+        const bank_size: usize = @as(usize, 1) << @intCast(bank_bits);
         const num_banks: usize = if (self.spec.kind == .h42) 512 else 1;
         const bank = key & (num_banks - 1);
         const slot_index = @as(usize, self.free_slot_idx[bank]) & (bank_size - 1);
@@ -761,7 +761,7 @@ pub const Hasher = struct {
         comptime use_dictionary: bool,
     ) void {
         const buckets = self.buckets;
-        const bucket_mask = (@as(usize, 1) << self.spec.bucket_bits) - 1;
+        const bucket_mask = (@as(usize, 1) << @intCast(self.spec.bucket_bits)) - 1;
         const mask = window.mask;
         const best_len_in = out.len;
         var compare_char = window.get(cur_ix + best_len_in);
@@ -874,7 +874,7 @@ pub const Hasher = struct {
             }
         }
         if (best_len < 3) best_len = 3;
-        const block_size: usize = @as(usize, 1) << self.spec.block_bits;
+        const block_size: usize = @as(usize, 1) << @intCast(self.spec.block_bits);
         const block_mask = block_size - 1;
         if (!tagged) {
             const key: usize = if (hash8) blk: {
@@ -1059,7 +1059,7 @@ pub const Hasher = struct {
         }
         if (best_len < 3) best_len = 3;
         const num_banks: usize = if (self.spec.kind == .h42) 512 else 1;
-        const bank_size: usize = @as(usize, 1) << self.bank_bits;
+        const bank_size: usize = @as(usize, 1) << @intCast(self.bank_bits);
         const bank = key & (num_banks - 1);
         var backward: usize = 0;
         var hops = self.max_hops;

@@ -28,7 +28,7 @@ pub const input_block_size = 1 << 14;
 /// The input block size at a computed `lgblock`: the reference's
 /// `InputBlockSize`, `1 << lgblock`.
 pub fn inputBlockSize(lgblock: u6) usize {
-    return @as(usize, 1) << lgblock;
+    return @as(usize, 1) << @intCast(lgblock);
 }
 
 /// The reference's `ComputeLgBlock` for the block-splitting qualities

@@ -35,7 +35,7 @@ const tables: [slice_count][256]u64 = blk: {
     }
     for (1..slice_count) |k| {
         for (0..256) |i| {
-            t[k][i] = (t[k - 1][i] >> 8) ^ t[0][t[k - 1][i] & 0xff];
+            t[k][i] = (t[k - 1][i] >> 8) ^ t[0][byteIndex(t[k - 1][i])];
         }
     }
     break :blk t;
@@ -55,16 +55,22 @@ fn foldRaw(raw: u64, bytes: []const u8) u64 {
     var rest = bytes;
     while (rest.len >= slice_count) {
         crc ^= readInt(u64, rest[0..8]);
-        crc = tables[7][crc & 0xff] ^ tables[6][(crc >> 8) & 0xff] ^
-            tables[5][(crc >> 16) & 0xff] ^ tables[4][(crc >> 24) & 0xff] ^
-            tables[3][(crc >> 32) & 0xff] ^ tables[2][(crc >> 40) & 0xff] ^
-            tables[1][(crc >> 48) & 0xff] ^ tables[0][crc >> 56];
+        crc = tables[7][byteIndex(crc)] ^ tables[6][byteIndex(crc >> 8)] ^
+            tables[5][byteIndex(crc >> 16)] ^ tables[4][byteIndex(crc >> 24)] ^
+            tables[3][byteIndex(crc >> 32)] ^ tables[2][byteIndex(crc >> 40)] ^
+            tables[1][byteIndex(crc >> 48)] ^ tables[0][byteIndex(crc >> 56)];
         rest = rest[slice_count..];
     }
     for (rest) |byte| {
-        crc = tables[0][(crc ^ byte) & 0xff] ^ (crc >> 8);
+        crc = tables[0][byteIndex(crc ^ byte)] ^ (crc >> 8);
     }
     return crc;
+}
+
+/// One table index: the low byte of `word`, as a `usize` (the index type is
+/// 32 bits wide on wasm32 and x86-linux).
+fn byteIndex(word: u64) usize {
+    return @intCast(word & 0xff);
 }
 
 /// Continue a CRC-64: returns the digest of the bytes `crc` summarizes (a

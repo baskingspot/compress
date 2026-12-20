@@ -693,7 +693,7 @@ fn createCommands(
     commands: []match.Command,
     num_literals: *usize,
 ) void {
-    const max_backward_limit = (@as(usize, 1) << lgwin) - 16;
+    const max_backward_limit = (@as(usize, 1) << @intCast(lgwin)) - 16;
     var pos: usize = 0;
     var offset: u32 = nodes[0].u.next;
     var i: usize = 0;
@@ -769,7 +769,7 @@ pub fn computeShortestPath(
     nodes: []ZopfliNode,
 ) error{OutOfMemory}!usize {
     assert(nodes.len >= num_bytes + 1);
-    const max_backward_limit = (@as(usize, 1) << lgwin) - 16;
+    const max_backward_limit = (@as(usize, 1) << @intCast(lgwin)) - 16;
     const max_zopfli_len = maxZopfliLen(quality);
     const literal_costs = try allocOrEmpty(f32, allocator, num_bytes + 2);
     defer freeOrEmpty(f32, allocator, literal_costs);
@@ -901,7 +901,7 @@ fn zopfliIterate(
     matches: []const BackwardMatch,
     nodes: []ZopfliNode,
 ) usize {
-    const max_backward_limit = (@as(usize, 1) << lgwin) - 16;
+    const max_backward_limit = (@as(usize, 1) << @intCast(lgwin)) - 16;
     const max_zopfli_len = maxZopfliLen(quality);
     var queue: StartPosQueue = .{};
     var cur_match_pos: usize = 0;
@@ -969,7 +969,7 @@ pub fn createHqZopfliBackwardReferences(
     last_insert_len: *usize,
     num_literals: *usize,
 ) error{OutOfMemory}!usize {
-    const max_backward_limit = (@as(usize, 1) << lgwin) - 16;
+    const max_backward_limit = (@as(usize, 1) << @intCast(lgwin)) - 16;
     const store_end = if (num_bytes >= 128) position + num_bytes - 128 + 1 else position;
     const num_matches = try allocOrEmpty(u32, allocator, num_bytes);
     defer freeOrEmpty(u32, allocator, num_matches);

@@ -159,7 +159,7 @@ pub const HighState = struct {
             },
             .ring => {
                 const rb_bits: u6 = @intCast(1 + @max(@as(usize, lgwin), @as(usize, lgblock)));
-                const ring_size = @as(usize, 1) << rb_bits;
+                const ring_size = @as(usize, 1) << @intCast(rb_bits);
                 self.ring = try allocator.alloc(u8, ring_size);
                 fastmem.set(u8, self.ring, 0);
                 self.ring_mask = ring_size - 1;
@@ -350,7 +350,7 @@ pub const HighState = struct {
     /// dictionary search.
     fn findReferences(self: *HighState, position_in: usize, num_bytes: usize) void {
         const window = self.window;
-        const max_backward_limit = (@as(usize, 1) << self.lgwin) - 16;
+        const max_backward_limit = (@as(usize, 1) << @intCast(self.lgwin)) - 16;
         var position = position_in;
         const pos_end = position + num_bytes;
         const lookahead = self.hasher.storeLookahead();

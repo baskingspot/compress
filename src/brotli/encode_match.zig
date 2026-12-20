@@ -422,7 +422,7 @@ pub fn prefixEncodeCopyDistanceGeneral(
     const short_direct: usize = 16 + direct;
     if (distance_code < short_direct) return .{ .code = @intCast(distance_code), .extra = 0 };
     const postfix_shift: u6 = @intCast(@as(u6, postfix_bits) + 2);
-    const dist = (@as(usize, 1) << postfix_shift) +
+    const dist = (@as(usize, 1) << @intCast(postfix_shift)) +
         (distance_code - 16 - direct);
     const bucket = log2FloorNonZero(dist) - 1;
     const postfix_mask = (@as(usize, 1) << postfix_bits) - 1;
