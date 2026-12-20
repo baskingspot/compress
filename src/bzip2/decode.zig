@@ -240,11 +240,14 @@ fn expectDecode(source: []const u8, expected: []const u8) !void {
     try sentinel.expect(target, n);
 }
 
-/// Decode `source` into a fixed sentinel-filled target and expect `want`.
+/// Decode `source` into a fixed sentinel-filled target and expect `want`;
+/// the guard past the cap must stay untouched even on an error.
 fn expectDecodeError(source: []const u8, want: DecompressError) !void {
-    var target: [4096]u8 = undefined;
-    sentinel.fill(&target);
-    try testing.expectError(want, decompress(source, &target));
+    const cap = 4096;
+    var backing: [cap + 64]u8 = undefined;
+    sentinel.fill(&backing);
+    try testing.expectError(want, decompress(source, backing[0..cap]));
+    try sentinel.expect(&backing, cap);
 }
 
 /// Decode through the buffered form too and expect equality with the stack
@@ -459,6 +462,47 @@ test "decode: the Go and libbzip2 fixtures decode byte-exact" {
     const n2 = try decompress(fixtures.sample2_bz2, sample2);
     try testing.expectEqual(@as(usize, 212_340), n2);
     try sentinel.expect(sample2, n2);
+}
+
+test "decode: decompressCounted reports the exact boundary for every accepted shape" {
+    // T §2.2.4 — the stream ends on the byte holding the footer's last CRC
+    // bit, with any padding bits inside that byte; source_len is that byte
+    // count, never the next stream or a trailing byte.
+    const target = try testing.allocator.alloc(u8, 2_020_000);
+    defer testing.allocator.free(target);
+    const streams = [_][]const u8{
+        &golden.min_sym_map,
+        &golden.junk_padding,
+        &golden.hello_world,
+        &golden.hello_world_two_blocks,
+        &golden.go_hello_world,
+        &golden.go_zeros_32,
+        &golden.go_random_rle1,
+        &golden.go_zeros_1m,
+        &golden.prefix_trees_1,
+        &golden.prefix_trees_2,
+        &golden.non_reversible_bwt,
+        &golden.rle1_1,
+        &golden.rle1_2,
+        &golden.rle2_1,
+        &golden.randomized_stream,
+        &golden.two_block_level1,
+    };
+    for (streams) |stream| {
+        const counted = try decompressCounted(stream, target, &test_buffer);
+        try testing.expectEqual(stream.len, counted.source_len);
+        try testing.expect(counted.target_len <= target.len);
+    }
+    // Trailing bytes do not move the reported boundary.
+    const tail = [_]u8{ 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5 };
+    const framed = golden.go_hello_world ++ tail;
+    const counted = try decompressCounted(
+        &framed,
+        target,
+        &test_buffer,
+    );
+    try testing.expectEqual(@as(usize, 12), counted.target_len);
+    try testing.expectEqual(golden.go_hello_world.len, counted.source_len);
 }
 
 test "decode: the corruption matrix names each class" {
