@@ -26,9 +26,13 @@
 //!     build, perm is a permutation, decode returns a symbol or a named error
 //!   - `fuzzFrameLayers`: header, magic, block header, symbol map, selectors,
 //!     and code lengths over arbitrary bytes, with their invariants checked
+//!   - `fuzzEncodeRoundTrip`: bounded inputs at every level: one-shot bytes
+//!     equal a chunked Writer's, decode back with the sentinel checked, and
+//!     an injected RLE1 run covers the count-byte boundary
 //!
 //! Run with `just fuzz <budget>` (safe mode only: a debug-mode fuzz run hits
-//! ziglang/zig#30655). Spec: C:decompress.c, C:huffman.c, C:bzlib.c; T §2.2.
+//! ziglang/zig#30655). Spec: C:decompress.c, C:huffman.c, C:bzlib.c,
+//! C:compress.c, C:blocksort.c; T §2.2.
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -46,10 +50,12 @@ const sentinel = internal.sentinel;
 const bits = @import("bits.zig");
 const common = @import("common.zig");
 const decode = @import("decode.zig");
+const encode = @import("encode.zig");
 const frame = @import("frame.zig");
 const golden = @import("golden.zig");
 const huffman = @import("huffman.zig");
 const Reader = @import("Reader.zig");
+const Writer = @import("Writer.zig");
 const repeat = @import("../repeat.zig");
 
 // ---------------------------------------------------------------------------
@@ -836,6 +842,86 @@ fn fuzzFrameLayers(storage: *Storage, smith: *Smith) anyerror!void {
 }
 
 // ---------------------------------------------------------------------------
+// Encoder round trip
+// ---------------------------------------------------------------------------
+
+/// The encoder fuzz target's input ceiling: big enough for every RLE1 and
+/// Huffman tree-count branch (a 2,048-byte input stays under every level's
+/// block threshold, so multi-block boundaries are the oracle's rows).
+const encode_input_max: usize = 2048;
+/// `maxCompressedLength(encode_input_max)`: the largest encoded buffer.
+const encode_out_max: usize = encode.maxCompressedLength(encode_input_max);
+/// The bounded encoder workspace: 7.5 MiB, heap-allocated by the test.
+const EncodeStorage = struct {
+    encode_buf: encode.Buffer = undefined,
+    encoded: [encode_out_max + guard_len]u8 = undefined,
+    streamed: [encode_out_max + guard_len]u8 = undefined,
+    decoded: [encode_input_max + guard_len]u8 = undefined,
+};
+
+/// Encode a bounded input at a Smith-chosen level: the one-shot bytes equal a
+/// chunked, flushed `Writer`'s bytes; `decode.decompress` recovers the input
+/// with the sentinel tail untouched; a run injected into the input exercises
+/// RLE1's 4..255 cap and split.
+fn fuzzEncodeRoundTrip(storage: *EncodeStorage, smith: *Smith) anyerror!void {
+    var raw_buf: [encode_input_max]u8 = undefined;
+    const len = smith.slice(&raw_buf);
+    // Inject one run of 1..600 equal bytes (a no-op for length 0) so RLE1's
+    // count byte and the 255-run split are reached as well as the literal
+    // paths.
+    if (len > 0) {
+        const at = rangeAtMost(smith, 0, len - 1);
+        const run = rangeAtMost(smith, 1, @min(len - at, 600));
+        fastmem.set(u8, raw_buf[at..][0..run], raw_buf[at]);
+    }
+    const plain = raw_buf[0..len];
+    const level_number: u8 = @intCast(1 + rangeAtMost(smith, 0, 8));
+    const level = encode.Level.fromInt(level_number).?;
+    const options: encode.Options = .{ .level = level };
+    const cap = encode.maxCompressedLength(plain.len);
+    try testing.expect(cap <= encode_out_max);
+
+    // One-shot encode into a sentinel-checked cap.
+    sentinel.fill(&storage.encoded);
+    const n = try encode.compressBuffered(
+        plain,
+        storage.encoded[0..cap],
+        &storage.encode_buf,
+        options,
+    );
+    try testing.expect(n <= cap);
+    try sentinel.expect(&storage.encoded, n);
+    const encoded = storage.encoded[0..n];
+
+    // Decode the one-shot stream: exact length, sentinel tail untouched.
+    sentinel.fill(&storage.decoded);
+    const dn = try decode.decompress(encoded, storage.decoded[0..plain.len]);
+    try testing.expectEqual(plain.len, dn);
+    try testing.expectEqualSlices(u8, plain, storage.decoded[0..dn]);
+    try sentinel.expect(&storage.decoded, dn);
+
+    // A Writer fed in Smith-chosen chunks with periodic flushes emits the
+    // same bytes; `fixed` writes only what arrives, so its tail is untouched.
+    sentinel.fill(&storage.streamed);
+    var sink: Io.Writer = .fixed(storage.streamed[0..cap]);
+    var w: Writer = .init(&sink, &storage.encode_buf, options);
+    var pos: usize = 0;
+    while (pos < plain.len) {
+        const take = @min(1 + rangeAtMost(smith, 0, 63), plain.len - pos);
+        try w.writer.writeAll(plain[pos..][0..take]);
+        pos += take;
+        if (rangeAtMost(smith, 0, 3) == 0) try w.writer.flush();
+    }
+    try w.finish();
+    try testing.expectEqual(n, sink.end);
+    try testing.expectEqualSlices(u8, encoded, storage.streamed[0..sink.end]);
+    try sentinel.expect(&storage.streamed, sink.end);
+}
+
+const encode_seed = indexSeed(0);
+const encode_seeds = [_][]const u8{&encode_seed};
+
+// ---------------------------------------------------------------------------
 // Targets registration
 // ---------------------------------------------------------------------------
 
@@ -879,4 +965,10 @@ test "bzip2 fuzz: frame and tree layers" {
     const storage = try testing.allocator.create(Storage);
     defer testing.allocator.destroy(storage);
     try testing.fuzz(storage, fuzzFrameLayers, .{ .corpus = &stream_seeds });
+}
+
+test "bzip2 fuzz: encode round trip" {
+    const storage = try testing.allocator.create(EncodeStorage);
+    defer testing.allocator.destroy(storage);
+    try testing.fuzz(storage, fuzzEncodeRoundTrip, .{ .corpus = &encode_seeds });
 }

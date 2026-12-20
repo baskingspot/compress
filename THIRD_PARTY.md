@@ -134,9 +134,14 @@ and dependency with a license that is not ours.
   and `randtable.c`: the framing and tree layers, the
   `BZ2_hbCreateDecodeTables` construction and `GET_MTF_VAL` loop, the
   inverse-BWT link walk, the RLE1 state machine, the randomized-block mask
-  schedule, and the CRC-32/BZIP2 kernel. The algorithm is ported, not the
-  code. Attribution: Copyright (C) 1996-2019 Julian R Seward,
-  https://sourceware.org/bzip2/.
+  schedule, and the CRC-32/BZIP2 kernel. The encoder follows the same
+  release's `blocksort.c` (the `fallbackSort` and `mainSort` cyclic BWT
+  sorts and their tie order), `compress.c` (the bit writer, MTF/RLE2 symbol
+  generation, selector/tree optimization, and block/stream emission),
+  `huffman.c` (`BZ2_hbMakeCodeLengths` and `BZ2_hbAssignCodes`), and
+  `bzlib.c` (the RLE1 encode state machine and block boundary rules). The
+  algorithms are ported, not the code. Attribution: Copyright (C) 1996-2019
+  Julian R Seward, https://sourceware.org/bzip2/.
 - `src/bzip2/golden.zig` golden fixtures: ported from dsnet/compress
   (BSD-3-Clause) `bzip2/reader_test.go` (minimal symbol maps, JunkPadding,
   HelloWorld, the two block/stream concatenations, NonReversibleBWT,
