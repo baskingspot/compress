@@ -29,7 +29,7 @@ large for a stack. Streaming goes through `std.Io`. The module imports only
 | [`zlib`](src/zlib/README.md)     | zlib, RFC 1950, over `flate` | encode, decode, streaming, preset dictionary          |
 | [`zstd`](src/zstd/README.md)     | Zstandard, RFC 8878          | encode (levels 1-10), decode, streaming, dictionaries |
 | [`brotli`](src/brotli/README.md) | Brotli, RFC 7932             | encode (qualities 0-9), decode, streaming             |
-| [`xz`](src/xz/README.md)         | xz, LZMA2                    | decode, streaming                                     |
+| [`xz`](src/xz/README.md)         | xz, LZMA2                    | encode (levels 0-3), decode, streaming                |
 | [`bzip2`](src/bzip2/README.md)   | bzip2                        | decode, streaming                                     |
 
 Not implemented:

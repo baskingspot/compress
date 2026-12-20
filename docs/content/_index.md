@@ -79,7 +79,7 @@ just test
 | [`zlib`](api/#compress.zlib)     | zlib, RFC 1950        | encode, decode, streaming, preset dictionary |
 | [`zstd`](api/#compress.zstd)     | Zstandard, RFC 8878   | encode, decode, streaming, dictionaries      |
 | [`brotli`](api/#compress.brotli) | Brotli, RFC 7932      | encode (qualities 0-9), decode, streaming    |
-| [`xz`](api/#compress.xz)         | xz, LZMA2             | decode, streaming                            |
+| [`xz`](api/#compress.xz)         | xz, LZMA2             | encode (levels 0-3), decode, streaming       |
 | [`bzip2`](api/#compress.bzip2)   | bzip2                 | decode, streaming                            |
 
 `flate` is the kernel: `gzip` and `zlib` are containers over it, each adding its framing, its checksum, and its own error names. `snappy`, `lz4`, `zstd`, `brotli`, and `xz` are self-contained.
@@ -218,5 +218,5 @@ plot` from the recorded run.
 - The Brotli encoder implements qualities 0-9 (`encode.Level` carries those ten tags); the reference's q10 and q11 are the optimal-parse zopfli encoders, and `Level.fromInt` returns `null` for them. Qualities 4-9 allocate their setup state from `encode.Options.allocator` and return `error.AllocatorRequired` when it is null.
 - There is no zstd dictionary trainer. The `zstd` CLI trains, and this package consumes.
 - The zstd encoder implements levels 1-10 (`Level` carries those ten tags). Levels 11 and up are different encoders and `Level` cannot represent them. Encoder dictionary parity covers levels 1-3; levels 4-10 return `error.DictionaryUnsupported` for a dictionary. The streaming `Writer` is byte-pinned only at level 1; levels 2-10 are valid streaming classes checked round-trip.
-- `xz` is a decoder only, for `.xz` Streams whose Blocks use a single LZMA2 filter: the BCJ, ARM64, and Delta filters are refused with `UnsupportedFilter`, the legacy `.lzma` format is out of scope, and reserved Check IDs are refused (`UnsupportedCheck`).
+- The `xz` encoder implements the CLI fast-mode classes 0-3 (256 KiB to 4 MiB dictionaries); levels 4-9 (BT4/optimal parser) are not representable, and the ratio is a class pin against `xz -0`..`-3`, not byte parity. Encoder and decoder handle `.xz` Streams whose Blocks use a single LZMA2 filter: the BCJ, ARM64, and Delta filters are refused with `UnsupportedFilter`, the legacy `.lzma` format is out of scope, and reserved Check IDs are refused (`UnsupportedCheck`). The encoder emits one Stream with one Block (or the 32-byte zero-Block Stream for empty input) and no BCJ/Delta filters.
 - bzip2 is decode-only here: `bzip2.encode` and `bzip2.Writer` are not present. The decoder reads levels 1 through 9, including randomized blocks.

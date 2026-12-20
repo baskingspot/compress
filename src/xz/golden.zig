@@ -12,6 +12,9 @@
 //!   `streamAll` walk expectations, the latter pinned as coarse success or
 //!   `error.ReadFailed` (a `Reader` driven at the boundary records the
 //!   detail in `err`).
+//! - `encoder_pins`: our own encoder's complete-output pins on three small
+//!   inputs at the default options (level `@"1"`, CRC-64). These are
+//!   self-consistency pins for our encoder, not liblzma byte-parity vectors.
 //! - `small_dict_stream` / `dict6k_stream`: 6,000 bytes of `"0123456789"`
 //!   repeated, a 4 KiB and a 6 KiB LZMA2 dictionary, for the `Reader`
 //!   `Buffer(dict_len)` success and `DictionaryTooLarge` cases.
@@ -579,5 +582,51 @@ pub const cases = [_]Case{
         .source = fixtures.bad_2_compressed_data_padding_xz,
         .expect = .{ .fail_with = error.BadPadding },
         .walk = .fail,
+    },
+};
+
+/// One of our encoder's own-output pins: the plain input and the complete
+/// Stream the encoder emitted for it at the default options (level @"1",
+/// CRC-64). These pin our own decisions (raw fallback, LZMA chunk symbol
+/// stream, container fields); they are not a liblzma byte-parity contract.
+pub const EncoderPin = struct {
+    desc: []const u8,
+    plain: []const u8,
+    source: []const u8,
+};
+
+pub const encoder_pins = [_]EncoderPin{
+    .{
+        .desc = "hello (raw fallback chunk)",
+        .plain = &hex("48656c6c6f0a576f726c64210a"),
+        .source = &hex(
+            "fd377a585a000004e6d6b4460200210110000000a8708e8601000c48656c" ++
+                "6c6f0a576f726c64210a00000000ef2e88119d3f96ca0001250d7119c4" ++
+                "b61fb6f37d010000000004595a",
+        ),
+    },
+    .{
+        .desc = "abcabcabcabcabcabc (LZMA chunk, mode 3)",
+        .plain = &hex("616263616263616263616263616263616263"),
+        .source = &hex(
+            "fd377a585a000004e6d6b4460200210110000000a8708e86e0001100085d" ++
+                "00309888aa0207d000001e769d52e8b5247e00012412c525d7221fb6f3" ++
+                "7d010000000004595a",
+        ),
+    },
+    .{
+        .desc = "deterministic random 64 bytes (raw fallback chunk)",
+        .plain = &hex(
+            "e13b032e112a32b579080f08b1f7ed4c2e5d3a07f97f21ee232d178a209a" ++
+                "f6b5887f66e8092402aa49f2c1551b27fe53266e490db138489ce814d5" ++
+                "8d145a8b4f",
+        ),
+        .source = &hex(
+            "fd377a585a000004e6d6b4460200210110000000a8708e8601003fe13b03" ++
+                "2e112a32b579080f08b1f7ed4c2e5d3a07f97f21ee232d178a209af6b5" ++
+                "887f66e8092402aa49f2c1551b27fe53266e490db138489ce814d58d14" ++
+                "5a8b4f00b7ecd6a30374085900015840e72338241fb6f37d0100000000" ++
+                "04595a",
+        ),
     },
 };

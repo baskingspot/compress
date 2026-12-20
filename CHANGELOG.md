@@ -60,8 +60,16 @@ All notable changes to compress are recorded here. The format follows
   for `.xz` Streams: a single LZMA2 filter per Block, all four defined Checks
   verified (None, CRC-32, CRC-64, SHA-256), Index and Footer verification,
   concatenated Streams and Stream Padding in `streamAll`, and named errors for
-  reserved Checks, unsupported filters, and corrupted metadata. Decoder only;
-  `xz.encode` and `xz.Writer` land in a later change.
+  reserved Checks, unsupported filters, and corrupted metadata.
+- `xz.encode.compress` (level 0 stack form), `xz.encode.compressBuffered`,
+  `xz.encode.maxCompressedLength`, `xz.encode.Options` / `Level` (CLI
+  fast-mode classes 0-3) / `Check` (None, CRC-32, CRC-64, SHA-256; CRC-64
+  default), `xz.encode.Buffer`, and the streaming `xz.Writer` (`init`,
+  `finish`, `streamAll`, `Buffer`): valid `.xz` Streams with the minimal
+  12-byte Block Header, 64 KiB LZMA2 chunks with uncompressed fallback, the
+  32-byte zero-Block Stream for empty input, deterministic output, and a
+  compression ratio in the `xz -0`..`-3` class. `compress` returns
+  `error.BufferRequired` for levels 1-3 (workspaces above the stack budget).
 - `lz4.encode.compressBlock` and `lz4.decode.decompressBlock`: raw LZ4 blocks
   over caller-owned buffers, with `lz4.encode.maxCompressedBlockLength` for
   sizing and the decoded length supplied as the decode target's length.

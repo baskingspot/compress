@@ -8,12 +8,15 @@
 //!   xz-oracle decode <file> <cap-bytes> > out
 //!   xz-oracle stream-one <file> <dict-cap-bytes> > out
 //!   xz-oracle stream-all <file> <dict-cap-bytes> > out
+//!   xz-oracle encode <file> <level> <check> > out
 //!
 //! `decode` runs the one-shot `xz.decode.decompress` with a target of
 //! `cap-bytes` (the decoded length cap); `stream-one` runs
 //! `xz.Reader.streamOne` with a `Buffer(dict-cap-bytes)`; `stream-all` walks
-//! concatenated Streams and Stream Padding with `xz.Reader.streamAll`. Exit 1
-//! on a codec error, with the error name on stderr.
+//! concatenated Streams and Stream Padding with `xz.Reader.streamAll`;
+//! `encode` runs the one-shot `xz.encode.compressBuffered` at level 0..3
+//! with check none, crc32, crc64, or sha256. Exit 1 on a codec error, with
+//! the error name on stderr.
 
 const std = @import("std");
 const print = std.debug.print;
@@ -35,7 +38,9 @@ pub fn main(init: std.process.Init) !u8 {
     }
 
     const mode = args[1];
-    if (!std.mem.eql(u8, mode, "decode") and
+    const encoding = std.mem.eql(u8, mode, "encode");
+    if (!encoding and
+        !std.mem.eql(u8, mode, "decode") and
         !std.mem.eql(u8, mode, "stream-one") and
         !std.mem.eql(u8, mode, "stream-all"))
     {
@@ -43,14 +48,17 @@ pub fn main(init: std.process.Init) !u8 {
         printUsage();
         return 1;
     }
-    if (args.len != 4) {
+    if ((encoding and args.len != 5) or (!encoding and args.len != 4)) {
         printUsage();
         return 1;
     }
-    const arg = std.fmt.parseInt(usize, args[3], 10) catch {
-        print("xz-oracle: '{s}' must be a byte count\n", .{args[3]});
-        return 1;
-    };
+    var arg: usize = 0;
+    if (!encoding) {
+        arg = std.fmt.parseInt(usize, args[3], 10) catch {
+            print("xz-oracle: '{s}' must be a byte count\n", .{args[3]});
+            return 1;
+        };
+    }
 
     const file = try Io.Dir.cwd().openFile(io, args[2], .{
         .allow_directory = false,
@@ -63,6 +71,27 @@ pub fn main(init: std.process.Init) !u8 {
     var write_buffer: [64 * 1024]u8 = undefined;
     var stdout_writer: Io.File.Writer = .init(.stdout(), io, &write_buffer);
     defer stdout_writer.interface.flush() catch {};
+
+    if (encoding) {
+        const level_number = std.fmt.parseInt(u8, args[3], 10) catch {
+            print("xz-oracle: '{s}' must be a level 0-3\n", .{args[3]});
+            return 1;
+        };
+        const level = xz.encode.Level.fromInt(level_number) orelse {
+            print("xz-oracle: level {d} is not implemented\n", .{level_number});
+            return 1;
+        };
+        const kind = parseCheck(args[4]) orelse {
+            print("xz-oracle: unknown check '{s}'\n", .{args[4]});
+            return 1;
+        };
+        const encoded = encodeStream(level, kind, source, arena) catch |err| {
+            print("xz-oracle: {s}\n", .{@errorName(err)});
+            return 1;
+        };
+        try stdout_writer.interface.writeAll(encoded);
+        return 0;
+    }
 
     if (std.mem.eql(u8, mode, "decode")) {
         const target = try arena.alloc(u8, arg);
@@ -82,10 +111,49 @@ pub fn main(init: std.process.Init) !u8 {
     return 0;
 }
 
+fn parseCheck(text: []const u8) ?xz.encode.Check {
+    if (std.mem.eql(u8, text, "none")) return .none;
+    if (std.mem.eql(u8, text, "crc32")) return .crc32;
+    if (std.mem.eql(u8, text, "crc64")) return .crc64;
+    if (std.mem.eql(u8, text, "sha256")) return .sha256;
+    return null;
+}
+
+fn encodeStream(
+    level: xz.encode.Level,
+    kind: xz.encode.Check,
+    source: []const u8,
+    arena: Allocator,
+) ![]const u8 {
+    return switch (level) {
+        .@"0" => encodeLevel(.@"0", kind, source, arena),
+        .@"1" => encodeLevel(.@"1", kind, source, arena),
+        .@"2" => encodeLevel(.@"2", kind, source, arena),
+        .@"3" => encodeLevel(.@"3", kind, source, arena),
+    };
+}
+
+fn encodeLevel(
+    comptime level: xz.encode.Level,
+    kind: xz.encode.Check,
+    source: []const u8,
+    arena: Allocator,
+) ![]const u8 {
+    const dict_len = comptime level.dictionarySize();
+    const buffer = try arena.create(xz.encode.Buffer(dict_len));
+    const target = try arena.alloc(u8, xz.encode.maxCompressedLength(source.len));
+    const n = try xz.encode.compressBuffered(dict_len, source, target, buffer, .{
+        .level = level,
+        .check = kind,
+    });
+    return target[0..n];
+}
+
 fn printUsage() void {
     print("usage: xz-oracle decode <file> <cap-bytes> > out\n", .{});
     print("       xz-oracle stream-one <file> <dict-cap-bytes> > out\n", .{});
     print("       xz-oracle stream-all <file> <dict-cap-bytes> > out\n", .{});
+    print("       xz-oracle encode <file> <level> <check> > out\n", .{});
 }
 
 /// Dispatch on the dictionary cap to one of the comptime `Buffer(dict_len)`

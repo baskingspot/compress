@@ -1,13 +1,19 @@
-"""Check the xz decoder against the reference xz CLI and Python's lzma module.
+"""Check the xz encoder and decoder against the reference xz CLI and Python's lzma module.
 
-Decode rows only (the encoder is a later change): every stream the reference
-encoders produce must decode byte-exact through our one-shot
-`decode.decompress` and the streaming `Reader` (`streamOne` and `streamAll`).
-The matrix covers the reference shapes at presets and across the Check types,
-Python `lzma` preset and LZMA2 property corners, multi-Block and multi-Stream
-files with four-byte Stream Padding, the curated XZ Utils 5.8.4 `tests/files`
-fixtures committed under `src/xz/testdata/`, and a corruption/truncation
-battery that pins named errors at the harness boundary.
+Decode rows: every stream the reference encoders produce must decode
+byte-exact through our one-shot `decode.decompress` and the streaming
+`Reader` (`streamOne` and `streamAll`). The matrix covers the reference
+shapes at presets and across the Check types, Python `lzma` preset and LZMA2
+property corners, multi-Block and multi-Stream files with four-byte Stream
+Padding, the curated XZ Utils 5.8.4 `tests/files` fixtures committed under
+`src/xz/testdata/`, and a corruption/truncation battery that pins named
+errors at the harness boundary.
+
+Encode rows: our `xz.encode` streams at levels 0-3 must decode byte-exact
+through the xz CLI, Python's `lzma.LZMADecompressor`, and our own decoder,
+with the Stream/Block/Index/Footer structure parsed independently in Python
+(VLIs, CRCs, Check field, LZMA2 chunk controls and reset modes) and the
+measured sizes reported against `xz -0`..`-3` and `-6` for the class pin.
 
 The harness is `src/xz/oracle.zig` (built by `zig build xz-oracle-harness` as
 `zig-out/bin/xz-oracle`); the shared plumbing is `scripts/oracle_common.py`.
@@ -16,7 +22,9 @@ The xz CLI and Python's `lzma` come from the devshell. Run it with
 """
 
 import base64
+import hashlib
 import lzma
+import random
 import subprocess
 import zlib
 
@@ -522,12 +530,411 @@ def corruption_battery() -> None:
     ok()
 
 
+# ---------------------------------------------------------------------------
+# Encoder rows: our encode -> references decode.
+# ---------------------------------------------------------------------------
+
+
+# CRC-64/XZ (reflected polynomial, complement in/out) for the Check field
+# check; liblzma also verifies it through Python's LZMADecompressor.
+def _make_crc64_table() -> list[int]:
+    poly = 0xC96C5795D7870F42
+    table = []
+    for i in range(256):
+        crc = i
+        for _ in range(8):
+            crc = (crc >> 1) ^ (poly if crc & 1 else 0)
+        table.append(crc)
+    return table
+
+
+CRC64_TABLE = _make_crc64_table()
+
+
+def crc64_xz(data: bytes) -> int:
+    crc = 0xFFFFFFFFFFFFFFFF
+    for byte in data:
+        crc = (crc >> 8) ^ CRC64_TABLE[(crc ^ byte) & 0xFF]
+    return crc ^ 0xFFFFFFFFFFFFFFFF
+
+
+def our_encode(data: bytes, level: int, check: str) -> bytes:
+    """Run our one-shot encoder through the harness."""
+    return common.harness_output(harness, "encode", data, str(level), check)
+
+
+def py_decode_single(stream: bytes) -> bytes:
+    """Decode one .xz Stream with Python's LZMADecompressor (not the
+    multi-stream lzma.decompress wrapper) and require the exact boundary."""
+    decomp = lzma.LZMADecompressor(format=lzma.FORMAT_XZ)
+    out = decomp.decompress(stream)
+    if not decomp.eof:
+        raise AssertionError("python lzma: stream did not reach end-of-stream")
+    if decomp.unused_data:
+        raise AssertionError(f"python lzma: {len(decomp.unused_data)} trailing bytes")
+    return out
+
+
+def xz_decode_cli(stream: bytes) -> bytes:
+    res = run_xz(stream, ["-dc"])
+    if res.returncode != 0:
+        raise AssertionError(f"xz -dc failed: {res.stderr.decode().strip()}")
+    return res.stdout
+
+
+def read_vli(data: bytes, pos: int) -> tuple[int, int]:
+    """Decode one xz-file-format §1.2 VLI, rejecting non-minimal or >9-byte
+    encodings; returns (value, bytes consumed)."""
+    value = 0
+    for i in range(9):
+        if pos + i >= len(data):
+            raise AssertionError("vli truncated")
+        byte = data[pos + i]
+        value |= (byte & 0x7F) << (7 * i)
+        if not (byte & 0x80):
+            if byte == 0 and i > 0:
+                raise AssertionError("non-minimal vli")
+            return value, i + 1
+    raise AssertionError("vli longer than nine bytes")
+
+
+def lzma2_prop_dict_size(props: int) -> int:
+    if props & 0xC0:
+        raise AssertionError("LZMA2 reserved prop bits set")
+    code = props & 0x3F
+    if code > 40:
+        raise AssertionError("LZMA2 dictionary code above 40")
+    if code == 40:
+        return 0xFFFFFFFF
+    return (2 | (code & 1)) << (code // 2 + 11)
+
+
+def check_field(check_name: str, plain: bytes) -> bytes:
+    if check_name == "none":
+        return b""
+    if check_name == "crc32":
+        return (zlib.crc32(plain) & 0xFFFFFFFF).to_bytes(4, "little")
+    if check_name == "crc64":
+        return crc64_xz(plain).to_bytes(8, "little")
+    if check_name == "sha256":
+        return hashlib.sha256(plain).digest()
+    raise AssertionError(f"unknown check {check_name}")
+
+
+def verify_structure(stream: bytes, check_name: str, plain: bytes) -> dict:
+    """Independently parse an .xz Stream emitted by our encoder: Stream
+    Header/Flags/CRC32, the minimal 12-byte Block Header, the LZMA2 chunk
+    control stream (control bytes, sizes, reset modes, properties, end
+    marker), Block Padding, the Check field value, the one-record Index, and
+    the Footer. Returns a summary dict for the ratio report."""
+    if len(stream) % 4 != 0:
+        raise AssertionError("file size is not a multiple of four")
+    if len(stream) < 32:
+        raise AssertionError("stream shorter than 32 bytes")
+    if stream[0:6] != b"\xfd7zXZ\x00":
+        raise AssertionError("bad Stream Header Magic Bytes")
+    flags = stream[6:8]
+    want_id = CHECK_IDS[check_name]
+    if flags[0] != 0 or (flags[1] & 0xF0) != 0:
+        raise AssertionError("bad Stream Flags reserved bits")
+    if (flags[1] & 0x0F) != want_id:
+        raise AssertionError(f"Stream Flags Check ID {flags[1] & 0xF:#x} != {want_id:#x}")
+    if int.from_bytes(stream[8:12], "little") != (zlib.crc32(flags) & 0xFFFFFFFF):
+        raise AssertionError("bad Stream Header CRC32")
+    pos = 12
+    if stream[pos] == 0x00:
+        # Zero-Block Stream: empty Index immediately after the header.
+        if plain != b"":
+            raise AssertionError("zero-Block Stream for non-empty input")
+        index_start = pos
+        count, n = read_vli(stream, pos + 1)
+        if count != 0:
+            raise AssertionError("empty Stream has Index records")
+        pos = pos + 1 + n
+        pad = (4 - ((pos - index_start) % 4)) % 4
+        if any(stream[pos : pos + pad]):
+            raise AssertionError("nonzero Index Padding")
+        pos += pad
+        if int.from_bytes(stream[pos : pos + 4], "little") != (
+            zlib.crc32(stream[index_start:pos]) & 0xFFFFFFFF
+        ):
+            raise AssertionError("bad Index CRC32")
+        pos += 4
+        index_size = pos - index_start
+        if len(stream) != pos + 12:
+            raise AssertionError("trailing bytes after Stream Footer")
+        footer = stream[pos : pos + 12]
+        if int.from_bytes(footer[0:4], "little") != (zlib.crc32(footer[4:10]) & 0xFFFFFFFF):
+            raise AssertionError("bad Stream Footer CRC32")
+        if (int.from_bytes(footer[4:8], "little") + 1) * 4 != index_size:
+            raise AssertionError("bad Backward Size")
+        if footer[8:10] != flags:
+            raise AssertionError("footer Stream Flags differ from header")
+        if footer[10:12] != b"YZ":
+            raise AssertionError("bad Stream Footer Magic Bytes")
+        return {"blocks": 0, "chunks": 0, "check_size": CHECK_SIZES[check_name]}
+
+    # Non-empty: one minimal 12-byte Block Header (size byte 0x02, flags 0).
+    if stream[pos] != 0x02:
+        raise AssertionError(f"Block Header size byte {stream[pos]:#x}, wanted 0x02")
+    header_len = 12
+    header = stream[pos : pos + header_len]
+    if int.from_bytes(header[8:12], "little") != (zlib.crc32(header[0:8]) & 0xFFFFFFFF):
+        raise AssertionError("bad Block Header CRC32")
+    if header[1] != 0:
+        raise AssertionError(f"Block Flags {header[1]:#x}, wanted 0x00")
+    if header[2] != 0x21 or header[3] != 0x01:
+        raise AssertionError("Block filter is not one LZMA2 filter with one property byte")
+    dict_size = lzma2_prop_dict_size(header[4])
+    if any(header[5:8]):
+        raise AssertionError("nonzero Block Header Padding")
+    pos += header_len
+
+    compressed_start = pos
+    need_dict_reset = True
+    need_props = True
+    chunks = 0
+    uncompressed_total = 0
+    while True:
+        if pos >= len(stream):
+            raise AssertionError("LZMA2 chunk stream truncated")
+        control = stream[pos]
+        pos += 1
+        if control == 0x00:
+            break
+        if control in (0x01, 0x02):
+            if control == 0x01:
+                need_dict_reset = False
+                need_props = True
+            elif need_dict_reset:
+                raise AssertionError("uncompressed chunk before dictionary reset")
+            if pos + 2 > len(stream):
+                raise AssertionError("uncompressed chunk size truncated")
+            usz = int.from_bytes(stream[pos : pos + 2], "big") + 1
+            pos += 2
+            if usz > 65536:
+                raise AssertionError("uncompressed chunk over 64 KiB")
+            if pos + usz > len(stream):
+                raise AssertionError("uncompressed chunk payload truncated")
+            pos += usz
+            uncompressed_total += usz
+            chunks += 1
+            continue
+        if control < 0x80:
+            raise AssertionError(f"reserved LZMA2 control {control:#x}")
+        mode = (control >> 5) & 3
+        if pos + 4 > len(stream):
+            raise AssertionError("LZMA chunk header truncated")
+        usz = (((control & 0x1F) << 16) | int.from_bytes(stream[pos : pos + 2], "big")) + 1
+        pos += 2
+        csz = int.from_bytes(stream[pos : pos + 2], "big") + 1
+        pos += 2
+        if mode == 3:
+            need_dict_reset = False
+            need_props = False
+        elif mode == 2:
+            if need_dict_reset:
+                raise AssertionError("LZMA chunk before dictionary reset")
+            need_props = False
+        elif need_dict_reset or need_props:
+            raise AssertionError("LZMA chunk without required dictionary reset/props")
+        if mode >= 2:
+            if pos >= len(stream):
+                raise AssertionError("LZMA chunk properties truncated")
+            props = stream[pos]
+            pos += 1
+            if props >= 225:
+                raise AssertionError("LZMA properties byte >= 225")
+            lc = props % 9
+            rest = props // 9
+            lp = rest % 5
+            pb = rest // 5
+            if lc > 4 or lp > 4 or lc + lp > 4 or pb > 4:
+                raise AssertionError("LZMA properties outside the LZMA2 range")
+            if props != 0x5D:
+                raise AssertionError(f"LZMA properties {props:#x}, wanted 0x5D")
+        if usz > 65536:
+            raise AssertionError("our encoder emitted a chunk over 64 KiB")
+        if csz > 65536 or pos + csz > len(stream):
+            raise AssertionError("LZMA chunk compressed payload bad")
+        pos += csz
+        uncompressed_total += usz
+        chunks += 1
+    if uncompressed_total != len(plain):
+        raise AssertionError(f"LZMA2 chunks yield {uncompressed_total} bytes, input {len(plain)}")
+    compressed_len = pos - compressed_start
+    content = header_len + compressed_len
+    pad = (4 - content % 4) % 4
+    if any(stream[pos : pos + pad]):
+        raise AssertionError("nonzero Block Padding")
+    pos += pad
+    check_size = CHECK_SIZES[check_name]
+    if stream[pos : pos + check_size] != check_field(check_name, plain):
+        raise AssertionError("Block Check field does not match the input")
+    pos += check_size
+    unpadded = header_len + compressed_len + check_size
+    index_start = pos
+    if stream[pos] != 0x00:
+        raise AssertionError("missing Index Indicator")
+    count, n = read_vli(stream, pos + 1)
+    if count != 1:
+        raise AssertionError(f"Index record count {count}, wanted 1")
+    pos += 1 + n
+    rec_unpadded, n1 = read_vli(stream, pos)
+    pos += n1
+    rec_uncompressed, n2 = read_vli(stream, pos)
+    pos += n2
+    if rec_unpadded != unpadded or rec_uncompressed != len(plain):
+        raise AssertionError("Index record sizes differ from the Block")
+    pad = (4 - ((pos - index_start) % 4)) % 4
+    if any(stream[pos : pos + pad]):
+        raise AssertionError("nonzero Index Padding")
+    pos += pad
+    if int.from_bytes(stream[pos : pos + 4], "little") != (
+        zlib.crc32(stream[index_start:pos]) & 0xFFFFFFFF
+    ):
+        raise AssertionError("bad Index CRC32")
+    pos += 4
+    index_size = pos - index_start
+    if len(stream) != pos + 12:
+        raise AssertionError("trailing bytes after Stream Footer")
+    footer = stream[pos : pos + 12]
+    if int.from_bytes(footer[0:4], "little") != (zlib.crc32(footer[4:10]) & 0xFFFFFFFF):
+        raise AssertionError("bad Stream Footer CRC32")
+    if (int.from_bytes(footer[4:8], "little") + 1) * 4 != index_size:
+        raise AssertionError("bad Backward Size")
+    if footer[8:10] != flags:
+        raise AssertionError("footer Stream Flags differ from header")
+    if footer[10:12] != b"YZ":
+        raise AssertionError("bad Stream Footer Magic Bytes")
+    return {
+        "blocks": 1,
+        "chunks": chunks,
+        "dict_size": dict_size,
+        "check_size": check_size,
+    }
+
+
+def expect_encode(data: bytes, level: int, check: str) -> bytes:
+    """Our encoder's Stream must satisfy the independent structure parser,
+    decode byte-exact with the xz CLI, Python LZMADecompressor, and our
+    one-shot decoder and streaming Reader, and stay inside
+    maxCompressedLength."""
+    stream = our_encode(data, level, check)
+    bound = 32 if not data else len(data) + 5 * ((len(data) + 65535) // 65536) + 128
+    if len(stream) > bound:
+        raise AssertionError(f"stream {len(stream)} exceeds bound {bound}")
+    verify_structure(stream, check, data)
+    if py_decode_single(stream) != data:
+        raise AssertionError("python LZMADecompressor bytes differ")
+    if xz_decode_cli(stream) != data:
+        raise AssertionError("xz CLI bytes differ")
+    if decode_ok(stream, len(data)) != data:
+        raise AssertionError("our one-shot decode differs")
+    if reader_ok("stream-one", stream, DICT_8M) != data:
+        raise AssertionError("our streaming Reader differs")
+    ok()
+    return stream
+
+
+def encode_rows() -> None:
+    """Encode levels 0-3 over the oracle shapes, the Check matrix, and the
+    64 KiB chunk boundary ladder up to 1 MiB."""
+    shapes = {**common.SHAPES, "hello": b"Hello\nWorld!\n"}
+    # Levels 0-3 over every oracle shape (crc64, the default).
+    for name, data in shapes.items():
+        for level in range(4):
+            expect_encode(data, level, "crc64")
+    # The Check matrix over empty, text, random, and hello at level 1.
+    for check in CHECK_IDS:
+        for name in ("empty", "text", "random", "hello"):
+            expect_encode(shapes[name], 1, check)
+    # Boundary sizes around the 64 KiB chunk cap and up to 1 MiB, built from
+    # a deterministic mixed text/runs generator, plus incompressible random.
+    boundary_sizes = [
+        0,
+        1,
+        2,
+        3,
+        63,
+        64,
+        65,
+        127,
+        128,
+        129,
+        65535,
+        65536,
+        65537,
+        131072,
+        1048576,
+    ]
+    pattern = b"the quick brown fox jumps over the lazy dog. " + b"0123456789"
+    for size in boundary_sizes:
+        data = (pattern * (size // len(pattern) + 1))[:size]
+        expect_encode(data, 1, "crc64")
+    for size in (65536, 65537, 1048576):
+        data = (pattern * (size // len(pattern) + 1))[:size]
+        for level in range(4):
+            expect_encode(data, level, "crc64")
+    rng = random.Random(20261220)
+    for size in (65536, 1048576):
+        data = bytes(rng.randrange(256) for _ in range(size))
+        expect_encode(data, 1, "crc64")
+
+
+def word_text(length: int) -> bytes:
+    """A deterministic random-word text shape, for the ratio report: a
+    seeded 2,000-word vocabulary of 2-12 letter words drawn repeatedly."""
+    rng = random.Random(20261220)
+    vocab = [
+        bytes(rng.choice(b"abcdefghijklmnopqrstuvwxyz") for _ in range(rng.randint(2, 12)))
+        for _ in range(2000)
+    ]
+    parts = []
+    total = 0
+    while total < length:
+        word = rng.choice(vocab)
+        parts.append(word)
+        total += len(word) + 1
+    return b" ".join(parts)[:length]
+
+
+def encode_ratio_report() -> None:
+    """Measure our levels 0-3 against xz -0..-3 (and -6 for context) on the
+    oracle shapes and the word-text shape; print the sizes and a coarse
+    class-band assertion (the class pin, not byte parity)."""
+    shapes = {**common.SHAPES, "word text (1.28 MB)": word_text(1_275_346)}
+    print("xz-oracle encode ratio (crc64; bytes; ours L0-L3 vs xz -0..-3, xz -6):")
+    for name, data in shapes.items():
+        if not data:
+            continue
+        sizes = [len(our_encode(data, level, "crc64")) for level in range(4)]
+        ref = [
+            len(run_xz(data, ["--format=xz", "--check=crc64", "-T1", f"-{level}", "-c"]).stdout)
+            for level in range(4)
+        ]
+        xz6 = len(run_xz(data, ["--format=xz", "--check=crc64", "-T1", "-6", "-c"]).stdout)
+        line = f"  {name}: input={len(data)} ours={sizes} xz={ref} xz6={xz6}"
+        print(line)
+        for level in range(4):
+            # Class pin sanity band: no more than 25% or 64 bytes larger than
+            # the matching xz fast preset on any shape.
+            limit = ref[level] + max(ref[level] // 4, 64)
+            if sizes[level] > limit:
+                raise AssertionError(
+                    f"{name} level {level}: ours {sizes[level]} > class band {limit}"
+                )
+            ok()
+
+
 def main() -> None:
     check_matrix()
     property_corners()
     structure_rows()
     fixture_rows()
     corruption_battery()
+    encode_rows()
+    encode_ratio_report()
     print(f"xz-oracle: {rows} rows passed")
 
 

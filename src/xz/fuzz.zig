@@ -29,6 +29,9 @@
 //!     controls and property bytes
 //!   - `fuzzContainer`: arbitrary bytes into the one-shot decoder, bounded
 //!     output and sentinel guard
+//!   - `fuzzEncodeRoundTrip`: bounded inputs through the one-shot encoder (and
+//!     on some iterations the streaming `Writer` with split writes/flushes)
+//!     and back through our decoder, with the output bound and sentinels
 //!
 //! Run with `just fuzz <budget>` (safe mode only: a debug-mode fuzz run hits
 //! ziglang/zig#30655). Every target caps its input, output, and work so a
@@ -49,11 +52,13 @@ const internal = @import("../internal/root.zig");
 const State = internal.reader.State;
 const sentinel = internal.sentinel;
 const decode = @import("decode.zig");
+const encode = @import("encode.zig");
 const golden = @import("golden.zig");
 const lzma = @import("lzma.zig");
 const lzma2 = @import("lzma2.zig");
 const range = @import("range.zig");
 const Reader = @import("Reader.zig");
+const Writer = @import("Writer.zig");
 
 const guard_len: usize = 64;
 const out_max: usize = 700;
@@ -630,6 +635,93 @@ fn fuzzContainer(_: void, smith: *Smith) anyerror!void {
 }
 
 // ---------------------------------------------------------------------------
+// fuzzEncodeRoundTrip
+// ---------------------------------------------------------------------------
+
+const encode_in_max: usize = 4096;
+const encode_cap: usize = encode_in_max + 5 * 2 + 128;
+const encode_writer_cap: usize = encode_in_max * 5 + 1024;
+
+const EncodeStorage = struct {
+    buffer: encode.Buffer(256 * 1024) = undefined,
+    comp: [encode_cap + guard_len]u8 = undefined,
+    plain: [encode_in_max + guard_len]u8 = undefined,
+    writer_out: [encode_writer_cap + guard_len]u8 = undefined,
+};
+
+/// Bounded inputs (random or periodic, up to 4 KiB) through the one-shot
+/// encoder at level @"0": the output stays inside `maxCompressedLength`,
+/// bytes past the output stay untouched, and our decoder returns the exact
+/// input with its sentinel intact. On half the iterations the streaming
+/// `Writer` takes the same input in random pieces with optional flushes and
+/// must decode to the same bytes.
+fn fuzzEncodeRoundTrip(storage: *EncodeStorage, smith: *Smith) anyerror!void {
+    var input_buf: [encode_in_max]u8 = undefined;
+    var input: []const u8 = undefined;
+    if (rangeAtMost(smith, 0, 1) == 0) {
+        const got = smith.slice(&input_buf);
+        input = input_buf[0..@min(got, encode_in_max)];
+    } else {
+        const len = rangeAtMost(smith, 0, encode_in_max);
+        const period = rangeAtMost(smith, 1, 32);
+        var i: usize = 0;
+        while (i < period and i < len) : (i += 1) input_buf[i] = smith.value(u8);
+        while (i < len) : (i += 1) input_buf[i] = input_buf[i - period];
+        input = input_buf[0..len];
+    }
+    const options: encode.Options = .{ .level = .@"0", .check = .crc64 };
+    sentinel.fill(&storage.comp);
+    sentinel.fill(&storage.plain);
+    const n = try encode.compressBuffered(
+        256 * 1024,
+        input,
+        storage.comp[0..encode_cap],
+        &storage.buffer,
+        options,
+    );
+    try testing.expect(n <= encode_cap);
+    try testing.expect(n <= encode.maxCompressedLength(input.len));
+    try sentinel.expect(&storage.comp, n);
+    const decoded = try decode.decompress(storage.comp[0..n], storage.plain[0..input.len]);
+    try testing.expectEqual(input.len, decoded);
+    try testing.expectEqualSlices(u8, input, storage.plain[0..decoded]);
+    try sentinel.expect(&storage.plain, decoded);
+
+    if (rangeAtMost(smith, 0, 1) == 0) return;
+    sentinel.fill(&storage.writer_out);
+    var out: Io.Writer = .fixed(storage.writer_out[0..encode_writer_cap]);
+    var w: Writer = .init(256 * 1024, &out, &storage.buffer, options);
+    var pos: usize = 0;
+    while (pos < input.len) {
+        const take = @min(rangeAtMost(smith, 1, 512), input.len - pos);
+        w.writer.writeAll(input[pos..][0..take]) catch return error.WriterWriteFailed;
+        pos += take;
+        if (rangeAtMost(smith, 0, 3) == 0) {
+            w.writer.flush() catch return error.WriterFlushFailed;
+        }
+    }
+    w.finish() catch return error.WriterFinishFailed;
+    try testing.expect(out.end <= encode_writer_cap);
+    try sentinel.expect(&storage.writer_out, out.end);
+    sentinel.fill(&storage.plain);
+    const got = try decode.decompress(
+        storage.writer_out[0..out.end],
+        storage.plain[0..input.len],
+    );
+    try testing.expectEqual(input.len, got);
+    try testing.expectEqualSlices(u8, input, storage.plain[0..got]);
+    try sentinel.expect(&storage.plain, got);
+}
+
+const encode_seeds = [_][]const u8{
+    "",
+    "a",
+    "Hello\nWorld!\n",
+    "abcabcabcabcabcabc",
+    golden.lorem_plain,
+};
+
+// ---------------------------------------------------------------------------
 // Test registration: each target with the corpus as seeds (the smoke run
 // walks every seed once, and `just fuzz` runs the budget).
 // ---------------------------------------------------------------------------
@@ -676,6 +768,12 @@ test "xz fuzz: lzma2 chunks and range decoder" {
 
 test "xz fuzz: container" {
     try testing.fuzz({}, fuzzContainer, .{ .corpus = &case_seeds });
+}
+
+test "xz fuzz: encode round trip" {
+    const storage = try testing.allocator.create(EncodeStorage);
+    defer testing.allocator.destroy(storage);
+    try testing.fuzz(storage, fuzzEncodeRoundTrip, .{ .corpus = &encode_seeds });
 }
 
 // A tiny compile-time pin that the LZMA2 state machine's states are all
