@@ -59,9 +59,35 @@ pub const max_sequences = max_block_size / match_compress.min_match_length + 1;
 /// `dfast_compress.small_table_entries_max` (16).
 pub const hash_table_max = 1 << 15;
 
+/// The finder-table capacity a level-capacity buffer needs: the long and
+/// small table entry counts for the worst frame a level <= `max_level` can
+/// run, dictionary-attach widths included. Levels 1-3 keep their fast/dfast
+/// widths: level 1 long H15 (its dictionary attach's widest class) and no
+/// small table; level 2 long H16 (the default dictionary class) + small C14
+/// (the <= 256-KiB dfast row); level 3 long H17 + small C16.
+pub const TableCapacity = struct {
+    long_entries: usize,
+    small_entries: usize,
+};
+
+/// The finder-table capacity for a level capacity (the highest level a
+/// `Buffer` serves). Comptime: the `Buffer` types size their arrays from it.
+pub fn tableCapacity(comptime max_level: u8) TableCapacity {
+    comptime assert(max_level >= 1 and max_level <= 3);
+    return switch (max_level) {
+        1 => .{ .long_entries = 1 << 15, .small_entries = 0 },
+        2 => .{ .long_entries = 1 << 16, .small_entries = 1 << 14 },
+        3 => .{
+            .long_entries = dfast_compress.long_table_entries_max,
+            .small_entries = dfast_compress.small_table_entries_max,
+        },
+        else => unreachable,
+    };
+}
+
 /// The finder's position tables, as the block layer threads them: the long
-/// table is the level-1 finder's single table and dfast's 8-byte-hash one;
-/// `small` is dfast's minMatch-hash table and stays empty at level 1.
+/// table is the fast finder's single table and dfast's 8-byte-hash one;
+/// `small` is dfast's minMatch-hash table and stays empty on fast frames.
 pub const Tables = dfast_compress.Tables;
 
 /// `MIN_CBLOCK_SIZE + 3 + 1 + 1` (`zstd_compress.c:3267-3273`): below this
@@ -186,12 +212,13 @@ pub fn seedFromDict(state: *State, dict: *const Dictionary) void {
 pub const Dict = struct {
     /// The dictionary content; empty when the frame has none.
     content: []const u8,
-    /// The CDict match table for the level-1 attach path; `null` when the
-    /// frame's own table was pre-filled instead (the copy path).
-    table: ?*const match_compress.DictTable,
-    /// The CDict match tables for the level-3 attach path; `null` on the copy
-    /// path, as above.
-    dfast: ?*const dfast_compress.DictTables,
+    /// The CDict match table view for the fast attach path; `null` when the
+    /// frame's own table was pre-filled instead (the copy path) or the frame
+    /// runs dfast.
+    table: ?match_compress.DictView,
+    /// The CDict match table views for the dfast attach path; `null` on the
+    /// copy path or on fast frames.
+    dfast: ?dfast_compress.DictView,
     /// The frame's declared Window_Size (`§3.1.1.1.2`): past it the content
     /// stops being addressable (`§5`).
     window_size: usize,
@@ -259,10 +286,27 @@ fn scanBlock(
     block_size: usize,
     store: *match_compress.Store,
 ) void {
-    switch (params.level) {
-        1 => scanBlockFast(dict, state, params, tables, source, block_start, block_size, store),
-        3 => scanBlockDfast(dict, state, params, tables, source, block_start, block_size, store),
-        else => unreachable,
+    switch (params.strategy) {
+        .fast => scanBlockFast(
+            dict,
+            state,
+            params,
+            tables,
+            source,
+            block_start,
+            block_size,
+            store,
+        ),
+        .dfast => scanBlockDfast(
+            dict,
+            state,
+            params,
+            tables,
+            source,
+            block_start,
+            block_size,
+            store,
+        ),
     }
 }
 
@@ -501,6 +545,7 @@ fn writeCompressible(
         state,
         &store,
         block_size,
+        params.strategy,
         target[block.block_header_len..],
     );
     // A block whose compressed form is under 25 bytes and whose bytes are
@@ -531,6 +576,7 @@ fn writeEntropy(
     state: *State,
     store: *const match_compress.Store,
     block_size: usize,
+    strategy: match_compress.Strategy,
     target: []u8,
 ) ?usize {
     // `SUSPECT_UNCOMPRESSIBLE_LITERAL_RATIO` (`zstd_compress.c:2886,2924`):
@@ -551,6 +597,7 @@ fn writeEntropy(
         target[literals_len..],
         store.sequences[0..store.sequence_count],
         &state.sequences,
+        strategy,
     ) catch return null;
     const compressed_size = literals_len + sequences_len;
     if (compressed_size >= block_size - minGain(block_size)) return null;

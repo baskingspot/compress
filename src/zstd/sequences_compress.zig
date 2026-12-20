@@ -33,6 +33,7 @@ const testing = std.testing;
 const fastmem = @import("fastmem");
 
 const bits = @import("bits.zig");
+const common = @import("common.zig");
 const fse = @import("fse.zig");
 const fse_compress = @import("fse_compress.zig");
 const golden = @import("golden.zig");
@@ -378,7 +379,12 @@ fn countStats(source: []const Sequence) [alphabet_count]Stats {
 /// The sequence section stops here", `§3.1.1.3.2.1`) and leaves the state
 /// alone. Every other block resolves one table per alphabet, in the section's
 /// order, and then writes one interleaved bitstream.
-pub fn write(target: []u8, source: []const Sequence, state: *State) Error!usize {
+pub fn write(
+    target: []u8,
+    source: []const Sequence,
+    state: *State,
+    strategy: common.Strategy,
+) Error!usize {
     if (source.len == 0) {
         if (target.len < 1) return error.BufferTooSmall;
         target[0] = 0;
@@ -389,7 +395,7 @@ pub fn write(target: []u8, source: []const Sequence, state: *State) Error!usize 
     var modes: [alphabet_count]sequences.Mode = undefined;
     for (description_order) |alphabet| {
         const index = @backingInt(alphabet);
-        modes[index] = selectMode(alphabet, &stats[index], @intCast(source.len), state);
+        modes[index] = selectMode(alphabet, &stats[index], @intCast(source.len), state, strategy);
     }
     // The modes byte: "bits 7-6 Literal_Lengths_Mode, 5-4 Offsets_Mode, 3-2
     // Match_Lengths_Mode, 1-0 Reserved", and "The last field, Reserved, must
@@ -447,14 +453,16 @@ fn writeSequenceCount(target: []u8, count: usize) Error!usize {
 }
 
 /// The C's fast-strategy mode ladder (`ZSTD_selectEncodingType`,
-/// `zstd_compress_sequences.c:157-235`) with `strategy = ZSTD_fast`:
+/// `zstd_compress_sequences.c:157-235`) for `strategy < ZSTD_lazy`, with the
+/// strategy's `mult = 10 - strategy` (`:182` — 9 for fast, 8 for dfast, 7 for
+/// greedy): the `dynamicFse_nbSeq_min` threshold is `(1 << defaultNormLog) *
+/// mult >> 3`, so it is 36/72 at fast and 32/64 at dfast (offset/lengths).
 ///
 /// - one code carries every sequence: RLE, or Predefined at two or fewer
 ///   sequences ("RLE uses 1 byte, but set_basic uses 5-6 bits per symbol",
 ///   `:166-178`);
 /// - a valid previous table and fewer than 1000 sequences: Repeat;
-/// - below the alphabet's `dynamicFse_nbSeq_min` (`(1 << defaultNormLog) * 9
-///   >> 3`: 36 offset, 72 lengths) or a skewed distribution
+/// - below the alphabet's `dynamicFse_nbSeq_min` or a skewed distribution
 ///   (`mostFrequent < nbSeq >> (defaultNormLog - 1)`): Predefined;
 /// - otherwise FSE_Compressed.
 fn selectMode(
@@ -462,6 +470,7 @@ fn selectMode(
     stats: *const Stats,
     sequence_count: u32,
     state: *State,
+    strategy: common.Strategy,
 ) sequences.Mode {
     const spec = specOf(alphabet);
     // Predefined_Mode is not allowed for the offset alphabet once a code
@@ -475,7 +484,8 @@ fn selectMode(
     }
     if (default_allowed) {
         if (state.repeat_valid.contains(alphabet) and sequence_count < 1000) return .repeat;
-        const dynamic_min = (@as(u32, 1) << spec.accuracy_log_default) * 9 >> 3;
+        const mult: u32 = 10 - @as(u32, @backingInt(strategy));
+        const dynamic_min = ((@as(u32, 1) << spec.accuracy_log_default) * mult) >> 3;
         if (sequence_count < dynamic_min or
             stats.most_frequent < (sequence_count >> (spec.accuracy_log_default - 1)))
         {
@@ -771,7 +781,7 @@ test "a zero-sequence section is the single zero byte" {
     // untouched: "The FSE tables used in Repeat_Mode are not updated."
     var target: [8]u8 = undefined;
     var state: State = .empty;
-    const written = try write(&target, &.{}, &state);
+    const written = try write(&target, &.{}, &state, .fast);
     try testing.expectEqual(@as(usize, 1), written);
     try testing.expectEqualSlices(u8, &.{0x00}, target[0..1]);
     try testing.expect(state.tables.get(.literals_lengths) == null);
@@ -806,7 +816,7 @@ test "the writer's sections decode back through the landed decoder" {
         }
         var target: [16384]u8 = undefined;
         var state: State = .empty;
-        const written = try write(&target, source[0..count], &state);
+        const written = try write(&target, source[0..count], &state, .fast);
         // The decoder's own run, over a literals buffer with enough bytes.
         var literals_source: [16384]u8 = undefined;
         var literals_len: usize = 0;
@@ -876,13 +886,13 @@ test "the mode ladder follows the C's thresholds" {
     stats.most_frequent = 40;
     try testing.expectEqual(
         sequences.Mode.rle,
-        selectMode(.literals_lengths, &stats, 40, &state),
+        selectMode(.literals_lengths, &stats, 40, &state, .fast),
     );
     // The same shape at two sequences: Predefined, "since RLE uses 1 byte,
     // but set_basic uses 5-6 bits per symbol").
     try testing.expectEqual(
         sequences.Mode.predefined,
-        selectMode(.literals_lengths, &stats, 2, &state),
+        selectMode(.literals_lengths, &stats, 2, &state, .fast),
     );
     // A spread distribution under the threshold: Predefined.
     stats = .{};
@@ -892,7 +902,7 @@ test "the mode ladder follows the C's thresholds" {
     stats.most_frequent = 20;
     try testing.expectEqual(
         sequences.Mode.predefined,
-        selectMode(.literals_lengths, &stats, 40, &state),
+        selectMode(.literals_lengths, &stats, 40, &state, .fast),
     );
     // A flat distribution over the threshold: Predefined too
     // (`mostFrequent < nbSeq >> (defaultNormLog - 1)`, 100 >> 5 = 3).
@@ -903,7 +913,7 @@ test "the mode ladder follows the C's thresholds" {
     stats.most_frequent = 2;
     try testing.expectEqual(
         sequences.Mode.predefined,
-        selectMode(.literals_lengths, &stats, 100, &state),
+        selectMode(.literals_lengths, &stats, 100, &state, .fast),
     );
     // A distribution with a dominant code over the threshold: FSE_Compressed.
     stats = .{};
@@ -913,18 +923,18 @@ test "the mode ladder follows the C's thresholds" {
     stats.most_frequent = 50;
     try testing.expectEqual(
         sequences.Mode.fse,
-        selectMode(.literals_lengths, &stats, 100, &state),
+        selectMode(.literals_lengths, &stats, 100, &state, .fast),
     );
     // The offset alphabet's default distribution stops at code 28: a larger
     // code disallows Predefined, whatever the counts.
     stats.max_code = 29;
     try testing.expectEqual(
         sequences.Mode.fse,
-        selectMode(.offsets, &stats, 100, &state),
+        selectMode(.offsets, &stats, 100, &state, .fast),
     );
     try testing.expectEqual(
         sequences.Mode.fse,
-        selectMode(.offsets, &stats, 10, &state),
+        selectMode(.offsets, &stats, 10, &state, .fast),
     );
     // A valid previous table and under 1000 sequences: Repeat (the C's
     // `FSE_repeat_valid`, which only a dictionary sets).
@@ -932,12 +942,41 @@ test "the mode ladder follows the C's thresholds" {
     stats.max_code = 2;
     try testing.expectEqual(
         sequences.Mode.repeat,
-        selectMode(.literals_lengths, &stats, 100, &state),
+        selectMode(.literals_lengths, &stats, 100, &state, .fast),
     );
     // At 1000 sequences the ladder skips Repeat.
     try testing.expectEqual(
         sequences.Mode.fse,
-        selectMode(.literals_lengths, &stats, 1000, &state),
+        selectMode(.literals_lengths, &stats, 1000, &state, .fast),
+    );
+    // dfast's `mult` is 8, not fast's 9 (`zstd_compress_sequences.c:182`): the
+    // length threshold is 64 instead of 72, and the offset threshold 32
+    // instead of 36. A 70-sequence dominant length distribution is Predefined
+    // at fast and FSE at dfast; a 34-sequence offset distribution the same.
+    var fresh: State = .empty;
+    stats = .{};
+    stats.counts[1] = 35;
+    stats.counts[2] = 35;
+    stats.max_code = 2;
+    stats.most_frequent = 35;
+    try testing.expectEqual(
+        sequences.Mode.predefined,
+        selectMode(.literals_lengths, &stats, 70, &fresh, .fast),
+    );
+    try testing.expectEqual(
+        sequences.Mode.fse,
+        selectMode(.literals_lengths, &stats, 70, &fresh, .dfast),
+    );
+    stats.counts[1] = 17;
+    stats.counts[2] = 17;
+    stats.most_frequent = 17;
+    try testing.expectEqual(
+        sequences.Mode.predefined,
+        selectMode(.offsets, &stats, 34, &fresh, .fast),
+    );
+    try testing.expectEqual(
+        sequences.Mode.fse,
+        selectMode(.offsets, &stats, 34, &fresh, .dfast),
     );
 }
 
@@ -966,14 +1005,14 @@ test "Repeat_Mode's section carries no table and reuses the previous one" {
     }
     var target: [4096]u8 = undefined;
     var state: State = .empty;
-    const first_len = try write(&target, &first, &state);
+    const first_len = try write(&target, &first, &state, .fast);
     // The tables the first block resolved are now the frame's.
     for (description_order) |alphabet| {
         try testing.expect(state.tables.get(alphabet) != null);
         state.repeat_valid.insert(alphabet);
     }
     var second_target: [4096]u8 = undefined;
-    const second_len = try write(&second_target, &second, &state);
+    const second_len = try write(&second_target, &second, &state, .fast);
     // The modes byte is all three Repeat, and no table bytes follow it: the
     // count is 1 byte, the modes byte the second, and the bitstream starts
     // right after.
@@ -1093,6 +1132,6 @@ test "the writer reproduces the reference encoder's own sequences section" {
     try testing.expect(decoded.count > 0);
     var target: [4096]u8 = undefined;
     var state: State = .empty;
-    const written = try write(&target, decoded.sequences[0..decoded.count], &state);
+    const written = try write(&target, decoded.sequences[0..decoded.count], &state, .fast);
     try testing.expectEqualSlices(u8, &section, target[0..written]);
 }

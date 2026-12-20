@@ -518,17 +518,21 @@ fn chainRep(
 // copy path (`findExtDict`) above it.
 // ---------------------------------------------------------------------------
 
-/// The C's CDict match tables for dfast (`ZSTD_fillDoubleHashTableForCDict`,
-/// `zstd_double_fast.c:14-50`): the long (8-byte hash, `hashLog + 8` bits) and
-/// small (`minMatch` hash, `chainLog + 8` bits) tables, each entry a content
-/// position with its hash's 8-bit tag in the low bits (`ZSTD_writeTaggedIndex`).
-/// The capacity is the level-3 rows' largest widths, 17 and 16; the
-/// dictionary's own widths slice it.
-pub const DictTables = struct {
-    /// `(position << 8) | tag` per long hash, zeroed before the fill.
-    long: [long_table_entries_max]u32,
-    /// `(position << 8) | tag` per small hash, zeroed before the fill.
-    small: [small_table_entries_max]u32,
+/// The level-2 dfast CDict tables' capacity: a level-2 CDict is dfast only
+/// when its file length falls in the <= 256-KiB dictionary class, whose row
+/// is H14/C14 (`clevels.h:56`).
+pub const level2_dict_long_entries_max = 1 << 14;
+/// The level-2 dfast CDict small table's capacity (C14).
+pub const level2_dict_small_entries_max = 1 << 14;
+
+/// A filled dfast CDict table pair as a scan sees it: the live entry slices
+/// and the dictionary's own widths. By value (slices, not a self-pointer), so
+/// a `Dictionary` copied by value or moved into a frame never dangles.
+pub const DictView = struct {
+    /// `(position << 8) | tag` per long hash, `1 << long_hash_log` entries.
+    long: []const u32,
+    /// `(position << 8) | tag` per small hash, `1 << small_hash_log` entries.
+    small: []const u32,
     /// The dictionary's own long hash log: the table's index width, the tag's
     /// 8 bits on top.
     long_hash_log: u5,
@@ -537,75 +541,108 @@ pub const DictTables = struct {
     /// The dictionary's own hash width in bytes (its class's `minMatch`),
     /// which may differ from the frame's.
     mls: u3,
-
-    /// The long table's live slice, `1 << long_hash_log` entries.
-    pub fn longSlice(self: *DictTables) []u32 {
-        return self.long[0 .. @as(usize, 1) << @intCast(self.long_hash_log)];
-    }
-
-    /// The long table's live slice, read-only.
-    pub fn constLongSlice(self: *const DictTables) []const u32 {
-        return self.long[0 .. @as(usize, 1) << @intCast(self.long_hash_log)];
-    }
-
-    /// The small table's live slice, `1 << small_hash_log` entries.
-    pub fn smallSlice(self: *DictTables) []u32 {
-        return self.small[0 .. @as(usize, 1) << @intCast(self.small_hash_log)];
-    }
-
-    /// The small table's live slice, read-only.
-    pub fn constSmallSlice(self: *const DictTables) []const u32 {
-        return self.small[0 .. @as(usize, 1) << @intCast(self.small_hash_log)];
-    }
 };
 
-/// Fill the CDict's dfast tables over `content`
-/// (`ZSTD_fillDoubleHashTableForCDict` with `ZSTD_dtlm_full`, the CLI's `-D`
-/// path): every third position into both tables, positions 1 and 2 of each
-/// step into the long table only while its slot is still empty. Positions
-/// within the last 8 bytes are not hashed: the hash reads 8.
-pub fn fillDictTables(tables: *DictTables, content: []const u8, params: DictParams) void {
-    assert(params.hash_log <= 17);
-    assert(params.chain_log <= 16);
-    tables.long_hash_log = params.hash_log;
-    tables.small_hash_log = params.chain_log;
-    tables.mls = params.mls;
-    const long = tables.longSlice();
-    const small = tables.smallSlice();
-    fastmem.set(u32, long, 0);
-    fastmem.set(u32, small, 0);
-    if (content.len <= hash_read_size) return;
-    const long_bits: u5 = params.hash_log + short_cache_tag_bits;
-    const small_bits: u5 = params.chain_log + short_cache_tag_bits;
-    const loaded = maxLoadedContent(params);
-    var position = if (content.len > loaded) content.len - loaded else 0;
-    // `ip + fastHashFillStep - 1 <= iend` (`zstd_double_fast.c:37`): the last
-    // step start whose positions 1 and 2 still leave a full 8-byte hash read.
-    while (position + 2 <= content.len - hash_read_size) : (position += 3) {
-        for (0..3) |offset| {
-            const at = position + offset;
-            const long_hash_and_tag = hashAtWidth(content, at, long_bits, 8);
-            if (offset == 0) {
-                writeTaggedIndex(small, hashAtWidth(content, at, small_bits, params.mls), at);
-            }
-            // "not yet filled": a zeroed slot, the C's own sentinel.
-            if (offset == 0 or long[long_hash_and_tag >> short_cache_tag_bits] == 0) {
-                writeTaggedIndex(long, long_hash_and_tag, at);
+/// The C's CDict match tables for dfast (`ZSTD_fillDoubleHashTableForCDict`,
+/// `zstd_double_fast.c:14-50`): the long (8-byte hash, `hashLog + 8` bits) and
+/// small (`minMatch` hash, `chainLog + 8` bits) tables, each entry a content
+/// position with its hash's 8-bit tag in the low bits (`ZSTD_writeTaggedIndex`).
+/// The level-3 tables use the level-3 rows' largest widths (17 and 16), the
+/// level-2 dfast tables the <= 256-KiB row's (14 and 14); the dictionary's
+/// own widths slice the live region.
+pub fn DictTables(comptime long_entries: usize, comptime small_entries: usize) type {
+    return struct {
+        const Self = @This();
+
+        /// `(position << 8) | tag` per long hash, zeroed before the fill.
+        long: [long_entries]u32,
+        /// `(position << 8) | tag` per small hash, zeroed before the fill.
+        small: [small_entries]u32,
+        /// The dictionary's own long hash log: the table's index width, the
+        /// tag's 8 bits on top.
+        long_hash_log: u5,
+        /// The dictionary's own small hash log.
+        small_hash_log: u5,
+        /// The dictionary's own hash width in bytes (its class's `minMatch`),
+        /// which may differ from the frame's.
+        mls: u3,
+
+        /// The long table's live slice, `1 << long_hash_log` entries.
+        pub fn longSlice(self: *Self) []u32 {
+            return self.long[0 .. @as(usize, 1) << @intCast(self.long_hash_log)];
+        }
+
+        /// The small table's live slice, `1 << small_hash_log` entries.
+        pub fn smallSlice(self: *Self) []u32 {
+            return self.small[0 .. @as(usize, 1) << @intCast(self.small_hash_log)];
+        }
+
+        /// The tables as a scan reads them.
+        pub fn view(self: *const Self) DictView {
+            return .{
+                .long = self.long[0 .. @as(usize, 1) << @intCast(self.long_hash_log)],
+                .small = self.small[0 .. @as(usize, 1) << @intCast(self.small_hash_log)],
+                .long_hash_log = self.long_hash_log,
+                .small_hash_log = self.small_hash_log,
+                .mls = self.mls,
+            };
+        }
+
+        /// Fill the CDict's dfast tables over `content`
+        /// (`ZSTD_fillDoubleHashTableForCDict` with `ZSTD_dtlm_full`, the
+        /// CLI's `-D` path): every third position into both tables, positions
+        /// 1 and 2 of each step into the long table only while its slot is
+        /// still empty. Positions within the last 8 bytes are not hashed: the
+        /// hash reads 8.
+        pub fn fill(self: *Self, content: []const u8, params: DictParams) void {
+            assert(@as(usize, 1) << params.hash_log <= long_entries);
+            assert(@as(usize, 1) << params.chain_log <= small_entries);
+            self.long_hash_log = params.hash_log;
+            self.small_hash_log = params.chain_log;
+            self.mls = params.mls;
+            const long = self.longSlice();
+            const small = self.smallSlice();
+            fastmem.set(u32, long, 0);
+            fastmem.set(u32, small, 0);
+            if (content.len <= hash_read_size) return;
+            const long_bits: u5 = params.hash_log + short_cache_tag_bits;
+            const small_bits: u5 = params.chain_log + short_cache_tag_bits;
+            const loaded = maxLoadedContent(params);
+            var position = if (content.len > loaded) content.len - loaded else 0;
+            // `ip + fastHashFillStep - 1 <= iend` (`zstd_double_fast.c:37`):
+            // the last step start whose positions 1 and 2 still leave a full
+            // 8-byte hash read.
+            while (position + 2 <= content.len - hash_read_size) : (position += 3) {
+                for (0..3) |offset| {
+                    const at = position + offset;
+                    const long_hash_and_tag = hashAtWidth(content, at, long_bits, 8);
+                    if (offset == 0) {
+                        writeTaggedIndex(
+                            small,
+                            hashAtWidth(content, at, small_bits, params.mls),
+                            at,
+                        );
+                    }
+                    // "not yet filled": a zeroed slot, the C's own sentinel.
+                    if (offset == 0 or long[long_hash_and_tag >> short_cache_tag_bits] == 0) {
+                        writeTaggedIndex(long, long_hash_and_tag, at);
+                    }
+                }
             }
         }
-    }
+    };
 }
 
 /// The copy path's tables (`ZSTD_copyCDictTableIntoCCtx`,
 /// `zstd_compress.c:2384-2397`): the dictionary's entries with their tags
 /// stripped, so the frame's own scan sees plain positions.
-pub fn copyDictTables(hash_long: []u32, hash_small: []u32, tables: *const DictTables) void {
-    assert(hash_long.len == @as(usize, 1) << @intCast(tables.long_hash_log));
-    assert(hash_small.len == @as(usize, 1) << @intCast(tables.small_hash_log));
-    for (hash_long, tables.constLongSlice()) |*entry, tagged| {
+pub fn copyDictTables(hash_long: []u32, hash_small: []u32, tables: DictView) void {
+    assert(hash_long.len == tables.long.len);
+    assert(hash_small.len == tables.small.len);
+    for (hash_long, tables.long) |*entry, tagged| {
         entry.* = tagged >> short_cache_tag_bits;
     }
-    for (hash_small, tables.constSmallSlice()) |*entry, tagged| {
+    for (hash_small, tables.small) |*entry, tagged| {
         entry.* = tagged >> short_cache_tag_bits;
     }
 }
@@ -614,7 +651,7 @@ pub fn copyDictTables(hash_long: []u32, hash_small: []u32, tables: *const DictTa
 /// the CDict's two tagged tables.
 pub const DictRegion = struct {
     content: []const u8,
-    tables: *const DictTables,
+    tables: DictView,
 
     /// The long table's candidate for the bytes at `source[position]`: the
     /// tag check, the content position 0 exclusion (`dictMatchL > dictStart`),
@@ -624,7 +661,7 @@ pub const DictRegion = struct {
         const tables = region.tables;
         const hash_bits: u5 = tables.long_hash_log + short_cache_tag_bits;
         const hash_and_tag = hashAtWidth(source, position, hash_bits, 8);
-        const entry = tables.constLongSlice()[hash_and_tag >> short_cache_tag_bits];
+        const entry = tables.long[hash_and_tag >> short_cache_tag_bits];
         if (!tagsMatch(entry, hash_and_tag)) return null;
         const index = entry >> short_cache_tag_bits;
         if (index == 0) return null;
@@ -644,7 +681,7 @@ pub const DictRegion = struct {
         const tables = region.tables;
         const hash_bits: u5 = tables.small_hash_log + short_cache_tag_bits;
         const hash_and_tag = hashAtWidth(source, position, hash_bits, mls);
-        const entry = tables.constSmallSlice()[hash_and_tag >> short_cache_tag_bits];
+        const entry = tables.small[hash_and_tag >> short_cache_tag_bits];
         if (!tagsMatch(entry, hash_and_tag)) return null;
         const index = entry >> short_cache_tag_bits;
         if (index == 0) return null;
@@ -1378,6 +1415,7 @@ test "the dfast finder emits sequences that reproduce the block" {
     // invalidation both apply).
     const params: Params = .{
         .level = 3,
+        .strategy = .dfast,
         .window_log = 17,
         .hash_log = 13,
         .chain_log = 12,
@@ -1436,8 +1474,8 @@ test "the level-3 rows carry the class's widths" {
     try testing.expectEqual(@as(u6, 17), big.hash_log);
     try testing.expectEqual(@as(u6, 16), big.chain_log);
     try testing.expectEqual(@as(u3, 5), big.mls);
-    // The attach cutoff follows the strategy: 8 KB at level 1, 16 KB at
-    // level 3 (`attachDictSizeCutoffs`).
-    try testing.expectEqual(@as(usize, 8 * 1024), match_compress.attachCutoff(1));
-    try testing.expectEqual(@as(usize, 16 * 1024), match_compress.attachCutoff(3));
+    // The attach cutoff follows the strategy: 8 KB for fast, 16 KB for dfast
+    // (`attachDictSizeCutoffs`).
+    try testing.expectEqual(@as(usize, 8 * 1024), match_compress.attachCutoff(.fast));
+    try testing.expectEqual(@as(usize, 16 * 1024), match_compress.attachCutoff(.dfast));
 }

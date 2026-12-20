@@ -2190,6 +2190,137 @@ pub const dict3_encode_words_4096 = hex("28b52ffd67d6e13e22000f6d3900a4167761732
     "801d3e18b4f4eeff7de8c6704faf52767f4f1e3e" ++
     "040b477d817260f84aaf7e018b56c5");
 
+// The `encode2_*` fixtures are the CLI's own level-2 frames (`zstd -2 -q -f`,
+// the pinned v1.5.7, the file form with default threading) for the corpus
+// shapes at sizes that hit every class of the level-2 crossover: the tiny
+// class's 100-byte text (fast, minMatch 4), the 16-128-KB class's 32-KiB text
+// and 64-KiB html (fast, minMatch 5), the 128-256-KB class's 133005-byte rle
+// (dfast, the only dfast size class), the `words` entropy shape, and a
+// 265000-byte text frame (default class, fast hashLog 16, minMatch 6).
+// `src/zstd/encode.zig`'s tests rebuild each input, encode it at level 2, and
+// require these exact bytes; each decodes through our decoder and the CLI
+// byte for byte (`zstd -t` clean, `zstd -d -c` byte-exact, v1.5.7).
+
+/// The CLI v1.5.7's `zstd -2` frame for the 100-byte text input (the tiny
+/// class, minMatch 4): 67 bytes.
+pub const encode2_text_100 = hex("28b52ffd2464b50100c40274686520717569636b2062726f776e2066" ++
+    "6f78206a756d7073206f76657220746865206c617a7920646f672e02" ++
+    "0080ea008630cb0b55f94a");
+
+/// The CLI v1.5.7's `zstd -2` frame for the 32768-byte text input (the
+/// 16-128-KB class): 70 bytes.
+pub const encode2_text_32768 = hex("28b52ffd64007fc50100c40274686520717569636b2062726f776e20" ++
+    "666f78206a756d7073206f76657220746865206c617a7920646f672e" ++
+    "0200cc3f541b30845906fda32693");
+
+/// The CLI v1.5.7's `zstd -2` frame for the 65536-byte html input (the
+/// 16-128-KB class): 70 bytes.
+pub const encode2_html_65536 = hex("28b52ffd6400ffc5010084023c64697620636c6173733d22726f7722" ++
+    "3e3c7370616e3e68656c6c6f3c2f666c6174652f6469763e0400c27f" ++
+    "afb4064f6b62f06d71024a9164a6");
+
+/// The CLI v1.5.7's `zstd -2` frame for the 4096-byte words input (the
+/// entropy path): 1540 bytes.
+pub const encode2_words_4096 = hex("28b52ffd64000fb52f0006193c14a0a56d809e560396d67ede6a4996" ++
+    "fefff7fe950936003400360065c650ed1168002c06b050eb3251e425" ++
+    "d898c95b44765b8a57a558b05b75edb970a517cbf49439a90b6c35cc" ++
+    "51d969255116f0951a05ae52d0f7c38c1daa8d994869c1d637d2857e" ++
+    "fe6e7da47450a39ca3224f34617954e97d16c1f5470db4aa4b415489" ++
+    "6557c3670806c27c3dd61e8ebf69647735739eccd54960122692ada2" ++
+    "df0ea7ee454e708d08a2072ec04357426ec27538e7a952fdba09851b" ++
+    "52495c0317ae0bf090911b3cc14410513e7338c3b9220ec70cbab02b" ++
+    "c504935cb0a46a5fd55c45e6d51fe8b5b39444c7524412f491eb614c" ++
+    "2282e2a8f26d4b4652509042db01220820281c92470b333e12e0765a" ++
+    "ac748b2919314f94ab42f9e6edfc0a71f4f1b09bbe484c8c3d9cff50" ++
+    "0e9399a1cba92b1baa96a4c2c6be07659a4d481410cc4e13ab8db1d0" ++
+    "523c795ae202d1a354b8c654909903e83cd1efce68a256d633b35035" ++
+    "2949a43b87f5aaac62c97a9f81d6153a28096d8b4e73273ccff771fb" ++
+    "71cbe9e7e05914e1c884906b1d5ad4a9e981277f6b0f414621a2a8d0" ++
+    "eca323065c525461f094ec4d4c4ff51f054e997fe2b7d8d13e8bab25" ++
+    "8e261054a37204639c6db41ad677f6b353ed32c6a8a459511e361faf" ++
+    "d74867465c286d6629bfd18a811fbf45b7042815a38c607c337c0243" ++
+    "ee1fcc6280ba130ac320af111fcdef02762b9d527454b360a6f8049b" ++
+    "7b28ea6e1993886d1e7ef2ca403c80c52eda07a1609063f2b0346925" ++
+    "d6e076d5a93dac94e1804c46775d7e8d2d34dccb85136b22627b9c87" ++
+    "11ce4bbe9ff872fee45248041ecc0f1e9ac2b5910c8e4a3b10a7968f" ++
+    "179da3a7be8a0c5377ec3c98d2049d3782ee16c2f94d10512c3abc8f" ++
+    "03a89d8d8c06dfe2a8dfbc82a7c5a4c5b3948291a117690e6a9b416e" ++
+    "9bfafd6f0428dd7e17f039c953ab2203c03271b0fba4aba5aae25abe" ++
+    "1ec9ef5335fd68be7c1548cdacf702c10c3a1649033a11eeafb7bd8e" ++
+    "408a766ce84f368812220bfce1db2d95dbabed5f9c3ea8f4fbdaf53e" ++
+    "69238ce7052d5286f1bc7408da24fef31e5a5704aa095f802b10a4cc" ++
+    "bd92a8489e2aae35bae81a5b84f9a301249a2d15f06c024dfef69b51" ++
+    "9d24b2b6b52387316b65126ef8e3df89e4bbcab64e016cc8b9c228c5" ++
+    "d9856b549afcc3af97be2d11d9c841029e886b5bb5f277c2a4556a18" ++
+    "aecf27dd21d6db80e8c2240f175cd968cdb97643973397448e4223bf" ++
+    "5c614b95f37eb0f71f07498c1395d393ea6964b4aa5341158d720c3c" ++
+    "aff8ceeec53dd8171eddbd79b02bb28f892ba222d150107c8767a921" ++
+    "4b8a2ae363853b6b39cb03a17be0f950b46e17f316ef15ed7ae4e1db" ++
+    "f073a5e17b04734783114bbfeffb9a42d565c636944f4e799bdf2bc1" ++
+    "e9957048c46b33e8ec590863fc242232b0cc9bc564d70500d7a3c809" ++
+    "7e6bd1a1554393e75b3e0d2cd0c608c0de06e2d43e45e97fafa6a6d3" ++
+    "02e45a8d22e07196272e585884e7531194f6fde19ec7814bf2b4aa9d" ++
+    "4f2a886f358fec4db7f20a2808c3383dc7661635f2f349d0dc09ef68" ++
+    "443af5094ec2ec266b08c6e7cc2b3852643a848990ea04acdec8dcd3" ++
+    "f2c95fb9d90aa8d72122fa70d19976a6ecccbc512044751e1488dc8e" ++
+    "911ebe8345f76d21d35450db8a78c25bf599db2d830d1612441ad072" ++
+    "00e1332f5db57232812cc271c58cddbc7a2ef9804006f523b99a1d5e" ++
+    "5f1bc84d17bf90e61eef6553495a4078cea553eb6d2dbc4a66361d26" ++
+    "0dd45774318a0509057f5a80e52147e6ba17bca9ac9542112848a98f" ++
+    "e676100a5487ef3c10f128bf731767a478b55cc8a2498702ced0360d" ++
+    "69ad3cbe6a350590e2d333682ca5479f7fc981304900c20920f0381a" ++
+    "94b9ef0e6ae72e8b83110e74454e9599b4f67ce8103dc0020a879e69" ++
+    "901549849af7ba32e7a6682258c06bb8bc0bdaafc2793fd436682fec" ++
+    "d9164f254ec7fddb97c1986e18a8ec79ed085119a5c220e06d7be6d6" ++
+    "b8ba2f18b4f2b1793abd4fcb51aa46d86f9e7e80aaacf3ff08097332" ++
+    "8921e2e521c9073ed26746a86399771b02903099caefe96c869365d9" ++
+    "0c1486f092f4dad4192540244ec6b93b020b0635441f4664c06ae2b2" ++
+    "91e6dc888dd506a384f5f67d1f7efc2efee493839f8ab402018b56c5");
+
+/// The CLI v1.5.7's `zstd -2` frame for the 133005-byte rle input (the
+/// 128-256-KB dfast class): 30 bytes.
+pub const encode2_rle_133005 = hex("28b52ffda48d0702005400001041410100fbff39c0026b3c004198c2" ++
+    "cfaa");
+
+/// The CLI v1.5.7's `zstd -2` frame for the 265000-byte text input (the
+/// default class): 94 bytes.
+pub const encode2_text_265000 = hex("28b52ffda4280b0400bc0100d40274686520717569636b2062726f77" ++
+    "6e20666f78206a756d7073206f76657220746865206c617a7920646f" ++
+    "672e20010085fe87b92a034c000008680100fcff3910024500000820" ++
+    "010024f38110210426c2");
+
+// The level-2 with-dictionary parity fixtures: the CLI v1.5.7's own
+// `zstd -D dict-trained.bin -2` frames (the file form) over `dict_trained`.
+// The trained dictionary's file length lands in the <= 16-KiB dictionary class,
+// so its level-2 CDict parameters are fast (W14/H15/minMatch 4) with the 8-KiB
+// attach cutoff; `dict2_encode_text_8193` is one byte past it, and
+// `dict2_encode_text_133005` crosses from the source's dfast size class into
+// the dictionary's fast strategy — the frame runs the CDict's strategy, not
+// the source class's. Each was verified with `zstd -t -D` and
+// `zstd -D dict-trained.bin -d` at generation time; `encode.zig`'s tests
+// compare our level-2 frames against them byte for byte.
+
+/// The CLI v1.5.7's `zstd -D dict-trained.bin -2` frame for the 100-byte
+/// text input (the attach path): 66 bytes.
+pub const dict2_encode_text_100 = hex("28b52ffd27d6e13e22648d0100d8746869636b2062726f776e20666f" ++
+    "78206a756d7073206f767a672e06fc808181f0b765b925ef2d635d4d" ++
+    "3271157423160b55f94a");
+
+/// The CLI v1.5.7's `zstd -D dict-trained.bin -2` frame for the 8193-byte
+/// text input (one byte past the 8-KiB attach cutoff, the copy path): 68
+/// bytes.
+pub const dict2_encode_text_8193 = hex("28b52ffd67d6e13e22011f950100e0746869636b2062726f776e2066" ++
+    "6f78206a756d7073206f6c617a672e06fccd0f4301e1ef96e55921dc" ++
+    "f05866e2522d412c43820b37");
+
+/// The CLI v1.5.7's `zstd -D dict-trained.bin -2` frame for the 133005-byte
+/// text input (the dictionary's fast strategy over the source's dfast size
+/// class): 82 bytes.
+pub const dict2_encode_text_133005 =
+    hex("28b52ffda7d6e13e228d0702009c0100e0746869636b2062726f776e" ++
+        "20666f78206a756d7073206f6c617a672e06fcccff300410fe6e599e" ++
+        "15c20d8f65262ed512c4024500000868010089ff4008109a6ce0");
+
 // The `encode_stream_*` fixtures are the CLI's own `zstd -1` frames for the
 // same shapes read from a **pipe** (`cat SHAPE | zstd -1`), where the size is
 // unknown: the streaming class (`ZSTD_getCParams(1, ZSTD_CONTENTSIZE_UNKNOWN,

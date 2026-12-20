@@ -2750,9 +2750,13 @@ fn fuzzEncodeRoundTrip(_: void, smith: *Smith) anyerror!void {
     var size = ladderSize(smith, &encode_sizes, encode_max);
     const content = smith.value(u64);
     const mode = rangeAtMost(smith, 0, 3);
-    // The implemented levels: 1 (fast) and 3 (dfast). Both round-trip; only
-    // the bytes differ.
-    const level: encode.Level = if (smith.boolWeighted(1, 1)) .@"3" else .@"1";
+    // The implemented levels: 1 (fast), 2 (the size-class crossover), and 3
+    // (dfast). All round-trip; only the bytes differ.
+    const level: encode.Level = switch (smith.value(u8) % 3) {
+        0 => .@"2",
+        1 => .@"3",
+        else => .@"1",
+    };
     // Single-byte writes only where the loop stays cheap.
     if (mode == 2) size = @min(size, 4096);
 
@@ -2819,14 +2823,14 @@ fn expectWriterEncodeRoundTrip(
 ) !void {
     var out: [writer_out_max]u8 = undefined;
     var fw: Io.Writer = .fixed(&out);
-    var buffer: Writer.Buffer(Writer.default_window_log) = undefined;
+    var buffer: Writer.Buffer(.@"3", Writer.default_window_log) = undefined;
 
     // The empty writer: the header, one raw zero-size Last_Block, and the
     // checksum — 13 bytes that decode to nothing.
     {
         var empty: [32]u8 = undefined;
         var efw: Io.Writer = .fixed(&empty);
-        var ew: Writer = .init(Writer.default_window_log, &efw, &buffer, .{
+        var ew: Writer = .init(.@"3", Writer.default_window_log, &efw, &buffer, .{
             .level = level,
         });
         try ew.finish();
@@ -2838,7 +2842,7 @@ fn expectWriterEncodeRoundTrip(
         try sentinel.expect(&nothing, 0);
     }
 
-    var w: Writer = .init(Writer.default_window_log, &fw, &buffer, .{
+    var w: Writer = .init(.@"3", Writer.default_window_log, &fw, &buffer, .{
         .level = level,
     });
     var pos: usize = 0;
@@ -3042,9 +3046,10 @@ fn oneShotByteClass(source: []const u8, out: []u8) !usize {
 /// identity, and the bound. Returns the frame's length.
 fn writerByteClass(source: []const u8, out: []u8) !usize {
     var fw: Io.Writer = .fixed(out);
-    var buffer: Writer.Buffer(Writer.default_window_log) = undefined;
+    var buffer: Writer.Buffer(.@"1", Writer.default_window_log) = undefined;
     var fixed_in: Io.Reader = .fixed(source);
     const consumed = try Writer.streamAll(
+        .@"1",
         Writer.default_window_log,
         &fixed_in,
         &fw,
@@ -3212,8 +3217,8 @@ fn fuzzEncodeCorruption(_: void, smith: *Smith) anyerror!void {
 /// (the chunking is the machinery target's business). Returns its length.
 fn streamFrame(source: []const u8, out: []u8) !usize {
     var fw: Io.Writer = .fixed(out);
-    var buffer: Writer.Buffer(Writer.default_window_log) = undefined;
-    var w: Writer = .init(Writer.default_window_log, &fw, &buffer, .{});
+    var buffer: Writer.Buffer(.@"1", Writer.default_window_log) = undefined;
+    var w: Writer = .init(.@"1", Writer.default_window_log, &fw, &buffer, .{});
     try w.writer.writeAll(source);
     try w.finish();
     return fw.end;
@@ -3487,8 +3492,8 @@ fn fuzzWriterMachinery(_: void, smith: *Smith) anyerror!void {
 fn machineryCase(comptime window_log: usize, smith: *Smith) !void {
     var out: [machinery_out_max]u8 = undefined;
     var fw: Io.Writer = .fixed(&out);
-    var buffer: Writer.Buffer(window_log) = undefined;
-    var w: Writer = .init(window_log, &fw, &buffer, .{});
+    var buffer: Writer.Buffer(.@"1", window_log) = undefined;
+    var w: Writer = .init(.@"1", window_log, &fw, &buffer, .{});
 
     var model: [machinery_max]u8 = undefined;
     var model_len: usize = 0;
@@ -3615,7 +3620,7 @@ fn expectFrameBoundary(frame_bytes: []const u8, expected: []const u8) !void {
 /// write after `finish` — every one reports `error.WriteFailed`, and no false
 /// success.
 fn writerPoison(smith: *Smith) !void {
-    var buffer: Writer.Buffer(10) = undefined;
+    var buffer: Writer.Buffer(.@"1", 10) = undefined;
     switch (rangeAtMost(smith, 0, 2)) {
         // The sink fills mid-frame: the buffered block's emission fails and
         // `finish` reports it — twice, never a false success — and the writer
@@ -3623,7 +3628,7 @@ fn writerPoison(smith: *Smith) !void {
         0 => {
             var out: [8]u8 = undefined;
             var fw: Io.Writer = .fixed(&out);
-            var w: Writer = .init(10, &fw, &buffer, .{});
+            var w: Writer = .init(.@"1", 10, &fw, &buffer, .{});
             try w.writer.writeAll(repeat.repeatString("a", 512));
             try testing.expectError(error.WriteFailed, w.finish());
             try testing.expectError(error.WriteFailed, w.finish());
@@ -3636,7 +3641,7 @@ fn writerPoison(smith: *Smith) !void {
         1 => {
             var out: [256]u8 = undefined;
             var fw: Io.Writer = .fixed(&out);
-            var w: Writer = .init(10, &fw, &buffer, .{});
+            var w: Writer = .init(.@"1", 10, &fw, &buffer, .{});
             try w.writer.writeAll("hello, zstd");
             try w.finish();
             const complete = fw.end;
@@ -3650,7 +3655,7 @@ fn writerPoison(smith: *Smith) !void {
         else => {
             var out: [64]u8 = undefined;
             var fw: Io.Writer = .fixed(&out);
-            var w: Writer = .init(10, &fw, &buffer, .{});
+            var w: Writer = .init(.@"1", 10, &fw, &buffer, .{});
             try w.finish();
             const complete = fw.end;
             try testing.expectError(error.WriteFailed, w.writer.writeAll("late"));

@@ -118,18 +118,29 @@ sequence_repeat_valid: std.EnumSet(sequences.Alphabet),
 /// which the level's parameters are sized from. `content.len` for a raw
 /// dictionary, which has no file around it.
 source_len: usize,
-/// The C's CDict match table (`match_compress.DictTable`): the content's
-/// positions, filled once here the way `ZSTD_fillHashTableForCDict` fills a
-/// `ZSTD_CDict`'s — so a frame that compresses against this dictionary never
-/// re-hashes it. Empty (no entries) for a dictionary with no content. The
-/// level-1 finder's table; the level-3 one is `match_dfast`.
-match: match_compress.DictTable,
-/// The C's CDict match tables for the level-3 finder
+/// The C's CDict match table for level 1's fast finder
+/// (`match_compress.DictTable`): the content's positions, filled once here
+/// the way `ZSTD_fillHashTableForCDict` fills a `ZSTD_CDict`'s — so a frame
+/// that compresses against this dictionary never re-hashes it. Zeroed (no
+/// live entries) for a dictionary with no content.
+match: match_compress.DictTable(match_compress.dict_table_entries_max),
+/// Level 2's fast CDict table: the same fill at level 2's parameters, whose
+/// default-row dictionary class reaches `hashLog` 16 (level 1's caps at 15).
+match_level2: match_compress.DictTable(match_compress.level2_dict_table_entries_max),
+/// The C's CDict match tables for level 3's dfast finder
 /// (`dfast_compress.DictTables`, filled by
 /// `ZSTD_fillDoubleHashTableForCDict`): the long and small tables, both
-/// tagged. A frame at level 3 looks up (attach) or copies (copy path) these
-/// instead of `match`'s.
-match_dfast: dfast_compress.DictTables,
+/// tagged. The level-3 rows' widest widths are 17 and 16.
+match_dfast: dfast_compress.DictTables(
+    dfast_compress.long_table_entries_max,
+    dfast_compress.small_table_entries_max,
+),
+/// Level 2's dfast CDict tables: a level-2 CDict is dfast only when its file
+/// length lands in the <= 256-KiB dictionary class, whose row is H14/C14.
+match_dfast_level2: dfast_compress.DictTables(
+    dfast_compress.level2_dict_long_entries_max,
+    dfast_compress.level2_dict_small_entries_max,
+),
 /// `§5` — "The rest of the dictionary is its content. The content acts as a
 /// 'past' in front of data to be compressed or decompressed, so it can be
 /// referenced in sequence commands." Borrowed from the caller's bytes.
@@ -148,6 +159,15 @@ content: []const u8,
 /// Errors are `ParseError`'s: a malformed piece fails with its own name,
 /// raised before any table is handed out.
 pub fn parse(source: []const u8) ParseError!Dictionary {
+    var dictionary: Dictionary = undefined;
+    try parseInto(source, &dictionary);
+    return dictionary;
+}
+
+/// `parse`'s body, filling `dictionary` in place: the value is over a
+/// megabyte, so the work runs behind a pointer and only the wrapper holds the
+/// return slot.
+fn parseInto(source: []const u8, dictionary: *Dictionary) ParseError!void {
     if (source.len < magic_len) return error.Truncated;
     if (common.readInt(u32, source[0..magic_len]) != magic) return error.BadDictionaryMagic;
     if (source.len < magic_len + id_len) return error.Truncated;
@@ -166,22 +186,14 @@ pub fn parse(source: []const u8) ParseError!Dictionary {
     // breaks).
     const tree = huff0.readTree(source[cursor..]) catch return error.MalformedHuffmanWeights;
     cursor += tree.bytes_consumed;
-    var dictionary: Dictionary = .{
-        .id = id,
-        .has_entropy = true,
-        .literals_tree = tree,
-        .literals_table = huff0.buildTable(&tree),
-        .literals_table_compress = huff0_compress.tableOfTree(&tree),
-        .literals_repeat_valid = literalsPromoted(&tree),
-        .sequence_tables = undefined,
-        .sequence_tables_compress = undefined,
-        .sequence_repeat_valid = .empty,
-        .repeat_offsets = undefined,
-        .content = undefined,
-        .match_dfast = undefined,
-        .source_len = source.len,
-        .match = undefined,
-    };
+    dictionary.id = id;
+    dictionary.has_entropy = true;
+    dictionary.literals_tree = tree;
+    dictionary.literals_table = huff0.buildTable(&tree);
+    dictionary.literals_table_compress = huff0_compress.tableOfTree(&tree);
+    dictionary.literals_repeat_valid = literalsPromoted(&tree);
+    dictionary.sequence_repeat_valid = .empty;
+    dictionary.source_len = source.len;
     // The three FSE descriptions, in §5's order. Their normalized counts
     // build both directions' tables; the promotion needs the content size
     // for the offsets rule, so it waits until the repcode bytes have named
@@ -225,9 +237,14 @@ pub fn parse(source: []const u8) ParseError!Dictionary {
             dictionary.sequence_repeat_valid.insert(alphabet);
         }
     }
-    match_compress.fillDictTable(&dictionary.match, content, dictionary.matchParams(1));
-    dfast_compress.fillDictTables(&dictionary.match_dfast, content, dictionary.matchParams(3));
-    return dictionary;
+    dictionary.match.fill(content, dictionary.matchParams(1));
+    const params2 = dictionary.matchParams(2);
+    if (params2.strategy == .fast) {
+        dictionary.match_level2.fill(content, params2);
+    } else {
+        dictionary.match_dfast_level2.fill(content, params2);
+    }
+    dictionary.match_dfast.fill(content, dictionary.matchParams(3));
 }
 
 /// The dictionary's own parameters for a level (the C's CDict cParams),
@@ -235,6 +252,28 @@ pub fn parse(source: []const u8) ParseError!Dictionary {
 /// (`ZSTD_resetCCtx_byAttachingCDict` / `..._byCopyingCDict`).
 pub fn matchParams(self: *const Dictionary, level: u8) match_compress.DictParams {
     return match_compress.dictParams(level, self.source_len);
+}
+
+/// The fast CDict table view for `level` (1 or 2; a level-2 dictionary uses
+/// it only when its parameters' strategy is fast).
+pub fn fastView(self: *const Dictionary, level: u8) match_compress.DictView {
+    return switch (level) {
+        1 => self.match.view(),
+        2 => self.match_level2.view(),
+        3 => unreachable,
+        else => unreachable,
+    };
+}
+
+/// The dfast CDict table view for `level` (2 or 3; a level-2 dictionary uses
+/// it only when its parameters' strategy is dfast).
+pub fn dfastView(self: *const Dictionary, level: u8) dfast_compress.DictView {
+    return switch (level) {
+        2 => self.match_dfast_level2.view(),
+        3 => self.match_dfast.view(),
+        1 => unreachable,
+        else => unreachable,
+    };
 }
 
 /// `ZSTD_loadCEntropy`'s literals promotion (`zstd_compress.c:5071-5079`):
@@ -308,25 +347,28 @@ fn offcodeMax(content_len: usize) u16 {
 /// enforced (the references accept shorter content too). The value borrows
 /// `content`.
 pub fn initRaw(content: []const u8) Dictionary {
-    var dictionary: Dictionary = .{
-        .id = 0,
-        .has_entropy = false,
-        .literals_tree = undefined,
-        .literals_table = undefined,
-        .literals_table_compress = undefined,
-        .literals_repeat_valid = false,
-        .sequence_tables = undefined,
-        .sequence_tables_compress = undefined,
-        .sequence_repeat_valid = .empty,
-        .repeat_offsets = sequences.repeat_offsets_start,
-        .content = content,
-        .source_len = content.len,
-        .match = undefined,
-        .match_dfast = undefined,
-    };
-    match_compress.fillDictTable(&dictionary.match, content, dictionary.matchParams(1));
-    dfast_compress.fillDictTables(&dictionary.match_dfast, content, dictionary.matchParams(3));
+    var dictionary: Dictionary = undefined;
+    initRawInto(content, &dictionary);
     return dictionary;
+}
+
+/// `initRaw`'s body, filling `dictionary` in place (see `parseInto`).
+fn initRawInto(content: []const u8, dictionary: *Dictionary) void {
+    dictionary.id = 0;
+    dictionary.has_entropy = false;
+    dictionary.literals_repeat_valid = false;
+    dictionary.sequence_repeat_valid = .empty;
+    dictionary.repeat_offsets = sequences.repeat_offsets_start;
+    dictionary.content = content;
+    dictionary.source_len = content.len;
+    dictionary.match.fill(content, dictionary.matchParams(1));
+    const params2 = dictionary.matchParams(2);
+    if (params2.strategy == .fast) {
+        dictionary.match_level2.fill(content, params2);
+    } else {
+        dictionary.match_dfast_level2.fill(content, params2);
+    }
+    dictionary.match_dfast.fill(content, dictionary.matchParams(3));
 }
 
 // ---------------------------------------------------------------------------
@@ -486,15 +528,16 @@ test "initRaw is infallible, format-free, and seeds the defaults" {
 }
 
 test "the value's size is the documented tables, no heap" {
-    // The README documents the value's size ("about 910 KiB"): the literals
+    // The README documents the value's size ("about 1.3 MiB"): the literals
     // tree and decode table, the three fused sequences tables, the repcodes,
     // the content slice, the encode side's entropy tables
     // (`ZSTD_loadCEntropy`), and the CDict match tables the encoder looks up
-    // (`ZSTD_fillHashTableForCDict` for level 1, the long+small pair of
-    // `ZSTD_fillDoubleHashTableForCDict` for level 3) — the tables the C
-    // keeps in a `ZSTD_CDict` rather than a frame. This pins the figure the
+    // (`ZSTD_fillHashTableForCDict` for level 1's fast table and level 2's
+    // wider one, the long+small pair of `ZSTD_fillDoubleHashTableForCDict`
+    // for level 2's dfast band and level 3) — the tables the C keeps in a
+    // `ZSTD_CDict` per level rather than a frame. This pins the figure the
     // README quotes, so a table type that grows fails here.
-    try testing.expectEqual(@as(usize, 947_824), @sizeOf(Dictionary));
+    try testing.expectEqual(@as(usize, 1_341_048), @sizeOf(Dictionary));
 }
 
 test "parse reads a dictionary the decoder's own parsers built" {

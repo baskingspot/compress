@@ -7,6 +7,16 @@
 
 const internal = @import("../internal/root.zig");
 
+/// The C's `ZSTD_strategy` values the landed finders implement: the finder,
+/// splitter, and sequences heuristic select their behavior by strategy, not
+/// by level (level 2 crosses over between
+/// the two by size class, and a dictionary's CDict parameters carry the
+/// strategy too).
+pub const Strategy = enum(u8) {
+    fast = 1,
+    dfast = 2,
+};
+
 /// Reads an integer from memory with bit count specified by T.
 /// The bit count of T must be evenly divisible by 8.
 /// This function cannot fail and cannot cause undefined behavior.

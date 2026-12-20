@@ -39,11 +39,11 @@ pub const snappy = @import("snappy/root.zig");
 /// buffers, no heap allocation. API: `src/zlib/README.md`. Format:
 /// docs/specs/rfc1950-zlib.txt.
 pub const zlib = @import("zlib/root.zig");
-/// zstd (RFC 8878): one-shot `encode.compress` and `decode.decompress`, and
-/// the streaming `Reader` and `Writer`, with XXH64 frame checksum
-/// verification and dictionaries (`zstd.Dictionary`, §5). Caller-owned
-/// buffers, no heap allocation. API: `src/zstd/README.md`. Format:
-/// docs/specs/rfc8878-zstd.txt.
+/// zstd (RFC 8878): one-shot `encode.compress` (levels 1-3) and
+/// `decode.decompress`, and the streaming `Reader` and `Writer`, with XXH64
+/// frame checksum verification and dictionaries (`zstd.Dictionary`, §5).
+/// Caller-owned buffers; only the `*Alloc` pumps allocate, for the call.
+/// API: `src/zstd/README.md`. Format: docs/specs/rfc8878-zstd.txt.
 pub const zstd = @import("zstd/root.zig");
 
 test {
@@ -80,6 +80,13 @@ test {
     _ = zlib.Reader.streamAll;
     _ = zlib.Writer.streamAll;
     _ = zstd.encode.Options;
+    _ = zstd.encode.Level;
+    _ = zstd.encode.Buffer;
+    _ = zstd.encode.compressBuffered;
+    _ = zstd.encode.compressAlloc;
+    _ = zstd.Writer.Buffer;
+    _ = zstd.Writer.defaultWindowLog;
+    _ = zstd.Writer.streamAllAlloc;
     _ = zstd.decode.max_block_size;
     _ = zstd.decode.decompress;
     _ = zstd.Reader.streamAll;

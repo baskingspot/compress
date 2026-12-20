@@ -21,7 +21,7 @@ const max_output = 8 << 20;
 
 var input: [max_input]u8 = undefined;
 var output: [max_output]u8 = undefined;
-var zstd_buffer: compress.zstd.encode.Buffer = undefined;
+var zstd_buffer: compress.zstd.encode.Buffer(.@"3") = undefined;
 
 export fn inputPtr() [*]u8 {
     return &input;
@@ -75,6 +75,7 @@ export fn encode(codec: u32, level: u32, source_len: u32) i32 {
         4 => blk: {
             const lvl: compress.zstd.encode.Level = if (levelOf(level) == 3) .@"3" else .@"1";
             break :blk compress.zstd.encode.compressBuffered(
+                .@"3",
                 source,
                 &output,
                 &zstd_buffer,
