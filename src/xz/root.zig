@@ -20,6 +20,7 @@ test {
     _ = @import("crc64.zig");
     _ = decode;
     _ = @import("frame.zig");
+    _ = @import("fuzz.zig");
     _ = @import("golden.zig");
     _ = @import("lzma.zig");
     _ = @import("lzma2.zig");
