@@ -3,9 +3,12 @@
 //! / `ZSTD_compressBlock_btopt`): the binary-tree match list, the 8-bit
 //! fixed-point price model, and the HC3 table for `minMatch == 3`.
 //!
-//! Levels 11 and 12 run `btopt` only in the <= 16-KiB size class (the other
-//! classes stay on lazy2 and btlazy2), so the parser's no-dictionary path is
-//! the one wired in; a dictionary at levels 4-12 is refused before a frame
+//! Levels 11-15 run an optimal-parser class in some size class: `btopt`
+//! (`optLevel` 0) in the <= 16-KiB class of levels 11-12 and in the
+//! <= 256-KiB / <= 128-KiB classes of levels 13-15, and `btultra` (`optLevel`
+//! 2: fractional weights, no long-offset handicap, extra literal lookahead)
+//! in the <= 16-KiB class of levels 13-15. The parser's no-dictionary path is
+//! the one wired in; a dictionary at levels 4-15 is refused before a frame
 //! starts (`encode.Error.DictionaryUnsupported`). The opt state (the two
 //! 4099-entry match and price tables plus the four frequency tables) and the
 //! HC3 table live in the caller's level-capacity buffer, like the C's
@@ -68,9 +71,11 @@ const window_start_index: u32 = 2;
 /// `ZSTD_hash3`'s prime (`zstd_compress_internal.h:920`).
 const prime3bytes: u32 = 506832829;
 
-/// The HC3 table's largest live width at the levels that run `btopt`: the
-/// <= 16-KiB class's `windowLog` 14, `MIN(ZSTD_HASHLOG3_MAX, windowLog)`.
-pub const hash3_entries_max: usize = 1 << 14;
+/// `ZSTD_HASHLOG3_MAX` (`zstd_compress.c:55-56`): the HC3 table's widest
+/// live width, `min(17, windowLog)`. The buffered level capacity decides
+/// how much of it a `Buffer` stores: 1 << 14 for levels 11-13 (their rows
+/// reach minMatch 3 only in the <= 16-KiB class), 1 << 17 from level 14.
+pub const hash3_entries_max: usize = 1 << 17;
 
 /// `LL_bits` (`zstd_internal.h:119-124`): the literal-length code's extra
 /// bits.
@@ -160,9 +165,8 @@ pub const State = struct {
     match_length_sum_base_price: u32,
     off_code_sum_base_price: u32,
     price_type: PriceType,
-    /// `ms->hashTable3`: the 3-byte hash table (`minMatch == 3` only).
-    hash3_table: [hash3_entries_max]u32,
-    /// `ms->hashLog3`: the table's live width; 0 when unused.
+    /// `ms->hashLog3`: the HC3 table's live width; 0 when unused. The table
+    /// itself lives in the caller's level-capacity buffer.
     hash_log3: u6,
     /// `ms->nextToUpdate`, `ms->window.lowLimit`, `ms->window.dictLimit` in
     /// the slice's virtual indices (`position + 2`).
@@ -172,14 +176,15 @@ pub const State = struct {
 
     /// Rebase the state on a slice slide of `slide` bytes: the C's
     /// `ZSTD_reduceIndex` tail and `ZSTD_window_correctOverflow`
-    /// (`zstd_compress.c:4526-4541`).
-    pub fn rebase(state: *State, slide: usize) void {
+    /// (`zstd_compress.c:4526-4541`). `hash3_table` is the HC3 storage the
+    /// buffer lent the parser.
+    pub fn rebase(state: *State, hash3_table: []u32, slide: usize) void {
         const drop: u32 = @intCast(slide);
         const threshold: u32 = drop + window_start_index;
         if (state.hash_log3 > 0) {
             const live: usize = @as(usize, 1) << @intCast(state.hash_log3);
-            assert(live <= state.hash3_table.len);
-            for (state.hash3_table[0..live]) |*entry| {
+            assert(live <= hash3_table.len);
+            for (hash3_table[0..live]) |*entry| {
                 entry.* = if (entry.* < threshold) 0 else entry.* - drop;
             }
         }
@@ -202,9 +207,9 @@ pub const State = struct {
 };
 
 /// Reset the per-frame statistics to the C's fresh-context state: no
-/// frequencies collected (`lit_length_sum == 0` marks the first block),
-/// the window at its start index, and the HC3 table zeroed.
-pub fn init(state: *State) void {
+/// frequencies collected (`lit_length_sum == 0` marks the first block), the
+/// window at its start index, and the caller-supplied HC3 table zeroed.
+pub fn init(state: *State, hash3_table: []u32) void {
     state.lit_freq = @splat(0);
     state.lit_length_freq = @splat(0);
     state.match_length_freq = @splat(0);
@@ -222,7 +227,7 @@ pub fn init(state: *State) void {
     state.next_to_update = window_start_index;
     state.low_limit_v = window_start_index;
     state.dict_limit_v = window_start_index;
-    fastmem.set(u32, &state.hash3_table, 0);
+    fastmem.set(u32, hash3_table, 0);
 }
 
 /// `ZSTD_highbit32` (`bits.h:174`): the index of the highest set bit.
@@ -235,6 +240,24 @@ inline fn highBit(value: u32) u5 {
 /// scale.
 inline fn bitWeight(stat: u32) u32 {
     return @as(u32, highBit(stat +% 1)) * bitcost_multiplier;
+}
+
+/// `ZSTD_fracWeight` (`zstd_opt.c:51-62`): the fractional-bit weight at the
+/// 8-bit price scale, used by the `btultra` parser (`optLevel != 0`).
+inline fn fracWeight(raw_stat: u32) u32 {
+    const stat = raw_stat +% 1;
+    assert(stat != 0);
+    const hb: u5 = highBit(stat);
+    assert(@as(u32, hb) + 8 < 31);
+    const base_weight: u32 = @as(u32, hb) * bitcost_multiplier;
+    const frac_weight: u32 = (stat << 8) >> hb;
+    return base_weight + frac_weight;
+}
+
+/// `WEIGHT(stat, opt)` (`zstd_opt.c:31`): full-bit weights at `optLevel` 0
+/// (`btopt`), fractional weights from 1 on (`btultra`).
+inline fn weight(stat: u32, opt_level: u2) u32 {
+    return if (opt_level != 0) fracWeight(stat) else bitWeight(stat);
 }
 
 /// `ZSTD_LLcode` (`zstd_compress_internal.h:584-596`).
@@ -277,19 +300,19 @@ fn scaleStats(table: []u32, log_target: u6) u32 {
     return downscaleStats(table, highBit(factor), true);
 }
 
-/// `ZSTD_setBasePrices` (`zstd_opt.c:75-82`) at `optLevel` 0.
-fn setBasePrices(state: *State) void {
-    state.lit_sum_base_price = bitWeight(state.lit_sum);
-    state.lit_length_sum_base_price = bitWeight(state.lit_length_sum);
-    state.match_length_sum_base_price = bitWeight(state.match_length_sum);
-    state.off_code_sum_base_price = bitWeight(state.off_code_sum);
+/// `ZSTD_setBasePrices` (`zstd_opt.c:82-89`).
+fn setBasePrices(state: *State, opt_level: u2) void {
+    state.lit_sum_base_price = weight(state.lit_sum, opt_level);
+    state.lit_length_sum_base_price = weight(state.lit_length_sum, opt_level);
+    state.match_length_sum_base_price = weight(state.match_length_sum, opt_level);
+    state.off_code_sum_base_price = weight(state.off_code_sum, opt_level);
 }
 
 /// `ZSTD_rescaleFreqs` (`zstd_opt.c:125-232`) for the no-dictionary path:
 /// the first block seeds literals from the block's histogram and sequence
 /// symbols from the C's base tables (or `price_type = predef` for a source of
 /// at most 8 bytes); later blocks downscale the accumulated statistics.
-fn rescaleFreqs(state: *State, source: []const u8, src_size: usize) void {
+fn rescaleFreqs(state: *State, source: []const u8, src_size: usize, opt_level: u2) void {
     state.price_type = .dynamic;
     if (state.lit_length_sum == 0) {
         if (src_size <= predef_threshold) state.price_type = .predef;
@@ -321,15 +344,16 @@ fn rescaleFreqs(state: *State, source: []const u8, src_size: usize) void {
         state.match_length_sum = scaleStats(&state.match_length_freq, 11);
         state.off_code_sum = scaleStats(&state.off_code_freq, 11);
     }
-    setBasePrices(state);
+    setBasePrices(state, opt_level);
 }
 
-/// `ZSTD_rawLiteralsCost` (`zstd_opt.c:239-264`) at `optLevel` 0.
+/// `ZSTD_rawLiteralsCost` (`zstd_opt.c:267-292`).
 fn rawLiteralsCost(
     state: *const State,
     source: []const u8,
     start: usize,
     lit_length: u32,
+    opt_level: u2,
 ) u32 {
     if (lit_length == 0) return 0;
     if (state.price_type == .predef) {
@@ -339,40 +363,42 @@ fn rawLiteralsCost(
     const lit_price_max = state.lit_sum_base_price -% bitcost_multiplier;
     assert(state.lit_sum_base_price >= bitcost_multiplier);
     for (source[start..][0..lit_length]) |literal| {
-        var lit_price = bitWeight(state.lit_freq[literal]);
+        var lit_price = weight(state.lit_freq[literal], opt_level);
         if (lit_price > lit_price_max) lit_price = lit_price_max;
         price -%= lit_price;
     }
     return price;
 }
 
-/// `ZSTD_litLengthPrice` (`zstd_opt.c:269-293`) at `optLevel` 0.
-fn litLengthPrice(state: *const State, lit_length: u32) u32 {
-    if (state.price_type == .predef) return bitWeight(lit_length);
+/// `ZSTD_litLengthPrice` (`zstd_opt.c:295-316`).
+fn litLengthPrice(state: *const State, lit_length: u32, opt_level: u2) u32 {
+    if (state.price_type == .predef) return weight(lit_length, opt_level);
     if (lit_length == 128 * 1024) {
-        return bitcost_multiplier + litLengthPrice(state, 128 * 1024 - 1);
+        return bitcost_multiplier + litLengthPrice(state, 128 * 1024 - 1, opt_level);
     }
     const code = llCode(lit_length);
     return @as(u32, ll_bits[code]) * bitcost_multiplier +
-        (state.lit_length_sum_base_price -% bitWeight(state.lit_length_freq[code]));
+        (state.lit_length_sum_base_price -% weight(state.lit_length_freq[code], opt_level));
 }
 
-/// `ZSTD_getMatchPrice` (`zstd_opt.c:303-335`) at `optLevel` 0.
-fn getMatchPrice(state: *const State, off_base: u32, match_length: u32) u32 {
+/// `ZSTD_getMatchPrice` (`zstd_opt.c:321-350`): the match's offset and
+/// match-length price; `optLevel < 2` adds the long-offset handicap for
+/// decompression speed, which `btultra` drops.
+fn getMatchPrice(state: *const State, off_base: u32, match_length: u32, opt_level: u2) u32 {
     assert(match_length >= 3);
     const off_code: u32 = highBit(off_base);
     const ml_base = match_length - 3;
     if (state.price_type == .predef) {
-        return bitWeight(ml_base) + (16 + off_code) * bitcost_multiplier;
+        return weight(ml_base, opt_level) + (16 + off_code) * bitcost_multiplier;
     }
     var price: u32 = off_code * bitcost_multiplier +
-        (state.off_code_sum_base_price -% bitWeight(state.off_code_freq[off_code]));
-    if (off_code >= 20) {
+        (state.off_code_sum_base_price -% weight(state.off_code_freq[off_code], opt_level));
+    if (opt_level < 2 and off_code >= 20) {
         price +%= (off_code - 19) * 2 * bitcost_multiplier;
     }
     const code = mlCode(ml_base);
     price +%= @as(u32, ml_bits[code]) * bitcost_multiplier +
-        (state.match_length_sum_base_price -% bitWeight(state.match_length_freq[code]));
+        (state.match_length_sum_base_price -% weight(state.match_length_freq[code], opt_level));
     price +%= bitcost_multiplier / 5;
     return price;
 }
@@ -449,9 +475,14 @@ const Ctx = struct {
     params: Params,
     hash_table: []u32,
     chain_table: []u32,
+    /// The caller's HC3 table (`minMatch == 3` only): 1 << 14 entries for
+    /// the <= 16-KiB class, 1 << 17 for the wider rows.
+    hash3_table: []u32,
     state: *State,
     window_size: u32,
     mls: u3,
+    /// The C's `optLevel`: 0 for `btopt`, 2 for `btultra`.
+    opt_level: u2,
     sufficient_len: u32,
     bt_log: u5,
     bt_mask: u32,
@@ -562,16 +593,16 @@ fn insertAndFindFirstIndexHash3(
 ) u32 {
     const hash_log3 = ctx.state.hash_log3;
     assert(hash_log3 > 0);
-    assert(@as(usize, 1) << @intCast(hash_log3) <= ctx.state.hash3_table.len);
+    assert(@as(usize, 1) << @intCast(hash_log3) <= ctx.hash3_table.len);
     var idx = next_to_update3.*;
     const target: u32 = @intCast(ip_pos + window_start_index);
     const hash = hash3At(ctx.source, ip_pos, hash_log3);
     while (idx < target) : (idx += 1) {
         const pos = idx - window_start_index;
-        ctx.state.hash3_table[hash3At(ctx.source, pos, hash_log3)] = idx;
+        ctx.hash3_table[hash3At(ctx.source, pos, hash_log3)] = idx;
     }
     next_to_update3.* = target;
-    return ctx.state.hash3_table[hash];
+    return ctx.hash3_table[hash];
 }
 
 fn btGetAllMatchesInner(
@@ -807,12 +838,21 @@ fn getAllMatches(
     };
 }
 
-/// The literal-relaxation step at `cur` (`zstd_opt.c:1212-1230`).
+/// `LL_PRICE(l) - LL_PRICE(l - 1)` (`zstd_opt.c:1072`).
+fn llIncPrice(state: *const State, lit_length: u32, opt_level: u2) i32 {
+    return @as(i32, @intCast(litLengthPrice(state, lit_length, opt_level))) -
+        @as(i32, @intCast(litLengthPrice(state, lit_length - 1, opt_level)));
+}
+
+/// The literal-relaxation step at `cur` (`zstd_opt.c:1212-1256`). From
+/// `optLevel` 1 on, a literal replacing a match checks the next position
+/// once more (`btultra`'s extra literal lookahead).
 fn relaxLiteral(
     ctx: *Ctx,
     opt: []Optimal,
     cur: u32,
     ip_pos: usize,
+    last_pos: *u32,
 ) void {
     const litlen = opt[cur - 1].litlen + 1;
     const literal_price: i32 = @intCast(rawLiteralsCost(
@@ -820,19 +860,52 @@ fn relaxLiteral(
         ctx.source,
         ip_pos + cur - 1,
         1,
+        ctx.opt_level,
     ));
-    const ll_price: i32 = @intCast(litLengthPrice(ctx.state, litlen));
-    const ll_prev: i32 = @intCast(litLengthPrice(ctx.state, litlen - 1));
+    const ll_price: i32 = @intCast(litLengthPrice(ctx.state, litlen, ctx.opt_level));
+    const ll_prev: i32 = @intCast(litLengthPrice(ctx.state, litlen - 1, ctx.opt_level));
     const price = opt[cur - 1].price + literal_price + (ll_price - ll_prev);
     assert(price < 1_000_000_000);
     if (price <= opt[cur].price) {
+        const prev_match = opt[cur];
         opt[cur] = opt[cur - 1];
         opt[cur].litlen = litlen;
         opt[cur].price = price;
+        if (ctx.opt_level >= 1 and prev_match.litlen == 0) {
+            const ll_inc_one = llIncPrice(ctx.state, 1, ctx.opt_level);
+            if (ll_inc_one < 0 and ip_pos + cur < ctx.iend) {
+                const next_literal_price: i32 = @intCast(rawLiteralsCost(
+                    ctx.state,
+                    ctx.source,
+                    ip_pos + cur,
+                    1,
+                    ctx.opt_level,
+                ));
+                const with_one_literal = prev_match.price + next_literal_price + ll_inc_one;
+                const with_more_literals = price + next_literal_price +
+                    llIncPrice(ctx.state, litlen + 1, ctx.opt_level);
+                if (with_one_literal < with_more_literals and
+                    with_one_literal < opt[cur + 1].price)
+                {
+                    const prev = cur - prev_match.mlen;
+                    const new_reps = newRep(
+                        opt[prev].rep,
+                        prev_match.off,
+                        opt[prev].litlen == 0,
+                    );
+                    opt[cur + 1] = prev_match;
+                    opt[cur + 1].rep = new_reps;
+                    opt[cur + 1].litlen = 1;
+                    opt[cur + 1].price = with_one_literal;
+                    if (last_pos.* < cur + 1) last_pos.* = cur + 1;
+                }
+            }
+        }
     }
 }
 
-/// The match-price loop at `cur` (`zstd_opt.c:1291-1325`) at `optLevel` 0.
+/// The match-price loop at `cur` (`zstd_opt.c:1291-1340`). Only `btopt`
+/// (`optLevel` 0) breaks early on a worse price.
 fn priceMatchesAt(
     ctx: *Ctx,
     opt: []Optimal,
@@ -851,7 +924,12 @@ fn priceMatchesAt(
         var mlen: u32 = last_ml;
         while (true) {
             const pos = cur + mlen;
-            const price = base_price + @as(i32, @intCast(getMatchPrice(ctx.state, offset, mlen)));
+            const price = base_price + @as(i32, @intCast(getMatchPrice(
+                ctx.state,
+                offset,
+                mlen,
+                ctx.opt_level,
+            )));
             if (pos > last_pos_ptr.* or price < opt[pos].price) {
                 while (last_pos_ptr.* < pos) {
                     last_pos_ptr.* += 1;
@@ -863,7 +941,7 @@ fn priceMatchesAt(
                 opt[pos].litlen = 0;
                 opt[pos].price = price;
             } else {
-                break;
+                if (ctx.opt_level == 0) break;
             }
             if (mlen == start_ml) break;
             mlen -= 1;
@@ -951,7 +1029,7 @@ fn emitShortestPath(
         anchor.* += advance;
         ip_pos = anchor.*;
     }
-    setBasePrices(ctx.state);
+    setBasePrices(ctx.state, ctx.opt_level);
     return ip_pos;
 }
 
@@ -970,7 +1048,7 @@ fn optGeneric(
     var anchor: usize = block_start;
     var ip_pos: usize = block_start;
     if (ip_pos == prefix_start) ip_pos += 1;
-    rescaleFreqs(state, source[block_start..][0..block_size], block_size);
+    rescaleFreqs(state, source[block_start..][0..block_size], block_size, ctx.opt_level);
     var next_to_update3 = state.next_to_update;
     const opt = state.price_table[0..];
     const matches = state.match_table[0..];
@@ -999,7 +1077,7 @@ fn optGeneric(
         opt[0].litlen = litlen;
         opt[0].off = 0;
         opt[0].rep = rep.*;
-        opt[0].price = @intCast(litLengthPrice(state, litlen));
+        opt[0].price = @intCast(litLengthPrice(state, litlen, ctx.opt_level));
         const longest_match = matches[nb_matches - 1].len;
         const max_off_base = matches[nb_matches - 1].off;
         const path: PathStart = blk: {
@@ -1027,12 +1105,17 @@ fn optGeneric(
                 const off_base = matches[match_nb].off;
                 const end = matches[match_nb].len;
                 while (pos <= end) : (pos += 1) {
-                    const match_price: i32 = @intCast(getMatchPrice(state, off_base, pos));
+                    const match_price: i32 = @intCast(getMatchPrice(
+                        state,
+                        off_base,
+                        pos,
+                        ctx.opt_level,
+                    ));
                     opt[pos].mlen = pos;
                     opt[pos].off = off_base;
                     opt[pos].litlen = 0;
                     opt[pos].price = opt[0].price + match_price +
-                        @as(i32, @intCast(litLengthPrice(state, 0)));
+                        @as(i32, @intCast(litLengthPrice(state, 0, ctx.opt_level)));
                 }
             }
             var last_pos: u32 = pos - 1;
@@ -1040,7 +1123,7 @@ fn optGeneric(
             var cur: u32 = 1;
             while (cur <= last_pos) : (cur += 1) {
                 const inr_pos = ip_pos + cur;
-                relaxLiteral(ctx, opt, cur, ip_pos);
+                relaxLiteral(ctx, opt, cur, ip_pos, &last_pos);
                 assert(cur >= opt[cur].mlen);
                 if (opt[cur].litlen == 0) {
                     const prev = cur - opt[cur].mlen;
@@ -1052,13 +1135,15 @@ fn optGeneric(
                 }
                 if (inr_pos > iend - 8) continue;
                 if (cur == last_pos) break;
-                if (opt[cur + 1].price <= opt[cur].price + (bitcost_multiplier / 2)) {
+                if (ctx.opt_level == 0 and
+                    opt[cur + 1].price <= opt[cur].price + (bitcost_multiplier / 2))
+                {
                     continue;
                 }
                 assert(opt[cur].price >= 0);
                 const cur_ll0 = opt[cur].litlen == 0;
                 const base_price = opt[cur].price +
-                    @as(i32, @intCast(litLengthPrice(state, 0)));
+                    @as(i32, @intCast(litLengthPrice(state, 0, ctx.opt_level)));
                 nb_matches = getAllMatches(
                     ctx,
                     matches,
@@ -1119,11 +1204,11 @@ fn optGeneric(
     store.appendTrailing(source, anchor, iend);
 }
 
-/// Scan one block with the optimal parser (`ZSTD_compressBlock_btopt`,
-/// `zstd_opt.c:1448-1455` → `ZSTD_compressBlock_opt0`). `hash_table`,
-/// `chain_table`, and the `state`'s HC3 table are the frame's tables: the
-/// block layer sizes them from the frame parameters and zeroes them at frame
-/// start.
+/// Scan one block with the optimal parser (`ZSTD_compressBlock_btopt` /
+/// `ZSTD_compressBlock_btultra`, `zstd_opt.c:1446-1460,1509-1515`): `optLevel`
+/// 0 for `btopt`, 2 for `btultra`. `hash_table`, `chain_table`, and
+/// `hash3_table` are the frame's tables: the block layer sizes them from the
+/// frame parameters and zeroes them at frame start.
 pub fn find(
     source: []const u8,
     block_start: usize,
@@ -1131,6 +1216,7 @@ pub fn find(
     params: Params,
     hash_table: []u32,
     chain_table: []u32,
+    hash3_table: []u32,
     state: *State,
     rep: *[3]u32,
     store: *Store,
@@ -1159,18 +1245,22 @@ pub fn find(
     else
         0;
     if (hash_log3 > 0) {
-        assert(@as(usize, 1) << @intCast(hash_log3) <= state.hash3_table.len);
+        assert(@as(usize, 1) << @intCast(hash_log3) <= hash3_table.len);
     }
     state.hash_log3 = hash_log3;
+    const opt_level: u2 = if (@backingInt(params.strategy) >=
+        @backingInt(Strategy.btultra)) 2 else 0;
     var ctx: Ctx = .{
         .source = source,
         .iend = iend,
         .params = params,
         .hash_table = hash_table,
         .chain_table = chain_table,
+        .hash3_table = hash3_table,
         .state = state,
         .window_size = window_size,
         .mls = mls,
+        .opt_level = opt_level,
         .sufficient_len = @intCast(@min(@as(usize, params.target_length), opt_num - 1)),
         .bt_log = @intCast(params.chain_log - 1),
         .bt_mask = (@as(u32, 1) << @intCast(params.chain_log - 1)) - 1,
@@ -1193,6 +1283,13 @@ test "the price model reproduces the C's fixed-point weights" {
     try testing.expectEqual(@as(u32, 512), bitWeight(3));
     try testing.expectEqual(@as(u32, 768), bitWeight(7));
     try testing.expectEqual(@as(u32, 2048), bitWeight(255));
+    // `ZSTD_fracWeight` (`zstd_opt.c:51-62`): `highbit(stat + 1) * 256 +
+    // ((stat + 1) << 8) >> highbit(stat + 1)`.
+    try testing.expectEqual(@as(u32, 256), fracWeight(0));
+    try testing.expectEqual(@as(u32, 512), fracWeight(1));
+    try testing.expectEqual(@as(u32, 768), fracWeight(3));
+    try testing.expectEqual(@as(u32, 1024), fracWeight(7));
+    try testing.expectEqual(@as(u32, 2304), fracWeight(255));
     // `ZSTD_LLcode` and `ZSTD_MLcode` (`zstd_compress_internal.h:584-613`).
     try testing.expectEqual(@as(u32, 0), llCode(0));
     try testing.expectEqual(@as(u32, 16), llCode(16));
@@ -1206,25 +1303,26 @@ test "the price model reproduces the C's fixed-point weights" {
 
 test "the price model's predef and dynamic paths match the C" {
     var state: State = undefined;
-    init(&state);
+    var hash3: [1 << 14]u32 = @splat(0);
+    init(&state, &hash3);
     // A source of at most 8 bytes sets `price_type = predef`
     // (`ZSTD_PREDEF_THRESHOLD`, `zstd_opt.c:23,140-143`): literal length
     // price is `WEIGHT(litLength)` and a match is
     // `WEIGHT(mlBase) + (16 + offCode) * 256`.
-    rescaleFreqs(&state, "aaaaab", 6);
+    rescaleFreqs(&state, "aaaaab", 6, 0);
     try testing.expectEqual(PriceType.predef, state.price_type);
-    try testing.expectEqual(@as(u32, 512), litLengthPrice(&state, 4));
+    try testing.expectEqual(@as(u32, 512), litLengthPrice(&state, 4, 0));
     // offBase 2 -> offCode 1; matchLength 5 -> mlBase 2 -> WEIGHT(2) = 256;
     // (16 + 1) * 256 = 4352; total 4608.
-    try testing.expectEqual(@as(u32, 4608), getMatchPrice(&state, 2, 5));
+    try testing.expectEqual(@as(u32, 4608), getMatchPrice(&state, 2, 5, 0));
 
     // A longer source seeds the literal histogram and the base LL/ML/OF
     // tables (`zstd_opt.c:180-220`). Ten 'a's: litFreq['a'] = 1, litSum = 1.
     // A fresh state is the first-block case; the state above already holds
     // the predef block's base tables, which would take the downscale branch.
-    init(&state);
+    init(&state, &hash3);
     const dynamic_source = "aaaaaaaaaa";
-    rescaleFreqs(&state, dynamic_source, 10);
+    rescaleFreqs(&state, dynamic_source, 10, 0);
     try testing.expectEqual(PriceType.dynamic, state.price_type);
     try testing.expectEqual(@as(u32, 1), state.lit_sum);
     try testing.expectEqual(@as(u32, 40), state.lit_length_sum);
@@ -1233,17 +1331,26 @@ test "the price model's predef and dynamic paths match the C" {
     try testing.expectEqual(@as(u32, 256), state.lit_sum_base_price);
     try testing.expectEqual(@as(u32, 1280), state.lit_length_sum_base_price);
     // LL code 0 carries 4 base counts, so LL(0) = 0 + 1280 - 512 = 768.
-    try testing.expectEqual(@as(u32, 768), litLengthPrice(&state, 0));
+    try testing.expectEqual(@as(u32, 768), litLengthPrice(&state, 0, 0));
     // LL code 16 carries 1 base count and 1 extra bit: 256 + 1280 - 256.
-    try testing.expectEqual(@as(u32, 1280), litLengthPrice(&state, 16));
+    try testing.expectEqual(@as(u32, 1280), litLengthPrice(&state, 16, 0));
     // One literal 'a': the clamped-to-zero literal price leaves
     // litSumBasePrice * 1 = 256.
-    try testing.expectEqual(@as(u32, 256), rawLiteralsCost(&state, dynamic_source, 0, 1));
+    try testing.expectEqual(@as(u32, 256), rawLiteralsCost(&state, dynamic_source, 0, 1, 0));
     // offBase 4 -> offCode 2; matchLength 3 -> mlBase 0.
     // offset: 2*256 + 1280 - WEIGHT(offCodeFreq[2] = 1) = 1536;
     // length: 0 + 1280 - WEIGHT(matchLengthFreq[0] = 1) = 1024;
     // plus BITCOST_MULTIPLIER / 5 = 51 -> 2611.
-    try testing.expectEqual(@as(u32, 2611), getMatchPrice(&state, 4, 3));
+    try testing.expectEqual(@as(u32, 2611), getMatchPrice(&state, 4, 3, 0));
+    // The same distribution at `btultra`'s optLevel 2: fractional weights.
+    // litSumBasePrice = fracWeight(1) = 768; litLengthSumBasePrice =
+    // fracWeight(40); matchLengthSumBasePrice = fracWeight(53);
+    // offCodeSumBasePrice = fracWeight(53). The predef path's WEIGHT(4) is
+    // fracWeight(4) = highbit(5)*256 + (5<<8)>>2 = 512 + 320 = 832.
+    init(&state, &hash3);
+    rescaleFreqs(&state, "aaaaab", 6, 2);
+    try testing.expectEqual(@as(u32, 832), litLengthPrice(&state, 4, 2));
+    try testing.expectEqual(@as(u32, 4352 + 640), getMatchPrice(&state, 2, 5, 2));
 }
 
 test "the HC3 finder finds a 3-byte match at minMatch 3" {
@@ -1266,7 +1373,8 @@ test "the HC3 finder finds a 3-byte match at minMatch 3" {
     try testing.expectEqual(Strategy.btopt, params.strategy);
     try testing.expectEqual(@as(u3, 3), params.mls);
     var state: State = undefined;
-    init(&state);
+    var hash3: [1 << 14]u32 = @splat(0);
+    init(&state, &hash3);
     state.hash_log3 = @intCast(@min(17, @as(u7, params.window_log)));
     var long_table: [1 << 14]u32 = @splat(0);
     var chain_table: [1 << 15]u32 = @splat(0);
@@ -1278,9 +1386,11 @@ test "the HC3 finder finds a 3-byte match at minMatch 3" {
         .params = params,
         .hash_table = long_table[0..hash_len],
         .chain_table = chain_table[0..chain_len],
+        .hash3_table = &hash3,
         .state = &state,
         .window_size = @as(u32, 1) << @intCast(params.window_log),
         .mls = 3,
+        .opt_level = 0,
         .sufficient_len = 24,
         .bt_log = @intCast(params.chain_log - 1),
         .bt_mask = (@as(u32, 1) << @intCast(params.chain_log - 1)) - 1,
@@ -1303,7 +1413,7 @@ test "the HC3 finder finds a 3-byte match at minMatch 3" {
     try testing.expectEqual(@as(u32, 3), matches[0].len);
 }
 
-test "levels 11 and 12 select the recorded clevels rows by size class" {
+test "levels 11 through 15 select the recorded clevels rows by size class" {
     // The four `clevels.h` rows and `ZSTD_adjustCParams_internal`'s shrink
     // and clamp order, recorded from the pinned CLI's
     // `zstd --show-default-cparams -N FILE` at the class boundaries.
@@ -1325,6 +1435,30 @@ test "levels 11 and 12 select the recorded clevels rows by size class" {
         .{ 12, 131073, 18, 19, 19, 7, 4, 12, .btlazy2 },
         .{ 12, 262144, 18, 19, 19, 7, 4, 12, .btlazy2 },
         .{ 12, 262145, 19, 19, 20, 6, 5, 32, .lazy2 },
+        // Level 13.
+        .{ 13, 100, 10, 8, 8, 5, 3, 32, .btultra },
+        .{ 13, 16384, 14, 15, 14, 5, 3, 32, .btultra },
+        .{ 13, 16385, 15, 16, 16, 3, 4, 12, .btopt },
+        .{ 13, 131072, 17, 18, 17, 3, 4, 12, .btopt },
+        .{ 13, 131073, 18, 18, 19, 4, 4, 16, .btopt },
+        .{ 13, 262144, 18, 18, 19, 4, 4, 16, .btopt },
+        .{ 13, 262145, 19, 20, 20, 4, 5, 32, .btlazy2 },
+        // Level 14.
+        .{ 14, 100, 10, 8, 8, 6, 3, 64, .btultra },
+        .{ 14, 16384, 14, 15, 15, 6, 3, 64, .btultra },
+        .{ 14, 16385, 15, 16, 16, 4, 3, 32, .btopt },
+        .{ 14, 131072, 17, 18, 17, 4, 3, 32, .btopt },
+        .{ 14, 131073, 18, 18, 19, 4, 3, 32, .btopt },
+        .{ 14, 262144, 18, 18, 19, 4, 3, 32, .btopt },
+        .{ 14, 262145, 19, 20, 20, 5, 5, 32, .btlazy2 },
+        // Level 15.
+        .{ 15, 100, 10, 8, 8, 7, 3, 256, .btultra },
+        .{ 15, 16384, 14, 15, 15, 7, 3, 256, .btultra },
+        .{ 15, 16385, 15, 16, 16, 6, 3, 256, .btopt },
+        .{ 15, 131072, 17, 18, 17, 6, 3, 256, .btopt },
+        .{ 15, 131073, 18, 18, 19, 6, 3, 128, .btopt },
+        .{ 15, 262144, 18, 18, 19, 6, 3, 128, .btopt },
+        .{ 15, 262145, 19, 20, 20, 6, 5, 32, .btlazy2 },
     };
     for (cases) |case| {
         const params: Params = .forSource(case[0], case[1]);
@@ -1349,4 +1483,18 @@ test "levels 11 and 12 select the recorded clevels rows by size class" {
     try testing.expectEqual(@as(u6, 22), streaming12.chain_log);
     try testing.expectEqual(@as(u6, 23), streaming12.hash_log);
     try testing.expectEqual(Strategy.lazy2, streaming12.strategy);
+    // Levels 13-15 stream with the default row's btlazy2 class: C22/H22,
+    // C22/H23, and C23/H23 at windowLog 22.
+    const streaming13 = match_compress.forStreaming(13, 22);
+    try testing.expectEqual(@as(u6, 22), streaming13.chain_log);
+    try testing.expectEqual(@as(u6, 22), streaming13.hash_log);
+    try testing.expectEqual(Strategy.btlazy2, streaming13.strategy);
+    const streaming14 = match_compress.forStreaming(14, 22);
+    try testing.expectEqual(@as(u6, 22), streaming14.chain_log);
+    try testing.expectEqual(@as(u6, 23), streaming14.hash_log);
+    try testing.expectEqual(Strategy.btlazy2, streaming14.strategy);
+    const streaming15 = match_compress.forStreaming(15, 22);
+    try testing.expectEqual(@as(u6, 23), streaming15.chain_log);
+    try testing.expectEqual(@as(u6, 23), streaming15.hash_log);
+    try testing.expectEqual(Strategy.btlazy2, streaming15.strategy);
 }

@@ -175,16 +175,12 @@ const NodeTable = struct {
     const start_node: u32 = symbol_count_max + 1;
 };
 
-/// Build the Huffman table a histogram implies (`HUF_buildCTable_wksp`,
-/// `huf_compress.c:723-757`): sort by decreasing count, merge into a tree,
-/// cap the depth at the C's `HUF_optimalTableLog` guess, and assign the codes.
-///
-/// `source_len` is the histogram's total, which sets the depth cap
-/// (`FSE_optimalTableLog_internal(11, srcLen, maxSymbol, 1)`).
-pub fn buildTable(histogram: *const Histogram, source_len: u32) Error!Table {
-    assert(source_len >= 2);
+/// Build the Huffman table a histogram implies at a given depth cap
+/// (`HUF_buildCTable_wksp`, `huf_compress.c:723-757`): sort by decreasing
+/// count, merge into a tree, cap the depth at `target_nb_bits`, and assign
+/// the codes.
+fn buildTableDepth(histogram: *const Histogram, target_nb_bits: u5) Error!Table {
     const max_symbol = histogram.max_symbol;
-    if (histogram.largest == source_len) return error.TreeNotBuildable;
     var nodes: NodeTable = undefined;
     fastmem.set(Node, &nodes.nodes, .{});
 
@@ -195,8 +191,7 @@ pub fn buildTable(histogram: *const Histogram, source_len: u32) Error!Table {
     sortNodes(&nodes, histogram, max_symbol);
 
     const non_null_rank = buildTree(&nodes, max_symbol);
-    const depth = fse_compress.optimalAccuracyLog(depth_max, source_len, max_symbol, 1);
-    const max_bits = setMaxHeight(&nodes, non_null_rank, depth);
+    const max_bits = setMaxHeight(&nodes, non_null_rank, target_nb_bits);
     if (max_bits > depth_max) return error.TreeNotBuildable;
 
     var table: Table = .{
@@ -207,6 +202,89 @@ pub fn buildTable(histogram: *const Histogram, source_len: u32) Error!Table {
     };
     assignCodes(&table, &nodes, non_null_rank, max_symbol, max_bits);
     return table;
+}
+
+/// `HUF_estimateCompressedSize` (`huf_compress.c:793-802`): the table's
+/// output bytes for the histogram, `sum(nbBits * count) >> 3`.
+pub fn estimateCompressedSize(
+    table: *const Table,
+    histogram: *const Histogram,
+) usize {
+    var total_bits: usize = 0;
+    for (histogram.counts[0 .. @as(usize, histogram.max_symbol) + 1], 0..) |count, symbol| {
+        total_bits += @as(usize, table.codes[symbol].len) * count;
+    }
+    return total_bits >> 3;
+}
+
+/// `HUF_cardinality` (`huf_compress.c:1256-1266`): the number of symbols
+/// with a nonzero count.
+fn cardinality(histogram: *const Histogram) u32 {
+    var total: u32 = 0;
+    for (histogram.counts[0 .. @as(usize, histogram.max_symbol) + 1]) |count| {
+        if (count != 0) total += 1;
+    }
+    return total;
+}
+
+/// Build the Huffman table a histogram implies (`HUF_buildCTable_wksp`,
+/// `huf_compress.c:723-757`) with the C's cheap depth guess
+/// (`HUF_optimalTableLog` without `HUF_flags_optimalDepth`):
+/// `FSE_optimalTableLog_internal(11, srcLen, maxSymbol, 1)`.
+///
+/// `source_len` is the histogram's total, which sets the depth cap.
+pub fn buildTable(histogram: *const Histogram, source_len: u32) Error!Table {
+    assert(source_len >= 2);
+    if (histogram.largest == source_len) return error.TreeNotBuildable;
+    const depth = fse_compress.optimalAccuracyLog(
+        depth_max,
+        source_len,
+        histogram.max_symbol,
+        1,
+    );
+    return buildTableDepth(histogram, depth);
+}
+
+/// Build the Huffman table with `HUF_flags_optimalDepth`'s search
+/// (`HUF_optimalTableLog`, `huf_compress.c:1272-1327`): probe every table
+/// log from the alphabet's minimum to the 11-bit cap, keep the one whose
+/// description plus estimated stream is smallest, and build the final table
+/// at it. Used by `btultra` and above.
+pub fn buildTableOptimal(histogram: *const Histogram, source_len: u32) Error!Table {
+    assert(source_len >= 2);
+    if (histogram.largest == source_len) return error.TreeNotBuildable;
+    const count = cardinality(histogram);
+    assert(count >= 2);
+    const min_table_log: u5 = highBit(count) + 1;
+    assert(min_table_log <= depth_max);
+    var opt_size: usize = std.math.maxInt(usize) - 1;
+    var opt_log: u5 = depth_max;
+    var opt_log_guess: u5 = min_table_log;
+    while (opt_log_guess <= depth_max) : (opt_log_guess += 1) {
+        const table = buildTableDepth(histogram, opt_log_guess) catch continue;
+        if (table.max_bits < opt_log_guess and opt_log_guess > min_table_log) break;
+        var description: [1024]u8 = undefined;
+        const h_size = writeTree(&description, &table) catch continue;
+        const new_size = estimateCompressedSize(&table, histogram) + h_size;
+        if (new_size > opt_size + 1) break;
+        if (new_size < opt_size) {
+            opt_size = new_size;
+            opt_log = opt_log_guess;
+        }
+    }
+    return buildTableDepth(histogram, opt_log);
+}
+
+/// Build the table for a strategy: the cheap guess below `btultra`, the
+/// optimal-depth search from `btultra` on (`HUF_OPTIMAL_DEPTH_THRESHOLD`,
+/// `huf.h:117`).
+pub fn buildTableFor(
+    histogram: *const Histogram,
+    source_len: u32,
+    optimal_depth: bool,
+) Error!Table {
+    if (optimal_depth) return buildTableOptimal(histogram, source_len);
+    return buildTable(histogram, source_len);
 }
 
 /// `RANK_POSITION_TABLE_SIZE` and the cutoff (`huf_compress.c:508-527`).

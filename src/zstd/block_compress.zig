@@ -42,6 +42,7 @@ const literals = @import("literals.zig");
 const literals_compress = @import("literals_compress.zig");
 const match_compress = @import("match_compress.zig");
 const opt_compress = @import("opt_compress.zig");
+const post_split = @import("post_split.zig");
 const sequences = @import("sequences.zig");
 const sequences_compress = @import("sequences_compress.zig");
 const xxh64 = @import("xxh64.zig");
@@ -80,8 +81,14 @@ pub const TableCapacity = struct {
 
 /// The finder-table capacity for a level capacity (the highest level a
 /// `Buffer` serves). Comptime: the `Buffer` types size their arrays from it.
+/// A capacity serves every runtime level <= `max_level`, so each row carries
+/// the cumulative maxima: levels 13-15 keep level 12's H23/T23 (row lazy2)
+/// and add their own btlazy2 chain widths (C22, C22, C23), while level 13's
+/// own btopt runs at H19 max and levels 14-15 reach L3 only at W14 (level 13)
+/// or W17/18 (levels 14-15).
 pub fn tableCapacity(comptime max_level: u8) TableCapacity {
-    comptime assert(max_level >= 1 and max_level <= 12);
+    comptime assert(max_level >= 1);
+    comptime assert(max_level <= 15);
     return switch (max_level) {
         1 => .{ .long_entries = 1 << 15, .small_entries = 0, .tag_entries = 0 },
         2 => .{ .long_entries = 1 << 16, .small_entries = 1 << 14, .tag_entries = 0 },
@@ -96,8 +103,23 @@ pub fn tableCapacity(comptime max_level: u8) TableCapacity {
         9 => .{ .long_entries = 1 << 21, .small_entries = 1 << 18, .tag_entries = 1 << 21 },
         10, 11 => .{ .long_entries = 1 << 22, .small_entries = 1 << 18, .tag_entries = 1 << 22 },
         12 => .{ .long_entries = 1 << 23, .small_entries = 1 << 19, .tag_entries = 1 << 23 },
+        13 => .{ .long_entries = 1 << 23, .small_entries = 1 << 22, .tag_entries = 1 << 23 },
+        14 => .{ .long_entries = 1 << 23, .small_entries = 1 << 22, .tag_entries = 1 << 23 },
+        15 => .{ .long_entries = 1 << 23, .small_entries = 1 << 23, .tag_entries = 1 << 23 },
         else => unreachable,
     };
+}
+
+/// The HC3 table capacity a level-capacity buffer holds: zero below the
+/// optimal parser, 1 << 14 for levels 11-13 (their minMatch-3 rows reach
+/// only the <= 16-KiB class's windowLog 14), and 1 << 17 from level 14
+/// (whose btopt rows use minMatch 3 at windowLog 17/18).
+pub fn hash3Capacity(comptime max_level: u8) usize {
+    comptime assert(max_level >= 1);
+    comptime assert(max_level <= 15);
+    if (max_level >= 14) return 1 << 17;
+    if (max_level >= 11) return 1 << 14;
+    return 0;
 }
 
 /// The live table widths a frame's parameters slice from the buffer:
@@ -123,7 +145,7 @@ pub fn tableLengths(params: match_compress.Params) TableLengths {
             .{ .long = hash_entries, .small = 0, .tag = hash_entries }
         else
             .{ .long = hash_entries, .small = chain_entries, .tag = 0 },
-        .btlazy2, .btopt => .{ .long = hash_entries, .small = chain_entries, .tag = 0 },
+        .btlazy2, .btopt, .btultra => .{ .long = hash_entries, .small = chain_entries, .tag = 0 },
         else => unreachable,
     };
 }
@@ -161,6 +183,14 @@ pub const Scratch = struct {
 /// block past its own Window_Size (`§3.1.1.2.4`).
 pub fn blockSize(params: match_compress.Params) usize {
     return @min(max_block_size, @as(usize, 1) << @intCast(params.window_log));
+}
+
+/// `ZSTD_resolveBlockSplitterMode` (`zstd_compress.c:248-252`): the
+/// post-sequence block splitter runs for a `btopt` or higher strategy when
+/// the effective window log is at least 17.
+pub fn postSplitterEnabled(params: match_compress.Params) bool {
+    return @backingInt(params.strategy) >= @backingInt(common.Strategy.btopt) and
+        params.window_log >= 17;
 }
 
 /// Rebase the fast/dfast finder's position tables on a window slide: every
@@ -231,10 +261,10 @@ pub fn rebaseFrame(
             rebaseVirtual(tables.small, slide, true);
             state.finder.rebase(slide);
         },
-        .btopt => {
+        .btopt, .btultra => {
             rebaseVirtual(tables.long, slide, false);
             rebaseVirtual(tables.small, slide, false);
-            if (state.opt) |opt| opt.rebase(slide);
+            if (state.opt) |opt| opt.rebase(state.opt_hash3, slide);
         },
         else => unreachable,
     }
@@ -266,6 +296,9 @@ pub const State = struct {
     /// HC3 table, and insertion cursors), held in the caller's `Buffer` for
     /// levels that can run `btopt`; null on the fast/dfast/lazy families.
     opt: ?*opt_compress.State = null,
+    /// The HC3 storage the parser's buffer lent it (`hash3Capacity` entries);
+    /// empty for levels that never run the optimal parser.
+    opt_hash3: []u32,
 
     /// A frame's encoding state before its first block: empty entropy tables,
     /// the §3.1.1.5 repcode seed, and the first-block rule armed.
@@ -277,6 +310,7 @@ pub const State = struct {
         .first_block = true,
         .finder = lazy_compress.State.init,
         .opt = null,
+        .opt_hash3 = &.{},
     };
 
     /// Fold one Compressed or RLE block's decoded bytes — the block's source
@@ -436,10 +470,9 @@ fn scanBlock(
                 store,
             );
         },
-        .btopt => {
-            // Levels 11-12's btopt class (and the strategy's future levels)
-            // runs no dictionary: the refusal is in `encode`/`Writer` before
-            // a frame starts.
+        .btopt, .btultra => {
+            // Levels 11-15's optimal-parser classes run no dictionary: the
+            // refusal is in `encode`/`Writer` before a frame starts.
             assert(dict.content.len == 0);
             assert(state.opt != null);
             opt_compress.find(
@@ -449,6 +482,7 @@ fn scanBlock(
                 params,
                 tables.long,
                 tables.small,
+                state.opt_hash3,
                 state.opt.?,
                 &state.rep,
                 store,
@@ -634,6 +668,19 @@ pub fn writeBlock(
     if (target.len < block.block_header_len) return error.BufferTooSmall;
     const written = try if (block_size < min_compressible_size)
         writeRaw(state, target, source[block_start..][0..block_size], last_block)
+    else if (postSplitterEnabled(params))
+        writeSplitBlock(
+            state,
+            dict,
+            scratch,
+            params,
+            tables,
+            source,
+            block_start,
+            block_size,
+            target,
+            last_block,
+        )
     else
         writeCompressible(
             state,
@@ -693,7 +740,8 @@ fn writeCompressible(
     scanBlock(dict, state, params, tables, source, block_start, block_size, &store);
     const compressed_size = writeEntropy(
         state,
-        &store,
+        store.literals[0..store.literals_len],
+        store.sequences[0..store.sequence_count],
         block_size,
         params.strategy,
         target[block.block_header_len..],
@@ -717,6 +765,221 @@ fn writeCompressible(
     return block.block_header_len + size;
 }
 
+/// The `ZSTD_compressBlock_splitBlock` path (`zstd_compress.c:4255-4380`):
+/// scan the block, derive its post-sequence partitions against the frame's
+/// pre-block entropy state, and emit each partition as its own block with
+/// the repeat-offset reconciliation (`ZSTD_seqStore_resolveOffCodes`) across
+/// them. Returns the total emitted bytes (all partition headers included).
+fn writeSplitBlock(
+    state: *State,
+    dict: *Dict,
+    scratch: *Scratch,
+    params: match_compress.Params,
+    tables: Tables,
+    source: []const u8,
+    block_start: usize,
+    block_size: usize,
+    target: []u8,
+    last_block: bool,
+) error{BufferTooSmall}!usize {
+    const literals_before = state.literals;
+    const rep_before = state.rep;
+    var store: match_compress.Store = .init(scratch.literals, scratch.sequences);
+    scanBlock(dict, state, params, tables, source, block_start, block_size, &store);
+    var partitions: [post_split.partitions_len]u32 = undefined;
+    const num_splits = post_split.deriveBlockSplits(
+        &store,
+        &literals_before,
+        &state.sequences,
+        params.strategy,
+        &partitions,
+    );
+    var d_rep = rep_before;
+    var c_rep = rep_before;
+    if (num_splits == 0) {
+        const chunk = post_split.chunkOf(&store, 0, store.sequence_count);
+        const emitted = try emitSeqStore(
+            state,
+            chunk.literals,
+            store.sequences[0..store.sequence_count],
+            source[block_start..][0..block_size],
+            target,
+            last_block,
+            params.strategy,
+            false,
+            &d_rep,
+            &c_rep,
+        );
+        if (!emitted.compressed) state.rep = rep_before;
+        return emitted.written;
+    }
+    var literal_cursor: usize = 0;
+    var source_cursor: usize = 0;
+    var source_total: usize = 0;
+    var written_total: usize = 0;
+    var index: usize = 0;
+    while (index <= num_splits) : (index += 1) {
+        const start: usize = if (index == 0) 0 else partitions[index - 1];
+        const end: usize = partitions[index];
+        const last_partition = index == num_splits;
+        const chunk_sequences = store.sequences[start..end];
+        const literal_end: usize = if (end == store.sequence_count)
+            store.literals_len
+        else blk: {
+            var length = literal_cursor;
+            for (chunk_sequences) |sequence| length += sequence.literals_length;
+            break :blk length;
+        };
+        const chunk_literals = store.literals[literal_cursor..literal_end];
+        var source_bytes: usize = 0;
+        for (chunk_sequences) |sequence| {
+            source_bytes += sequence.literals_length + sequence.match_length;
+        }
+        source_total += source_bytes;
+        if (last_partition) source_bytes += block_size - source_total;
+        const source_slice = source[block_start + source_cursor ..][0..source_bytes];
+        const emitted = try emitSeqStore(
+            state,
+            chunk_literals,
+            chunk_sequences,
+            source_slice,
+            target[written_total..],
+            last_partition and last_block,
+            params.strategy,
+            true,
+            &d_rep,
+            &c_rep,
+        );
+        written_total += emitted.written;
+        literal_cursor = literal_end;
+        source_cursor += source_bytes;
+    }
+    assert(source_cursor == block_size);
+    state.rep = d_rep;
+    return written_total;
+}
+
+/// What one partition's emission was stored as.
+const Emitted = struct {
+    written: usize,
+    compressed: bool,
+};
+
+/// `ZSTD_compressSeqStore_singleBlock` (`zstd_compress.c:4099-4190`): emit
+/// one block's worth of token stream. A partition first reconciles the
+/// compression and simulated-decompression repeat-offset histories
+/// (`ZSTD_seqStore_resolveOffCodes`); Raw and RLE blocks keep the previous
+/// entropy state and reset the simulated decompression history, Compressed
+/// blocks commit both. `d_rep` is the decompression-side history, `c_rep`
+/// the compression-side one.
+fn emitSeqStore(
+    state: *State,
+    literals_slice: []const u8,
+    sequences_list: []sequences_compress.Sequence,
+    source_slice: []const u8,
+    target: []u8,
+    last_block: bool,
+    strategy: match_compress.Strategy,
+    is_partition: bool,
+    d_rep: *[3]u32,
+    c_rep: *[3]u32,
+) error{BufferTooSmall}!Emitted {
+    assert(target.len >= block.block_header_len);
+    const d_rep_original = d_rep.*;
+    if (is_partition) resolveOffCodes(d_rep, c_rep, sequences_list);
+    const literals_before = state.literals;
+    const sequences_before = state.sequences.header();
+    const compressed_size = writeEntropy(
+        state,
+        literals_slice,
+        sequences_list,
+        source_slice.len,
+        strategy,
+        target[block.block_header_len..],
+    );
+    const keep_rle = !state.first_block and
+        (compressed_size orelse 0) < rle_max_length and
+        isRle(source_slice);
+    if (keep_rle or compressed_size == null) {
+        state.literals = literals_before;
+        state.sequences.restore(&sequences_before);
+        d_rep.* = d_rep_original;
+        if (state.sequences.repeat.get(.offsets) == .valid) {
+            state.sequences.repeat.set(.offsets, .check);
+        }
+        const written = if (keep_rle)
+            try writeRle(state, target, source_slice, last_block)
+        else
+            try writeRaw(state, target, source_slice, last_block);
+        return .{ .written = written, .compressed = false };
+    }
+    const size = compressed_size.?;
+    writeBlockHeader(target[0..block.block_header_len], last_block, .compressed, size);
+    state.recordBlock(source_slice);
+    if (state.sequences.repeat.get(.offsets) == .valid) {
+        state.sequences.repeat.set(.offsets, .check);
+    }
+    return .{ .written = block.block_header_len + size, .compressed = true };
+}
+
+/// `ZSTD_resolveRepcodeToRawOffset` (`zstd_compress.c:4040-4055`): the raw
+/// offset an `off_base` repcode selects from `rep`, with the literals-length
+/// zero shift. `off_base` must be a repcode (1-3).
+fn resolveRepcodeToRawOffset(rep: [3]u32, off_base: u32, ll0: bool) u32 {
+    assert(off_base >= 1);
+    assert(off_base <= 3);
+    const adjusted: u32 = (off_base - 1) + @intFromBool(ll0);
+    if (adjusted == 3) return rep[0] -% 1;
+    assert(adjusted < 3);
+    return rep[adjusted];
+}
+
+/// `ZSTD_seqStore_resolveOffCodes` (`zstd_compress.c:4070-4097`): walk one
+/// partition's sequences, replacing a repcode whose raw offset differs
+/// between the decompression-side and compression-side histories with its
+/// explicit offset (`OFFSET_TO_OFFBASE`), and advance both histories. The
+/// compression-side history always follows the original sequence; the
+/// decompression-side follows the possibly-rewritten one.
+fn resolveOffCodes(
+    d_rep: *[3]u32,
+    c_rep: *[3]u32,
+    sequences_list: []sequences_compress.Sequence,
+) void {
+    for (sequences_list) |*sequence| {
+        const ll0 = sequence.literals_length == 0;
+        const off_base = sequence.offset_value;
+        assert(off_base > 0);
+        if (off_base <= 3) {
+            const d_raw = resolveRepcodeToRawOffset(d_rep.*, off_base, ll0);
+            const c_raw = resolveRepcodeToRawOffset(c_rep.*, off_base, ll0);
+            if (d_raw != c_raw) {
+                sequence.offset_value = c_raw + 3;
+            }
+        }
+        updateRep(d_rep, sequence.offset_value, ll0);
+        updateRep(c_rep, off_base, ll0);
+    }
+}
+
+/// `ZSTD_updateRep` (`zstd_compress_internal.h:818-835`) over the sequence
+/// store's `off_base` numbering (1-3 repcodes, 4+ offset+3).
+fn updateRep(rep: *[3]u32, off_base: u32, ll0: bool) void {
+    assert(off_base > 0);
+    if (off_base > 3) {
+        rep[2] = rep[1];
+        rep[1] = rep[0];
+        rep[0] = off_base - 3;
+        return;
+    }
+    const rep_code = off_base - 1 + @as(u32, @intFromBool(ll0));
+    if (rep_code > 0) {
+        const current_offset = if (rep_code == 3) rep[0] -% 1 else rep[rep_code];
+        rep[2] = if (rep_code >= 2) rep[1] else rep[2];
+        rep[1] = rep[0];
+        rep[0] = current_offset;
+    }
+}
+
 /// The entropy attempt (`ZSTD_entropyCompressSeqStore`): the literals
 /// section, then the sequences section, kept only when the total beats the
 /// minGain margin (`zstd_compress.c:3033`). Null when the block should be
@@ -724,7 +987,8 @@ fn writeCompressible(
 /// the margin.
 fn writeEntropy(
     state: *State,
-    store: *const match_compress.Store,
+    literals_slice: []const u8,
+    sequences_list: []const sequences_compress.Sequence,
     block_size: usize,
     strategy: match_compress.Strategy,
     target: []u8,
@@ -735,10 +999,10 @@ fn writeEntropy(
     // before the full histogram's price is paid. This is what keeps an
     // incompressible block's entropy attempt at two 4-KiB sample histograms
     // instead of the full ladder.
-    const suspect_uncompressible = store.sequence_count == 0 or
-        store.literals_len / store.sequence_count >= 20;
+    const suspect_uncompressible = sequences_list.len == 0 or
+        literals_slice.len / sequences_list.len >= 20;
     const literals_len = literals_compress.write(
-        store.literals[0..store.literals_len],
+        literals_slice,
         target,
         &state.literals,
         suspect_uncompressible,
@@ -746,7 +1010,7 @@ fn writeEntropy(
     ) catch return null;
     const sequences_len = sequences_compress.write(
         target[literals_len..],
-        store.sequences[0..store.sequence_count],
+        sequences_list,
         &state.sequences,
         strategy,
     ) catch return null;

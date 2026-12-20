@@ -55,7 +55,7 @@ pub const xz = @import("xz/root.zig");
 /// buffers, no heap allocation. API: `src/zlib/README.md`. Format:
 /// docs/specs/rfc1950-zlib.txt.
 pub const zlib = @import("zlib/root.zig");
-/// zstd (RFC 8878): one-shot `encode.compress` (levels 1-12) and
+/// zstd (RFC 8878): one-shot `encode.compress` (levels 1-15) and
 /// `decode.decompress`, and the streaming `Reader` and `Writer`, with XXH64
 /// frame checksum verification and dictionaries (`zstd.Dictionary`, §5).
 /// Caller-owned buffers; only the `*Alloc` pumps allocate, for the call.
@@ -145,6 +145,10 @@ test {
     _ = zstd.Reader.streamAll;
     try testing.expectEqual(zstd.encode.Level.@"11", zstd.encode.Level.fromInt(11).?);
     try testing.expectEqual(zstd.encode.Level.@"12", zstd.encode.Level.fromInt(12).?);
-    try testing.expectEqual(@as(?zstd.encode.Level, null), zstd.encode.Level.fromInt(13));
+    try testing.expectEqual(zstd.encode.Level.@"13", zstd.encode.Level.fromInt(13).?);
+    try testing.expectEqual(zstd.encode.Level.@"14", zstd.encode.Level.fromInt(14).?);
+    try testing.expectEqual(zstd.encode.Level.@"15", zstd.encode.Level.fromInt(15).?);
+    try testing.expectEqual(@as(?zstd.encode.Level, null), zstd.encode.Level.fromInt(16));
+    try testing.expectEqual(@as(?zstd.encode.Level, null), zstd.encode.Level.fromInt(19));
     testing.refAllDecls(@This());
 }

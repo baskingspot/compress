@@ -84,9 +84,21 @@ fn sequenceCapacity(comptime window_log: usize) usize {
 /// in debug builds). `window_log` must be 10 to 31, the format's Window_Log
 /// range; `Buffer(.@"1", 0)` does not compile.
 pub fn Buffer(comptime max_level: encode.Level, comptime window_log: usize) type {
-    comptime assert(window_log >= 10 and window_log <= 31);
+    comptime assert(window_log >= 10);
+    comptime assert(window_log <= 31);
     const capacity = block_compress.tableCapacity(@backingInt(max_level));
     const OptStorage = if (@backingInt(max_level) >= 11) opt_compress.State else struct {};
+    const Hash3Storage = [block_compress.hash3Capacity(@backingInt(max_level))]u32;
+    // From level 13 on the row matcher's tag rows overlay the small table:
+    // one frame runs one strategy, so no block uses both, and the overlay
+    // keeps the level-15 table capacity at 64 MiB while still serving
+    // level 12's row table.
+    const overlay_tag = @backingInt(max_level) >= 13;
+    const small_words = if (overlay_tag)
+        @max(capacity.small_entries, capacity.tag_entries / @sizeOf(u32))
+    else
+        capacity.small_entries;
+    const TagStorage = if (overlay_tag) [0]u8 else [capacity.tag_entries]u8;
     return struct {
         /// The finder's source: `historyLength(window_log)` bytes of
         /// retained history, then the accumulating block.
@@ -105,24 +117,38 @@ pub fn Buffer(comptime max_level: encode.Level, comptime window_log: usize) type
         long_table: [capacity.long_entries]u32,
         /// dfast's small table (0 entries at `.@"1"`, where no landed level
         /// runs dfast), or the lazy family's chain/binary-tree table.
-        small_table: [capacity.small_entries]u32,
+        small_table: [small_words]u32,
         /// The row match finder's tag rows (0 entries at `.@"1"`..`.@"3"`,
         /// where no landed level uses the row matcher); one byte per hash
-        /// entry.
-        tag_table: [capacity.tag_entries]u8,
+        /// entry. From level 13 on this field is zero-sized and the rows
+        /// overlay `small_table`.
+        tag_table: TagStorage,
         /// The block's sequence list.
         sequences: [sequenceCapacity(window_log)]sequences_compress.Sequence,
         /// The optimal parser's state, present only for a buffer whose
-        /// capacity reaches levels 11-12 (zero-sized below).
+        /// capacity reaches levels 11-15 (zero-sized below).
         opt_state: OptStorage = undefined,
+        /// The optimal parser's HC3 table (1 << 14 entries for levels
+        /// 11-13, 1 << 17 from level 14; zero-sized below 11).
+        hash3_table: Hash3Storage = undefined,
 
         const Self = @This();
 
         /// The optimal parser's state pointer, or null when this buffer's
-        /// capacity is below levels 11-12.
+        /// capacity is below levels 11-15.
         fn optState(self: *Self) ?*opt_compress.State {
             if (comptime @backingInt(max_level) >= 11) return &self.opt_state;
             return null;
+        }
+
+        /// The row matcher's tag bytes: the separate field below level 13,
+        /// the overlaid small-table storage from 13 on.
+        fn tagTable(self: *Self) []u8 {
+            if (overlay_tag) {
+                const bytes: [*]u8 = @ptrCast(&self.small_table);
+                return bytes[0..@sizeOf(@TypeOf(self.small_table))];
+            }
+            return &self.tag_table;
         }
     };
 }
@@ -150,7 +176,7 @@ pub fn defaultWindowLog(level: encode.Level) usize {
         .@"1" => default_window_log,
         .@"2" => level2_default_window_log,
         .@"3", .@"4", .@"5", .@"6", .@"7", .@"8" => level3_default_window_log,
-        .@"9", .@"10", .@"11", .@"12" => 22,
+        .@"9", .@"10", .@"11", .@"12", .@"13", .@"14", .@"15" => 22,
     };
 }
 
@@ -238,7 +264,7 @@ pub fn init(
 ) Writer {
     assert(@backingInt(options.level) <= @backingInt(max_level));
     // A dictionary's match paths are implemented at levels 1-3 only; the
-    // public pumps return `error.DictionaryUnsupported` above that (4-12),
+    // public pumps return `error.DictionaryUnsupported` above that (4-15),
     // and a direct `init` asserts the same precondition.
     assert(options.dict == null or @backingInt(options.level) <= 3);
     const window_len = historyLength(window_log);
@@ -280,8 +306,9 @@ pub fn init(
     // still seeds the state and names the ID (the C's `cdictLen == 0`
     // carve-out).
     if (buffer.optState()) |opt| {
-        opt_compress.init(opt);
+        opt_compress.init(opt, &buffer.hash3_table);
         w.state.opt = opt;
+        w.state.opt_hash3 = &buffer.hash3_table;
     }
     w.dictionary = options.dict;
     if (options.dict) |d| {
@@ -319,11 +346,11 @@ pub fn init(
     const lengths = block_compress.tableLengths(w.params);
     assert(lengths.long <= buffer.long_table.len);
     assert(lengths.small <= buffer.small_table.len);
-    assert(lengths.tag <= buffer.tag_table.len);
+    assert(lengths.tag <= buffer.tagTable().len);
     w.tables = .{
         .long = buffer.long_table[0..lengths.long],
         .small = if (lengths.small > 0) buffer.small_table[0..lengths.small] else &.{},
-        .tag = if (lengths.tag > 0) buffer.tag_table[0..lengths.tag] else &.{},
+        .tag = if (lengths.tag > 0) buffer.tagTable()[0..lengths.tag] else &.{},
     };
     fastmem.set(u32, w.tables.long, 0);
     if (w.tables.small.len > 0) fastmem.set(u32, w.tables.small, 0);
@@ -376,7 +403,7 @@ pub fn streamAll(
 }
 
 /// `streamAll`'s error set: the reader/writer propagation plus the
-/// dictionary refusal above level 3.
+/// dictionary refusal above level 3 (levels 4-15).
 pub const StreamAllError = Io.Reader.StreamRemainingError || error{DictionaryUnsupported};
 
 /// The error set of `streamAllAlloc`: `streamAll`'s plus `error.OutOfMemory`
@@ -413,6 +440,9 @@ pub fn streamAllAlloc(
         .@"10" => streamAllAllocLevel(.@"10", allocator, in, out, options),
         .@"11" => streamAllAllocLevel(.@"11", allocator, in, out, options),
         .@"12" => streamAllAllocLevel(.@"12", allocator, in, out, options),
+        .@"13" => streamAllAllocLevel(.@"13", allocator, in, out, options),
+        .@"14" => streamAllAllocLevel(.@"14", allocator, in, out, options),
+        .@"15" => streamAllAllocLevel(.@"15", allocator, in, out, options),
     };
 }
 
@@ -1280,6 +1310,11 @@ test "Writer: the level pumps take the class's window" {
         .{ .level = encode.Level.@"8", .log = 21 },
         .{ .level = encode.Level.@"9", .log = 22 },
         .{ .level = encode.Level.@"10", .log = 22 },
+        .{ .level = encode.Level.@"11", .log = 22 },
+        .{ .level = encode.Level.@"12", .log = 22 },
+        .{ .level = encode.Level.@"13", .log = 22 },
+        .{ .level = encode.Level.@"14", .log = 22 },
+        .{ .level = encode.Level.@"15", .log = 22 },
     }) |case| {
         var out: Io.Writer.Allocating = .init(gpa);
         defer out.deinit();
@@ -1301,6 +1336,11 @@ test "Writer: the level pumps take the class's window" {
     try testing.expectEqual(@as(usize, 21), defaultWindowLog(.@"8"));
     try testing.expectEqual(@as(usize, 22), defaultWindowLog(.@"9"));
     try testing.expectEqual(@as(usize, 22), defaultWindowLog(.@"10"));
+    try testing.expectEqual(@as(usize, 22), defaultWindowLog(.@"11"));
+    try testing.expectEqual(@as(usize, 22), defaultWindowLog(.@"12"));
+    try testing.expectEqual(@as(usize, 22), defaultWindowLog(.@"13"));
+    try testing.expectEqual(@as(usize, 22), defaultWindowLog(.@"14"));
+    try testing.expectEqual(@as(usize, 22), defaultWindowLog(.@"15"));
 }
 
 test "Writer: random write machinery sequences stay correct" {
@@ -1436,6 +1476,21 @@ test "Writer: the buffer sizes are the documented ones" {
         .small_entries = 1 << 16,
         .tag_entries = 0,
     }, block_compress.tableCapacity(3));
+    try testing.expectEqual(block_compress.TableCapacity{
+        .long_entries = 1 << 23,
+        .small_entries = 1 << 22,
+        .tag_entries = 1 << 23,
+    }, block_compress.tableCapacity(13));
+    try testing.expectEqual(block_compress.TableCapacity{
+        .long_entries = 1 << 23,
+        .small_entries = 1 << 22,
+        .tag_entries = 1 << 23,
+    }, block_compress.tableCapacity(14));
+    try testing.expectEqual(block_compress.TableCapacity{
+        .long_entries = 1 << 23,
+        .small_entries = 1 << 23,
+        .tag_entries = 1 << 23,
+    }, block_compress.tableCapacity(15));
     // The default buffer, field by field, plus whatever alignment pads: a
     // 512 KiB window and the level-1 table envelope (long 1 << 15, no small
     // table).
@@ -1488,6 +1543,18 @@ test "Writer: the buffer sizes are the documented ones" {
         @as(usize, 49_366_664),
         @sizeOf(Buffer(.@"12", 22)),
     );
+    try testing.expectEqual(
+        @as(usize, 55_658_120),
+        @sizeOf(Buffer(.@"13", 22)),
+    );
+    try testing.expectEqual(
+        @as(usize, 56_116_872),
+        @sizeOf(Buffer(.@"14", 22)),
+    );
+    try testing.expectEqual(
+        @as(usize, 72_894_088),
+        @sizeOf(Buffer(.@"15", 22)),
+    );
     // A small window keeps the level's table capacity: the dictionary's
     // widths do not follow the window.
     try testing.expectEqual(
@@ -1508,12 +1575,13 @@ fn headerLenFor(frame_bytes: []const u8) usize {
     return frame.magic_len + header.bytes_consumed;
 }
 
-/// The implemented levels 4-12, in order.
+/// The implemented levels 4-15, in order.
 const lazy_levels = [_]encode.Level{
-    .@"4", .@"5", .@"6", .@"7", .@"8", .@"9", .@"10", .@"11", .@"12",
+    .@"4",  .@"5",  .@"6",  .@"7",  .@"8",  .@"9",
+    .@"10", .@"11", .@"12", .@"13", .@"14", .@"15",
 };
 
-test "Writer: levels 4 through 12 round-trip through the landed Reader" {
+test "Writer: levels 4 through 15 round-trip through the landed Reader" {
     // RFC 8878 §3.1.1 — each lazy-family streaming class decodes to the
     // source through the landed Reader, across the size classes and shapes.
     var source: [320 * 1024]u8 = undefined;
@@ -1538,14 +1606,15 @@ test "Writer: levels 4 through 12 round-trip through the landed Reader" {
     }
 }
 
-test "Writer: levels 4 through 12 slide the window on small windows" {
+test "Writer: levels 4 through 15 slide the window on small windows" {
     // The lazy finders' tables and insertion cursor survive a mid-stream
     // window slide (`compact`), including the row matcher (content-keyed
     // rows) and the hash chain's slot-aligned slide.
     var source: [40 * 1024]u8 = undefined;
     golden.fillShape(.mixed, &source);
     inline for ([_]encode.Level{
-        .@"4", .@"5", .@"6", .@"8", .@"9", .@"10", .@"11", .@"12",
+        .@"4",  .@"5",  .@"6",  .@"8",  .@"9",  .@"10",
+        .@"11", .@"12", .@"13", .@"14", .@"15",
     }) |level| {
         _ = try expectRoundTripLevel(level, 14, &source, 4096, .{ .level = level });
         _ = try expectRoundTripLevel(level, 15, &source, 1000, .{ .level = level });
@@ -1553,9 +1622,10 @@ test "Writer: levels 4 through 12 slide the window on small windows" {
     }
 }
 
-test "Writer: levels 4 through 12 refuse dictionaries above level 3" {
+test "Writer: levels 4 through 15 refuse dictionaries above level 3" {
     // RFC 8878 §5 — the CLI enables dedicated dictionary search for the
-    // greedy/lazy families; the dictionary path for levels 4-12 is not
+    // greedy/lazy/optimal-parser families; the dictionary path for levels
+    // 4-15 is not
     // implemented, so the pumps refuse rather than diverge from `zstd -D`.
     const gpa = testing.allocator;
     const trained = try gpa.create(Dictionary);

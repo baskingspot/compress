@@ -10,9 +10,9 @@ const internal = @import("../internal/root.zig");
 /// The C's `ZSTD_strategy` values (`zstd.h`): the finder, splitter, and
 /// sequences heuristic select their behavior by strategy, not by level
 /// (every level crosses over between strategies by size class, and a
-/// dictionary's CDict parameters carry the strategy too). Values 1-6 are
-/// implemented; 7-9 are the optimal-parser strategies, named so the
-/// strategy-dependent switches read like the C's.
+/// dictionary's CDict parameters carry the strategy too). Values 1-8 are
+/// implemented (btultra from level 13); 9 is named so the strategy-dependent
+/// switches read like the C's.
 pub const Strategy = enum(u8) {
     fast = 1,
     dfast = 2,
