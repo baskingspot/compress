@@ -176,7 +176,7 @@ pub fn init(
     const mode: match.Mode = switch (options.level) {
         .@"0", .@"1" => .q3,
         .@"2" => .q2,
-        .@"3", .@"4" => .q3,
+        .@"3", .@"4", .@"5" => .q3,
     };
     const arena: *fragment_common.FragmentArena = @ptrCast(@alignCast(&buffer.scratch));
     const command_bytes: [*]u8 = @ptrCast(&buffer.commands);
@@ -321,7 +321,7 @@ fn process(self: *Writer, len: usize, is_last: bool, force_flush: bool) Io.Write
             return self.processFragment(self.staging[0..len], is_last);
         },
         .@"2", .@"3" => {},
-        .@"4" => {
+        .@"4", .@"5" => {
             const high = self.high.?;
             if (!self.started) {
                 encode.storeWindowBits(&high.writer, self.lgwin) catch |err| return emitError(err);
@@ -490,7 +490,7 @@ test "round trip: the README's shapes through a Writer" {
 
 test "round trip: every implemented level through a Writer" {
     const text = repeat.repeatString("the quick brown fox jumps over the lazy dog. ", 200);
-    const levels = [_]encode.Level{ .@"0", .@"1", .@"2", .@"3", .@"4" };
+    const levels = [_]encode.Level{ .@"0", .@"1", .@"2", .@"3", .@"4", .@"5" };
     for (levels) |level| {
         try roundTripLevel(22, "", level);
         try roundTripLevel(22, "A", level);
@@ -512,7 +512,7 @@ test "q4 Writer.init allocation failures return OutOfMemory and free everything"
             .{ .fail_index = fail_index },
         );
         const result = Writer.init(16, &sink.writer, buffer, .{
-            .level = .@"4",
+            .level = .@"5",
             .allocator = failing.allocator(),
         });
         if (result) |w| {
@@ -530,7 +530,7 @@ test "q4-q9 Writer.init needs an allocator and deinit frees an abandoned writer"
     defer gpa.destroy(buffer);
     var sink: Io.Writer.Allocating = .init(gpa);
     defer sink.deinit();
-    for ([_]encode.Level{.@"4"}) |level| {
+    for ([_]encode.Level{ .@"4", .@"5" }) |level| {
         try testing.expectError(
             error.AllocatorRequired,
             Writer.init(16, &sink.writer, buffer, .{ .level = level }),

@@ -896,13 +896,23 @@ pub const cli_golden_q4: Stream = .{
     .plain = encodeGoldenPlain(),
 };
 
+pub const cli_golden_q5: Stream = .{
+    .bytes = fixtures.cli_golden_q5_br,
+    .plain = encodeGoldenPlain(),
+};
+
 /// The 65,536-byte mixed-text anchor over `testdata/cli_golden_anchor64k.in`
-/// (prose, records, lowercase lists, and JSON-ish lines): the q4 splitter
-/// class.
+/// (prose, records, lowercase lists, and JSON-ish lines): the splitter and
+/// context-map classes at q4 and q5.
 pub const cli_golden_anchor_plain = @embedFile("testdata/cli_golden_anchor64k.in");
 
 pub const cli_golden_q4_anchor: Stream = .{
     .bytes = fixtures.cli_golden_q4_anchor_br,
+    .plain = cli_golden_anchor_plain,
+};
+
+pub const cli_golden_q5_anchor: Stream = .{
+    .bytes = fixtures.cli_golden_q5_anchor_br,
     .plain = cli_golden_anchor_plain,
 };
 
@@ -962,6 +972,11 @@ pub const big_prose_pins = [_]BigProsePin{
         .level = 4,
         .stream_len = 218145,
         .sha256_hex = "a878d648bf19786c07208f5e9ebb7856f59183d5a0fa23f8f3749f72468a4651",
+    },
+    .{
+        .level = 5,
+        .stream_len = 217151,
+        .sha256_hex = "7d82dbd50fcee5ae09d9f40f6b9732b06fbeb23dff86e9856811af55d06b4723",
     },
 };
 

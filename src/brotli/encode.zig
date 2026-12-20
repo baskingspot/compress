@@ -72,6 +72,7 @@ pub const Level = enum(u8) {
     @"3" = 3,
     /// The quickly hasher with greedy block splitting.
     @"4" = 4,
+    @"5" = 5,
 
     /// The level for a numeric quality, or `null` when this encoder does not
     /// implement it. Use this at a boundary where the number comes from
@@ -137,6 +138,7 @@ pub fn compress(source: []const u8, target: []u8, options: Options) Error!usize 
         .@"2" => return compressCore(source, target, windowBitsFor(source.len), .q2),
         .@"3" => return compressCore(source, target, windowBitsFor(source.len), .q3),
         .@"4" => return compressHigh(source, target, options, 4),
+        .@"5" => return compressHigh(source, target, options, 5),
     }
 }
 
@@ -877,7 +879,8 @@ test "the quality level enum and its numeric boundary" {
     try testing.expectEqual(@as(?Level, .@"2"), Level.fromInt(2));
     try testing.expectEqual(@as(?Level, .@"3"), Level.fromInt(3));
     try testing.expectEqual(@as(?Level, .@"4"), Level.fromInt(4));
-    try testing.expectEqual(@as(?Level, null), Level.fromInt(5));
+    try testing.expectEqual(@as(?Level, .@"5"), Level.fromInt(5));
+    try testing.expectEqual(@as(?Level, null), Level.fromInt(6));
     try testing.expectEqual(@as(?Level, null), Level.fromInt(9));
     try testing.expectEqual(@as(?Level, null), Level.fromInt(10));
     try testing.expectEqual(@as(?Level, null), Level.fromInt(11));
@@ -889,7 +892,7 @@ test "the quality level enum and its numeric boundary" {
 
 test "q4-q9 without an allocator is AllocatorRequired" {
     var target: [256]u8 = @splat(0);
-    for ([_]Level{.@"4"}) |level| {
+    for ([_]Level{ .@"4", .@"5" }) |level| {
         try testing.expectError(
             error.AllocatorRequired,
             compress("hello world", &target, .{ .level = level }),
@@ -904,6 +907,7 @@ test "the one-shot matches the pinned CLI rows at every implemented level" {
         .{ .level = .@"2", .stream = golden.cli_golden_q2 },
         .{ .level = .@"3", .stream = golden.cli_golden_q3 },
         .{ .level = .@"4", .stream = golden.cli_golden_q4 },
+        .{ .level = .@"5", .stream = golden.cli_golden_q5 },
     };
     for (rows) |row| {
         const cap = maxCompressedLength(row.stream.plain.len);
@@ -938,9 +942,10 @@ test "the q2 fresh-tree row matches the CLI" {
     try testing.expectEqualSlices(u8, row.plain, plain[0..decoded]);
 }
 
-test "the 64-KiB splitter anchor matches the CLI at q4" {
+test "the 64-KiB splitter and context anchors match the CLI at q4 and q5" {
     const rows = [_]struct { level: Level, stream: golden.Stream }{
         .{ .level = .@"4", .stream = golden.cli_golden_q4_anchor },
+        .{ .level = .@"5", .stream = golden.cli_golden_q5_anchor },
     };
     for (rows) |row| {
         const cap = maxCompressedLength(row.stream.plain.len);
@@ -1034,7 +1039,7 @@ test "round trip: shapes through the one-shot at every level" {
         repeat.repeatString("\x5a", 3000),
         "abcabcabcabcabcabc",
     };
-    for ([_]Level{ .@"0", .@"1", .@"2", .@"3", .@"4" }) |level| {
+    for ([_]Level{ .@"0", .@"1", .@"2", .@"3", .@"4", .@"5" }) |level| {
         for (shapes) |shape| try roundTripLevel(level, shape);
     }
 }
@@ -1044,7 +1049,7 @@ test "round trip: a multi-meta-block input" {
     // window-by-size ladder.
     var source: [300 * 1024]u8 = undefined;
     for (&source, 0..) |*byte, i| byte.* = @truncate((i * 7) ^ (i >> 5));
-    for ([_]Level{ .@"0", .@"1", .@"2", .@"3", .@"4" }) |level| {
+    for ([_]Level{ .@"0", .@"1", .@"2", .@"3", .@"4", .@"5" }) |level| {
         try roundTripLevel(level, &source);
     }
 }
@@ -1053,7 +1058,7 @@ test "round trip: incompressible data takes the uncompressed path" {
     var source: [64 * 1024]u8 = undefined;
     var rng: std.Random.DefaultPrng = .init(0x5eed);
     rng.random().bytes(&source);
-    for ([_]Level{ .@"0", .@"1", .@"2", .@"3", .@"4" }) |level| {
+    for ([_]Level{ .@"0", .@"1", .@"2", .@"3", .@"4", .@"5" }) |level| {
         try roundTripLevel(level, &source);
         try testing.expect(maxCompressedLength(source.len) >= source.len);
     }

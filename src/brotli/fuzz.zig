@@ -1295,12 +1295,13 @@ fn expectEncodeRoundTrip(input: []const u8, stream: []const u8) !void {
 /// state fails the run; the input stays within one input block, so the
 /// setup memory is bounded (at most the small-window hasher tables).
 fn pickLevel(smith: *Smith) encode.Level {
-    return switch (rangeAtMost(smith, 0, 4)) {
+    return switch (rangeAtMost(smith, 0, 5)) {
         0 => .@"0",
         1 => .@"1",
         2 => .@"2",
         3 => .@"3",
-        else => .@"4",
+        4 => .@"4",
+        else => .@"5",
     };
 }
 

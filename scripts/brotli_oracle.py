@@ -47,7 +47,7 @@ go_oracle = root / "zig-out/bin/brotli-go"
 
 # The qualities this package implements; q10 and q11 are refused by the API's
 # Level enum and remain decode-only coverage.
-implemented_qualities = ("0", "1", "2", "3", "4")
+implemented_qualities = ("0", "1", "2", "3", "4", "5")
 
 
 def cli(args: list[str], data: bytes) -> subprocess.CompletedProcess[bytes]:
@@ -635,15 +635,15 @@ rows = (
     + stream_encode_rows
     + file_rows
 )
-EXPECTED_ROWS = 690
+EXPECTED_ROWS = 770
 assert rows == EXPECTED_ROWS, f"brotli-oracle: {rows} rows, expected {EXPECTED_ROWS}"
 
 print(
     "brotli-oracle: "
     f"{rows} rows: "
-    f"+ {encode_rows} encode rows (q0..q4 byte-identical to the CLI's file form, "
+    f"+ {encode_rows} encode rows (q0..q5 byte-identical to the CLI's file form, "
     f"WBITS {min(encode_windows)}..{max(encode_windows)}), "
-    f"+ {stream_encode_rows} Writer rows (q0..q4 x windows, decoded by both references), "
+    f"+ {stream_encode_rows} Writer rows (q0..q5 x windows, decoded by both references), "
     f"{swept} CLI streams over {len(sweep_inputs)} inputs x {len(qualities)} qualities, "
     f"+ {streamed} of them through the streaming reader (doubled, too), "
     f"+ {ring_rows} ring rows (Buffer(10..24)), "
