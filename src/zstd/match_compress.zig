@@ -85,26 +85,30 @@ pub const Strategy = common.Strategy;
 
 /// The finder's parameters, from the block layer's size ladder.
 pub const Params = struct {
-    /// The compression level that selected the scan: 1 is the level-1 class,
-    /// 2 the level-2 crossover, 3 the level-3 class. The block layer
+    /// The compression level that selected the scan. The block layer
     /// dispatches on `strategy`; `level` stays for diagnostics and the
     /// window-class lookup.
     level: u8,
-    /// The scan the frame runs (`ZSTD_fast` or `ZSTD_dfast`).
+    /// The scan the frame runs (`ZSTD_strategy`); the splitter, the
+    /// sequences heuristic, and the literals ladder read it too.
     strategy: Strategy,
     /// The frame's Window_Log (`§3.1.1.1.2`): the finder's reach.
     window_log: u6,
     /// The long table's width: `min(hashLog, windowLog + 1)`
     /// (`zstd_compress.c:1564`).
     hash_log: u6,
-    /// The dfast small table's width: `chainLog`, clamped to the window the
-    /// same way (`cycleLog > windowLog ⇒ chainLog -= cycleLog - windowLog`,
-    /// `zstd_compress.c:1563-1567`). The fast finder has one table and never
-    /// reads it.
+    /// The dfast small table's width (or the chain/binary-tree table's):
+    /// `chainLog`, clamped by `ZSTD_cycleLog` (`zstd_compress.c:1563-1567`).
     chain_log: u6,
     /// The hash width in bytes — 4 to 7 by the size class (the C's
     /// `minMatch`, `clevels.h`).
     mls: u3,
+    /// The search depth's log (`clevels.h`'s `S`): `1 << search_log` hash
+    /// chain or row probes, and `rowLog = clamp(search_log, 4, 6)`.
+    search_log: u6,
+    /// The target length (`clevels.h`'s `TL`); the fast scan's step uses it,
+    /// the lazy parser reads it for the optimal strategies only.
+    target_length: u16,
 
     /// Level 1's fast-finder parameters: one table and no chain.
     pub fn init(window_log: u6, hash_log: u6, mls: u3) Params {
@@ -115,19 +119,43 @@ pub const Params = struct {
             .hash_log = hash_log,
             .chain_log = 0,
             .mls = mls,
+            .search_log = 0,
+            .target_length = 0,
         };
     }
 
+    /// `ZSTD_resolveRowMatchFinderMode` (`zstd_compress.c:238-245`): the
+    /// row match finder serves greedy through lazy2, and auto-enables when
+    /// the adjusted window log is above 14 (the <= 16-KiB class's W14 stays
+    /// on the hash chain).
+    pub fn usesRow(self: Params) bool {
+        return self.strategy.rowSupported() and self.window_log > 14;
+    }
+
+    /// The row width's log: `BOUNDED(4, searchLog, 6)`
+    /// (`zstd_compress.c:2047-2049`).
+    pub fn rowLog(self: Params) u5 {
+        return @intCast(@min(@max(self.search_log, 4), 6));
+    }
+
+    /// The lazy finder's minimum match width: `BOUNDED(4, minMatch, 6)`
+    /// (`zstd_lazy.c:1524`).
+    pub fn lazyMls(self: Params) u3 {
+        return @intCast(@min(@max(self.mls, 4), 6));
+    }
+
     /// The C's level ladder for a one-shot with a known source size: the
-    /// size class picks (windowLog, chainLog, hashLog, minMatch) from
-    /// `clevels.h`'s row for the level, then `ZSTD_adjustCParams_internal`
-    /// (`zstd_compress.c:1473-1586`) shrinks the window to the next power of
-    /// two covering the source, clamps the hash to that window plus one and
-    /// the chain to the window, and floors the window at 10.
+    /// size class picks (windowLog, chainLog, hashLog, searchLog, minMatch,
+    /// targetLength, strategy) from `clevels.h`'s row for the level, then
+    /// `ZSTD_adjustCParams_internal` (`zstd_compress.c:1473-1603`) shrinks
+    /// the window to the next power of two covering the source, clamps the
+    /// hash to that window plus one and the chain to the window (through
+    /// `ZSTD_cycleLog`), floors the window at 10, and clamps the row-hash
+    /// log for row-based strategies.
     pub fn forSource(level: u8, source_len: usize) Params {
         const row = classRow(level, source_len);
         // The adjust step's order (`ZSTD_adjustCParams_internal`,
-        // `zstd_compress.c:1548-1580`): the window first shrinks to the
+        // `zstd_compress.c:1548-1603`): the window first shrinks to the
         // source's own log, the hash and chain are clamped to that window,
         // and only then is the window floored to 10
         // (`ZSTD_WINDOWLOG_ABSOLUTEMIN`) for the frame header. Clamping after
@@ -135,65 +163,156 @@ pub const Params = struct {
         // at most 512 bytes, where the floor is what moves the window.
         const source_log = nextPow2Log(source_len);
         const shrunk_window_log = @min(row.window_log, source_log);
+        // No dictionary here, so `ZSTD_dictAndWindowLog` returns the shrunk
+        // window unchanged (`zstd_compress.c:1439-1441`).
+        const dict_and_window_log = shrunk_window_log;
+        const cycle_log: i32 = @as(i32, row.chain_log) -
+            @as(i32, @intFromBool(@backingInt(row.strategy) >= @backingInt(Strategy.btlazy2)));
+        var chain_log: u6 = row.chain_log;
+        if (cycle_log > @as(i32, dict_and_window_log)) {
+            chain_log = @intCast(@as(i32, row.chain_log) -
+                (cycle_log - @as(i32, dict_and_window_log)));
+        }
+        var hash_log = @min(row.hash_log, dict_and_window_log + 1);
+        if (row.strategy.rowSupported()) {
+            // `useRowMatchFinder == ZSTD_ps_auto` is conservatively enabled
+            // for the clamp: `(hashLog - rowLog + 8) <= 32`.
+            const row_log: u6 = @intCast(@min(@max(row.search_log, 4), 6));
+            const max_hash_log: u6 = @intCast(24 + @as(u32, row_log));
+            hash_log = @min(hash_log, max_hash_log);
+        }
         return .{
             .level = level,
             .strategy = row.strategy,
             .window_log = @max(shrunk_window_log, 10),
-            .hash_log = @min(row.hash_log, shrunk_window_log + 1),
-            .chain_log = @min(row.chain_log, shrunk_window_log),
+            .hash_log = hash_log,
+            .chain_log = chain_log,
             .mls = row.mls,
+            .search_log = row.search_log,
+            .target_length = row.target_length,
         };
     }
 };
 
 /// One level's row of `clevels.h`'s four size-class tables: the columns the
-/// finder reads (W, C, H, L — window, chain, hash, minMatch) and the
-/// strategy that picks the scan.
+/// finder reads (W, C, H, S, L, TL — window, chain, hash, search, minMatch,
+/// targetLength) and the strategy that picks the scan.
 const Row = struct {
     window_log: u6,
     chain_log: u6,
     hash_log: u6,
+    search_log: u6,
     mls: u3,
+    target_length: u16,
     strategy: Strategy,
 };
 
-/// `ZSTD_defaultCParameters[tableID][level]` (`clevels.h`): the row for a
-/// size class. The class is `(rSize <= 256 KB) + (rSize <= 128 KB) +
-/// (rSize <= 16 KB)` (`ZSTD_getCParams_internal`, `zstd_compress.c:7759`).
-/// The landed levels are 1-3; the option gate rejects every other level
-/// before a frame starts.
+/// One `clevels.h` row: (W, C, H, S, L, TL, strategy).
+fn levelRow(
+    window_log: u6,
+    chain_log: u6,
+    hash_log: u6,
+    search_log: u6,
+    mls: u3,
+    target_length: u16,
+    strategy: Strategy,
+) Row {
+    return .{
+        .window_log = window_log,
+        .chain_log = chain_log,
+        .hash_log = hash_log,
+        .search_log = search_log,
+        .mls = mls,
+        .target_length = target_length,
+        .strategy = strategy,
+    };
+}
+
 fn classRow(level: u8, size: usize) Row {
     const big = size > 256 * 1024;
     const medium = size > 128 * 1024;
     const small = size > 16 * 1024;
     return switch (level) {
         1 => if (big)
-            .{ .window_log = 19, .chain_log = 13, .hash_log = 14, .mls = 7, .strategy = .fast }
+            levelRow(19, 13, 14, 1, 7, 0, .fast)
         else if (medium)
-            .{ .window_log = 18, .chain_log = 13, .hash_log = 14, .mls = 6, .strategy = .fast }
+            levelRow(18, 13, 14, 1, 6, 0, .fast)
         else if (small)
-            .{ .window_log = 17, .chain_log = 12, .hash_log = 13, .mls = 6, .strategy = .fast }
+            levelRow(17, 12, 13, 1, 6, 0, .fast)
         else
-            .{ .window_log = 14, .chain_log = 14, .hash_log = 15, .mls = 5, .strategy = .fast },
-        // Level 2: fast in the default, <= 128-KiB, and <= 16-KiB classes
-        // (minMatch 4 in the tiny one), dfast in the <= 256-KiB class
-        // (`clevels.h:56,82,108`).
+            levelRow(14, 14, 15, 1, 5, 0, .fast),
         2 => if (big)
-            .{ .window_log = 20, .chain_log = 15, .hash_log = 16, .mls = 6, .strategy = .fast }
+            levelRow(20, 15, 16, 1, 6, 0, .fast)
         else if (medium)
-            .{ .window_log = 18, .chain_log = 14, .hash_log = 14, .mls = 5, .strategy = .dfast }
+            levelRow(18, 14, 14, 1, 5, 0, .dfast)
         else if (small)
-            .{ .window_log = 17, .chain_log = 13, .hash_log = 15, .mls = 5, .strategy = .fast }
+            levelRow(17, 13, 15, 1, 5, 0, .fast)
         else
-            .{ .window_log = 14, .chain_log = 14, .hash_log = 15, .mls = 4, .strategy = .fast },
+            levelRow(14, 14, 15, 1, 4, 0, .fast),
         3 => if (big)
-            .{ .window_log = 21, .chain_log = 16, .hash_log = 17, .mls = 5, .strategy = .dfast }
+            levelRow(21, 16, 17, 1, 5, 0, .dfast)
         else if (medium)
-            .{ .window_log = 18, .chain_log = 16, .hash_log = 16, .mls = 4, .strategy = .dfast }
+            levelRow(18, 16, 16, 1, 4, 0, .dfast)
         else if (small)
-            .{ .window_log = 17, .chain_log = 15, .hash_log = 16, .mls = 5, .strategy = .dfast }
+            levelRow(17, 15, 16, 2, 5, 0, .dfast)
         else
-            .{ .window_log = 14, .chain_log = 14, .hash_log = 15, .mls = 4, .strategy = .dfast },
+            levelRow(14, 14, 15, 2, 4, 0, .dfast),
+        4 => if (big)
+            levelRow(21, 18, 18, 1, 5, 0, .dfast)
+        else if (medium)
+            levelRow(18, 16, 17, 3, 5, 2, .greedy)
+        else if (small)
+            levelRow(17, 17, 17, 2, 4, 0, .dfast)
+        else
+            levelRow(14, 14, 14, 4, 4, 2, .greedy),
+        5 => if (big)
+            levelRow(21, 18, 19, 3, 5, 2, .greedy)
+        else if (medium)
+            levelRow(18, 17, 18, 5, 5, 2, .greedy)
+        else if (small)
+            levelRow(17, 16, 17, 3, 4, 2, .greedy)
+        else
+            levelRow(14, 14, 14, 3, 4, 4, .lazy),
+        6 => if (big)
+            levelRow(21, 18, 19, 3, 5, 4, .lazy)
+        else if (medium)
+            levelRow(18, 18, 19, 3, 5, 4, .lazy)
+        else if (small)
+            levelRow(17, 16, 17, 3, 4, 4, .lazy)
+        else
+            levelRow(14, 14, 14, 4, 4, 8, .lazy2),
+        7 => if (big)
+            levelRow(21, 19, 20, 4, 5, 8, .lazy)
+        else if (medium)
+            levelRow(18, 18, 19, 4, 4, 4, .lazy)
+        else if (small)
+            levelRow(17, 16, 17, 3, 4, 8, .lazy2)
+        else
+            levelRow(14, 14, 14, 6, 4, 8, .lazy2),
+        8 => if (big)
+            levelRow(21, 19, 20, 4, 5, 16, .lazy2)
+        else if (medium)
+            levelRow(18, 18, 19, 4, 4, 8, .lazy2)
+        else if (small)
+            levelRow(17, 16, 17, 4, 4, 8, .lazy2)
+        else
+            levelRow(14, 14, 14, 8, 4, 8, .lazy2),
+        9 => if (big)
+            levelRow(22, 20, 21, 4, 5, 16, .lazy2)
+        else if (medium)
+            levelRow(18, 18, 19, 5, 4, 8, .lazy2)
+        else if (small)
+            levelRow(17, 16, 17, 5, 4, 8, .lazy2)
+        else
+            levelRow(14, 15, 14, 5, 4, 8, .btlazy2),
+        10 => if (big)
+            levelRow(22, 21, 22, 5, 5, 16, .lazy2)
+        else if (medium)
+            levelRow(18, 18, 19, 6, 4, 8, .lazy2)
+        else if (small)
+            levelRow(17, 16, 17, 6, 4, 8, .lazy2)
+        else
+            levelRow(14, 15, 14, 9, 4, 8, .btlazy2),
         else => unreachable,
     };
 }
@@ -496,6 +615,8 @@ pub const DictParams = struct {
     chain_log: u5,
     mls: u3,
     strategy: Strategy,
+    search_log: u6,
+    target_length: u16,
 };
 
 /// The dictionary's own parameters, from its whole file length.
@@ -507,21 +628,39 @@ pub fn dictParams(level: u8, dict_source_len: usize) DictParams {
         .chain_log = @intCast(class.chain_log),
         .mls = class.mls,
         .strategy = class.strategy,
+        .search_log = class.search_log,
+        .target_length = class.target_length,
     };
     // `ZSTD_adjustCParams_internal` (`zstd_compress.c:1520-1586`): the
     // window shrinks to cover the 513-byte source and the dictionary, the
-    // hash clamps to that window plus one, the chain log to the window.
+    // hash clamps to that window plus one, the chain log through
+    // `ZSTD_cycleLog` to the window.
     const source_len = 513;
     const total = source_len + dict_source_len;
     const src_log = @max(nextPow2Log(total), 6);
     const window_log = @min(row.window_log, src_log);
     const dict_and_window_log = dictAndWindowLog(window_log, source_len, dict_source_len);
+    const cycle_log: i32 = @as(i32, row.chain_log) -
+        @as(i32, @intFromBool(@backingInt(row.strategy) >= @backingInt(Strategy.btlazy2)));
+    var chain_log: u5 = row.chain_log;
+    if (cycle_log > @as(i32, dict_and_window_log)) {
+        chain_log = @intCast(@as(i32, row.chain_log) -
+            (cycle_log - @as(i32, dict_and_window_log)));
+    }
+    var hash_log: u5 = @intCast(@min(row.hash_log, dict_and_window_log + 1));
+    if (row.strategy.rowSupported()) {
+        const row_log: u6 = @intCast(@min(@max(row.search_log, 4), 6));
+        const max_hash_log: u6 = @intCast(24 + @as(u32, row_log));
+        hash_log = @min(hash_log, @as(u5, @intCast(max_hash_log)));
+    }
     return .{
-        .window_log = window_log,
-        .hash_log = @intCast(@min(row.hash_log, dict_and_window_log + 1)),
-        .chain_log = @intCast(@min(row.chain_log, dict_and_window_log)),
+        .window_log = @max(window_log, 10),
+        .hash_log = hash_log,
+        .chain_log = chain_log,
         .mls = row.mls,
         .strategy = row.strategy,
+        .search_log = row.search_log,
+        .target_length = row.target_length,
     };
 }
 
@@ -553,6 +692,8 @@ pub fn forSourceAttached(level: u8, source_len: usize, dict: DictParams) Params 
         .hash_log = @intCast(@min(dict.hash_log, adjusted_window_log + 1)),
         .chain_log = @intCast(@min(dict.chain_log, adjusted_window_log)),
         .mls = dict.mls,
+        .search_log = dict.search_log,
+        .target_length = dict.target_length,
     };
 }
 
@@ -576,6 +717,8 @@ pub fn forSourceCopied(
         .hash_log = dict.hash_log,
         .chain_log = dict.chain_log,
         .mls = dict.mls,
+        .search_log = dict.search_log,
+        .target_length = dict.target_length,
     };
 }
 
@@ -587,6 +730,8 @@ pub fn attachCutoff(strategy: Strategy) usize {
     return switch (strategy) {
         .fast => 8 * 1024,
         .dfast => 16 * 1024,
+        .greedy, .lazy, .lazy2, .btlazy2, .btopt => 32 * 1024,
+        .btultra, .btultra2 => 8 * 1024,
     };
 }
 
@@ -596,13 +741,28 @@ pub fn attachCutoff(strategy: Strategy) usize {
 /// row's (the `Writer`'s class; a source size would shrink the window).
 pub fn forStreaming(level: u8, window_log: u6) Params {
     const row = classRow(level, std.math.maxInt(usize));
+    const cycle_log: i32 = @as(i32, row.chain_log) -
+        @as(i32, @intFromBool(@backingInt(row.strategy) >= @backingInt(Strategy.btlazy2)));
+    var chain_log: u6 = row.chain_log;
+    if (cycle_log > @as(i32, window_log)) {
+        chain_log = @intCast(@as(i32, row.chain_log) -
+            (cycle_log - @as(i32, window_log)));
+    }
+    var hash_log = @min(row.hash_log, window_log + 1);
+    if (row.strategy.rowSupported()) {
+        const row_log: u6 = @intCast(@min(@max(row.search_log, 4), 6));
+        const max_hash_log: u6 = @intCast(24 + @as(u32, row_log));
+        hash_log = @min(hash_log, max_hash_log);
+    }
     return .{
         .level = level,
         .strategy = row.strategy,
         .window_log = window_log,
-        .hash_log = @intCast(@min(row.hash_log, window_log + 1)),
-        .chain_log = @intCast(@min(row.chain_log, window_log)),
+        .hash_log = hash_log,
+        .chain_log = chain_log,
         .mls = row.mls,
+        .search_log = row.search_log,
+        .target_length = row.target_length,
     };
 }
 

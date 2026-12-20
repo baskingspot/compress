@@ -32,14 +32,25 @@ const common = @import("common.zig");
 /// candidate boundary is a multiple of this.
 const chunk_size: usize = 8 * 1024;
 
-/// `HASHLOG_MAX` / the level-0 record's `hashLog` (`zstd_preSplit.c:31,173`):
-/// the fingerprint's 256 slots, hashed from 2 bytes (at `hashLog` 8 the hash
-/// is just the first byte).
-const hash_log: u5 = 8;
-const hash_size: usize = 1 << hash_log;
+/// `HASHLOG_MAX` (`zstd_preSplit.c:31`): the fingerprint's widest table,
+/// 1024 slots. The by-chunks levels use `hashLog` 8, 9, or 10
+/// (`zstd_preSplit.c:154-188`).
+const hash_log_max: u5 = 10;
+const hash_size_max: usize = 1 << hash_log_max;
 
-/// The level-0 record's sampling rate (`FP_RECORD(43)`, `zstd_preSplit.c:159`).
-const sampling_rate: usize = 43;
+/// `KNUTH` (`zstd_preSplit.c:33`): the 2-byte hash's multiplier for
+/// `hashLog > 8`.
+const knuth: u32 = 0x9e37_79b9;
+
+/// The by-chunks records: `(sampling rate, hashLog)` for levels 0-3
+/// (`zstd_preSplit.c:153-188`): 43/8 (dfast), 11/9 (greedy, lazy), 5/10
+/// (lazy2, btlazy2), 1/10 (btopt and above).
+const chunk_records = [4]struct { rate: usize, hash_log: u5 }{
+    .{ .rate = 43, .hash_log = 8 },
+    .{ .rate = 11, .hash_log = 9 },
+    .{ .rate = 5, .hash_log = 10 },
+    .{ .rate = 1, .hash_log = 10 },
+};
 
 /// `THRESHOLD_PENALTY` (`zstd_preSplit.c:25`): the comparison's starting
 /// penalty, which relaxes by one per chunk until it reaches zero.
@@ -49,12 +60,14 @@ const threshold_penalty: i32 = 3;
 const threshold_penalty_rate: u64 = 16;
 const threshold_base: u64 = threshold_penalty_rate - 2;
 
-/// One byte-distribution fingerprint (`zstd_preSplit.c:37-40`): the sampled
+/// A byte-distribution fingerprint (`zstd_preSplit.c:37-40`): the sampled
 /// positions' counts per hash slot, and the sample count the C tracks
 /// separately (`addEvents_generic`'s `limit / samplingRate`, which is one
 /// less than the loop's increment count when the chunk does not divide).
+/// The C's struct always holds `HASHTABLESIZE` slots; only the first
+/// `1 << hashLog` are ever touched.
 const Fingerprint = struct {
-    events: [hash_size]u32 = @splat(0),
+    events: [hash_size_max]u32 = @splat(0),
     nb_events: usize = 0,
 };
 
@@ -65,27 +78,40 @@ const Stats = struct {
     new: Fingerprint = .{},
 };
 
-/// `recordFingerprint_generic` at level 0's parameters
-/// (`zstd_preSplit.c:70-77,160`): zero the slots, then count the sampled
-/// positions' first bytes. `src.len` is `chunk_size`.
-fn recordFingerprint(fingerprint: *Fingerprint, src: []const u8) void {
+/// `hash2` (`zstd_preSplit.c:35-42`): at `hashLog` 8 the hash is the first
+/// byte; above it, the 2-byte little-endian value times KNUTH, top bits.
+inline fn hash2(bytes: []const u8, position: usize, hash_log: u5) usize {
+    assert(position < bytes.len);
+    if (hash_log == 8) return bytes[position];
+    assert(position + 2 <= bytes.len);
+    const word: u32 = common.readInt(u16, bytes[position..][0..2]);
+    const shift: u5 = @intCast(32 - @as(u6, hash_log));
+    return @intCast((word *% knuth) >> shift);
+}
+
+/// `recordFingerprint_generic` (`zstd_preSplit.c:70-77`): zero the live
+/// slots, then count the sampled positions' 2-byte hashes. `src.len` is
+/// `chunk_size`.
+fn recordFingerprint(fingerprint: *Fingerprint, src: []const u8, rate: usize, hash_log: u5) void {
     assert(src.len == chunk_size);
-    fastmem.set(u32, &fingerprint.events, 0);
+    const hash_size: usize = @as(usize, 1) << hash_log;
+    fastmem.set(u32, fingerprint.events[0..hash_size], 0);
     fingerprint.nb_events = 0;
     // `limit = srcSize - HASHLENGTH + 1`: 2-byte hashes need one byte of
-    // slack, and at hashLog 8 the hash of the pair is its first byte.
+    // slack.
     const limit = src.len - 1;
     var n: usize = 0;
-    while (n < limit) : (n += sampling_rate) {
-        fingerprint.events[src[n]] += 1;
+    while (n < limit) : (n += rate) {
+        fingerprint.events[hash2(src, n, hash_log)] += 1;
     }
     // The C's count, not the loop's: `limit / samplingRate`.
-    fingerprint.nb_events = limit / sampling_rate;
+    fingerprint.nb_events = limit / rate;
 }
 
 /// `fpDistance` (`zstd_preSplit.c:118-130`) at the level's `hashLog`: the
 /// sum over slots of the cross-product difference, in 64-bit arithmetic.
-fn fpDistance(a: *const Fingerprint, b: *const Fingerprint) u64 {
+fn fpDistance(a: *const Fingerprint, b: *const Fingerprint, hash_log: u5) u64 {
+    const hash_size: usize = @as(usize, 1) << hash_log;
     var distance: u64 = 0;
     for (0..hash_size) |n| {
         const left = @as(i64, a.events[n]) * @as(i64, @intCast(b.nb_events));
@@ -99,40 +125,53 @@ fn fpDistance(a: *const Fingerprint, b: *const Fingerprint) u64 {
 /// `compareFingerprints` (`zstd_preSplit.c:135-147`): whether the new chunk
 /// differs from the past by at least the threshold — `deviation >=
 /// p50 * (THRESHOLD_BASE + penalty) / THRESHOLD_PENALTY_RATE`.
-fn compareFingerprints(ref: *const Fingerprint, new: *const Fingerprint, penalty: i32) bool {
+fn compareFingerprints(
+    ref: *const Fingerprint,
+    new: *const Fingerprint,
+    penalty: i32,
+    hash_log: u5,
+) bool {
     assert(ref.nb_events > 0);
     assert(new.nb_events > 0);
     const p50 = @as(u64, ref.nb_events) * @as(u64, new.nb_events);
-    const deviation = fpDistance(ref, new);
+    const deviation = fpDistance(ref, new, hash_log);
     const threshold = p50 * @as(u64, @intCast(@as(i64, threshold_base) + penalty)) /
         threshold_penalty_rate;
     return deviation >= threshold;
 }
 
 /// `mergeEvents` (`zstd_preSplit.c:149-156`): fold the new chunk into the
-/// past.
+/// past. The C loops all `HASHTABLESIZE` slots; slots past the live table
+/// stay zero.
 fn mergeEvents(acc: *Fingerprint, new: *const Fingerprint) void {
     for (&acc.events, new.events) |*slot, count| slot.* += count;
     acc.nb_events += new.nb_events;
 }
 
-/// `ZSTD_splitBlock_byChunks` at the dfast level's resolved 0
-/// (`zstd_preSplit.c:158-190`): the first 8-KiB chunk boundary whose chunk
+/// `ZSTD_splitBlock_byChunks` (`zstd_preSplit.c:158-190`) at a resolved
+/// by-chunks level 0-3: the first 8-KiB chunk boundary whose chunk
 /// fingerprint differs too much from the accumulated past, or `block.len`
 /// when the whole block is one fingerprint.
-pub fn splitBlockByChunks(block: []const u8) usize {
+pub fn splitBlockByChunksAt(block: []const u8, level: u2) usize {
     assert(block.len == 128 * 1024);
+    const record = chunk_records[level];
     var stats: Stats = .{};
-    recordFingerprint(&stats.past, block[0..chunk_size]);
+    recordFingerprint(&stats.past, block[0..chunk_size], record.rate, record.hash_log);
     var penalty: i32 = threshold_penalty;
     var pos: usize = chunk_size;
     while (pos <= block.len - chunk_size) : (pos += chunk_size) {
-        recordFingerprint(&stats.new, block[pos..][0..chunk_size]);
-        if (compareFingerprints(&stats.past, &stats.new, penalty)) return pos;
+        recordFingerprint(&stats.new, block[pos..][0..chunk_size], record.rate, record.hash_log);
+        if (compareFingerprints(&stats.past, &stats.new, penalty, record.hash_log)) return pos;
         mergeEvents(&stats.past, &stats.new);
         if (penalty > 0) penalty -= 1;
     }
     return block.len;
+}
+
+/// `ZSTD_splitBlock_byChunks` at dfast's resolved level 0
+/// (`zstd_preSplit.c:158-190`), the level the landed dfast rows use.
+pub fn splitBlockByChunks(block: []const u8) usize {
+    return splitBlockByChunksAt(block, 0);
 }
 
 /// `SEGMENT_SIZE` (`zstd_preSplit.c:194`): the border splitter's histogram
@@ -160,12 +199,12 @@ pub fn splitBlockFromBorders(block: []const u8) usize {
     var new: Fingerprint = .{};
     countBytes(&past, block[0..segment_size]);
     countBytes(&new, block[block.len - segment_size ..][0..segment_size]);
-    if (!compareFingerprints(&past, &new, 0)) return block.len;
+    if (!compareFingerprints(&past, &new, 0, 8)) return block.len;
     var middle: Fingerprint = .{};
     const middle_start = block.len / 2 - segment_size / 2;
     countBytes(&middle, block[middle_start..][0..segment_size]);
-    const dist_from_begin = fpDistance(&past, &middle);
-    const dist_from_end = fpDistance(&new, &middle);
+    const dist_from_begin = fpDistance(&past, &middle, 8);
+    const dist_from_end = fpDistance(&new, &middle, 8);
     const min_distance: u64 = segment_size * segment_size / 3;
     const difference = @as(i64, @intCast(dist_from_begin)) -
         @as(i64, @intCast(dist_from_end));
@@ -201,7 +240,10 @@ pub fn optimalBlockSize(
     if (savings < 3) return full;
     return switch (strategy) {
         .fast => splitBlockFromBorders(source[chunk_start..][0..full]),
-        .dfast => splitBlockByChunks(source[chunk_start..][0..full]),
+        .dfast => splitBlockByChunksAt(source[chunk_start..][0..full], 0),
+        .greedy, .lazy => splitBlockByChunksAt(source[chunk_start..][0..full], 1),
+        .lazy2, .btlazy2 => splitBlockByChunksAt(source[chunk_start..][0..full], 2),
+        .btopt, .btultra, .btultra2 => splitBlockByChunksAt(source[chunk_start..][0..full], 3),
     };
 }
 

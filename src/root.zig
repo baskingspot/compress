@@ -39,7 +39,7 @@ pub const snappy = @import("snappy/root.zig");
 /// buffers, no heap allocation. API: `src/zlib/README.md`. Format:
 /// docs/specs/rfc1950-zlib.txt.
 pub const zlib = @import("zlib/root.zig");
-/// zstd (RFC 8878): one-shot `encode.compress` (levels 1-3) and
+/// zstd (RFC 8878): one-shot `encode.compress` (levels 1-10) and
 /// `decode.decompress`, and the streaming `Reader` and `Writer`, with XXH64
 /// frame checksum verification and dictionaries (`zstd.Dictionary`, §5).
 /// Caller-owned buffers; only the `*Alloc` pumps allocate, for the call.

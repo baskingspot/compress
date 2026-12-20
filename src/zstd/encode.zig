@@ -44,6 +44,9 @@ const split_compress = @import("split_compress.zig");
 
 /// The compression levels this encoder implements, named by the CLI scale.
 /// The tag is the level number, so `@backingInt` spells the CLI's value.
+/// Levels 1-10 are implemented (the fast, dfast, greedy, lazy, lazy2, and
+/// btlazy2 strategies across the four size classes); 11 and up are not
+/// representable.
 pub const Level = enum(u8) {
     /// The fast class: `ZSTD_fast`, byte-identical to `zstd -1`.
     @"1" = 1,
@@ -53,6 +56,27 @@ pub const Level = enum(u8) {
     @"2" = 2,
     /// `ZSTD_dfast`, byte-identical to `zstd -3` up to the 8 MiB job size.
     @"3" = 3,
+    /// The level-4 class: dfast in the default and <= 128-KiB classes
+    /// (widened to H18/C18), greedy in the <= 256-KiB (row) and <= 16-KiB
+    /// (hash chain) classes.
+    @"4" = 4,
+    /// Level 5: greedy in the default, <= 256-KiB, and <= 128-KiB classes
+    /// (row parser), lazy in the <= 16-KiB (hash chain) class.
+    @"5" = 5,
+    /// Level 6: lazy in the default, <= 256-KiB, and <= 128-KiB classes
+    /// (row parser), lazy2 in the <= 16-KiB class.
+    @"6" = 6,
+    /// Level 7: lazy in the default and <= 256-KiB classes, lazy2 in the
+    /// <= 128-KiB and <= 16-KiB classes.
+    @"7" = 7,
+    /// Level 8: lazy2 at every size class.
+    @"8" = 8,
+    /// Level 9: lazy2 in the default, <= 256-KiB, and <= 128-KiB classes
+    /// (windowLog 22 in the default row), btlazy2 in the <= 16-KiB class.
+    @"9" = 9,
+    /// Level 10: lazy2 in the default, <= 256-KiB, and <= 128-KiB classes
+    /// (H22 in the default row), btlazy2 in the <= 16-KiB class.
+    @"10" = 10,
 
     /// The level for a CLI-scale number, or `null` when this encoder does not
     /// implement it. Use this at a boundary where the number comes from
@@ -119,6 +143,7 @@ pub fn Buffer(comptime max_level: Level) type {
         sequences: [block_compress.max_sequences]sequences_compress.Sequence = undefined,
         long_table: [capacity.long_entries]u32 = undefined,
         small_table: [capacity.small_entries]u32 = undefined,
+        tag_table: [capacity.tag_entries]u8 = undefined,
     };
 }
 
@@ -171,6 +196,9 @@ pub fn compress(source: []const u8, target: []u8, options: Options) Error!usize 
         .@"1" => compressStack(.@"1", source, target, options),
         .@"2" => compressStack(.@"2", source, target, options),
         .@"3" => compressStack(.@"3", source, target, options),
+        // The level-4 buffer is about 2.75 MiB, past the ~2 MiB stack
+        // budget: the safer buffered/allocating forms are required.
+        .@"4", .@"5", .@"6", .@"7", .@"8", .@"9", .@"10" => error.BufferRequired,
     };
 }
 
@@ -255,16 +283,14 @@ pub fn compressBuffered(
     // width at reset. The copy path instead starts from the dictionary's own
     // tables, tags stripped (`ZSTD_copyCDictTableIntoCCtx`): their entries are
     // the content's positions, and the scan writes the frame's over them.
-    const long_len: usize = @as(usize, 1) << @intCast(params.hash_log);
-    const small_len: usize = if (params.strategy == .dfast)
-        @as(usize, 1) << @intCast(params.chain_log)
-    else
-        0;
-    assert(long_len <= buffer.long_table.len);
-    assert(small_len <= buffer.small_table.len);
+    const lengths = block_compress.tableLengths(params);
+    assert(lengths.long <= buffer.long_table.len);
+    assert(lengths.small <= buffer.small_table.len);
+    assert(lengths.tag <= buffer.tag_table.len);
     const tables: block_compress.Tables = .{
-        .long = buffer.long_table[0..long_len],
-        .small = if (small_len > 0) buffer.small_table[0..small_len] else &.{},
+        .long = buffer.long_table[0..lengths.long],
+        .small = if (lengths.small > 0) buffer.small_table[0..lengths.small] else &.{},
+        .tag = if (lengths.tag > 0) buffer.tag_table[0..lengths.tag] else &.{},
     };
     if (dict.content.len > 0 and dict.table == null and dict.dfast == null) {
         const d = options.dict.?;
@@ -276,6 +302,7 @@ pub fn compressBuffered(
     } else {
         fastmem.set(u32, tables.long, 0);
         if (tables.small.len > 0) fastmem.set(u32, tables.small, 0);
+        if (tables.tag.len > 0) fastmem.set(u8, tables.tag, 0);
     }
     if (source.len == 0) {
         // `§3.1.1.2` — "Each frame must have at least 1 block": the empty
@@ -334,7 +361,7 @@ pub fn compressBuffered(
                 if (offset - base > window_size) {
                     const slide = offset - base - window_size;
                     base += slide;
-                    block_compress.rebaseTable(tables, slide);
+                    block_compress.rebaseFrame(&state, tables, params, slide);
                 }
                 const written = try block_compress.writeBlock(
                     &state,
@@ -378,6 +405,13 @@ pub fn compressAlloc(
         .@"1" => compressAllocLevel(.@"1", allocator, source, target, options),
         .@"2" => compressAllocLevel(.@"2", allocator, source, target, options),
         .@"3" => compressAllocLevel(.@"3", allocator, source, target, options),
+        .@"4" => compressAllocLevel(.@"4", allocator, source, target, options),
+        .@"5" => compressAllocLevel(.@"5", allocator, source, target, options),
+        .@"6" => compressAllocLevel(.@"6", allocator, source, target, options),
+        .@"7" => compressAllocLevel(.@"7", allocator, source, target, options),
+        .@"8" => compressAllocLevel(.@"8", allocator, source, target, options),
+        .@"9" => compressAllocLevel(.@"9", allocator, source, target, options),
+        .@"10" => compressAllocLevel(.@"10", allocator, source, target, options),
     };
 }
 
@@ -1246,10 +1280,17 @@ test "compressBuffered and compressAlloc write the same frames, and the buffers 
     try testing.expectEqual(@as(usize, 786_436), @sizeOf(Buffer(.@"1")));
     try testing.expectEqual(@as(usize, 983_044), @sizeOf(Buffer(.@"2")));
     try testing.expectEqual(@as(usize, 1_441_796), @sizeOf(Buffer(.@"3")));
+    try testing.expectEqual(@as(usize, 2_883_588), @sizeOf(Buffer(.@"4")));
+    try testing.expectEqual(@as(usize, 4_325_380), @sizeOf(Buffer(.@"5")));
+    try testing.expectEqual(@as(usize, 4_325_380), @sizeOf(Buffer(.@"6")));
+    try testing.expectEqual(@as(usize, 6_946_820), @sizeOf(Buffer(.@"7")));
+    try testing.expectEqual(@as(usize, 6_946_820), @sizeOf(Buffer(.@"8")));
+    try testing.expectEqual(@as(usize, 12_189_700), @sizeOf(Buffer(.@"9")));
+    try testing.expectEqual(@as(usize, 22_675_460), @sizeOf(Buffer(.@"10")));
     try testing.expectEqual(@as(usize, 786_436), @sizeOf(DefaultBuffer));
     // The unimplemented levels are not representable; the named forward
     // refusals exist in the public error set.
-    try testing.expectEqual(@as(?Level, null), Level.fromInt(4));
+    try testing.expectEqual(@as(?Level, null), Level.fromInt(11));
     try testing.expectEqual(@as(?Level, null), Level.fromInt(19));
     const refusal: Error = error.BufferRequired;
     try testing.expectEqual(error.BufferRequired, refusal);
@@ -1761,4 +1802,199 @@ test "the Fibonacci histogram's deep literals tree round-trips" {
         source[swap] = byte;
     }
     _ = try expectRoundTrip(&source);
+}
+
+/// The implemented levels 4-10, in order.
+const lazy_levels = [_]Level{
+    .@"4", .@"5", .@"6", .@"7", .@"8", .@"9", .@"10",
+};
+
+/// Compress `source` at `level` through the allocator pump (the stack form
+/// refuses these levels) into a fresh bound-sized target, decode it back
+/// through the landed one-shot with the sentinel overrun check, and return the
+/// frame's length.
+fn expectAllocRoundTrip(level: Level, source: []const u8) !usize {
+    const gpa = testing.allocator;
+    const frame_buffer = try gpa.alloc(u8, maxCompressedLength(source.len));
+    defer gpa.free(frame_buffer);
+    const written = try compressAlloc(gpa, source, frame_buffer, .{ .level = level });
+    try testing.expect(written <= frame_buffer.len);
+    const plain = try gpa.alloc(u8, source.len + 64);
+    defer gpa.free(plain);
+    internal.sentinel.fill(plain);
+    const decoded = try decode.decompress(frame_buffer[0..written], plain, null);
+    try testing.expectEqual(source.len, decoded);
+    try testing.expectEqualSlices(u8, source, plain[0..decoded]);
+    try internal.sentinel.expect(plain, decoded);
+    return written;
+}
+
+test "levels 4 through 10 round-trip through the landed decoder" {
+    // RFC 8878 §3.1.1 — each level's frames decode to the source, byte for
+    // byte, across the four `clevels.h` size classes and their boundaries,
+    // with the sentinel overrun check.
+    var source: [320 * 1024]u8 = undefined;
+    const sizes = [_]usize{
+        0,      1,      6,      7,      8,      31,    100,   255,
+        256,    1024,   4096,   16384,  16385,  32768, 65536, 131072,
+        131073, 200000, 262144, 262145, 300000,
+    };
+    for (lazy_levels) |level| {
+        for ([_]golden.Shape{ .text, .rle, .random, .skewlit, .mixed, .words, .zeros }) |shape| {
+            if (shape == .mixed or shape == .words or shape == .skewlit) {
+                for ([_]usize{ 100, 4096, 16385, 131073, 300000 }) |size| {
+                    golden.fillShape(shape, source[0..size]);
+                    _ = try expectAllocRoundTrip(level, source[0..size]);
+                }
+            } else {
+                for (sizes) |size| {
+                    golden.fillShape(shape, source[0..size]);
+                    _ = try expectAllocRoundTrip(level, source[0..size]);
+                }
+            }
+        }
+    }
+}
+
+test "levels 4 through 10 frames are the CLI's own bytes" {
+    // RFC 8878 §3.1 — the whole emission, header through trailer, against
+    // the pinned CLI v1.5.7's file-form frames (`golden.zig`'s
+    // `encode4_*` .. `encode10_*` groups): the tiny class, the exact
+    // <= 16-KiB, <= 128-KiB, and <= 256-KiB boundaries and shoulders, the
+    // default class start, and the rle shape across the second block class.
+    // Each CLI frame decodes back through our decoder to the input.
+    const gpa = testing.allocator;
+    const targets = [_]struct {
+        text_100: []const u8,
+        text_16384: []const u8,
+        text_16385: []const u8,
+        text_131072: []const u8,
+        text_131073: []const u8,
+        text_262144: []const u8,
+        text_262145: []const u8,
+        rle_133005: []const u8,
+    }{
+        .{
+            .text_100 = &golden.encode4_text_100,
+            .text_16384 = &golden.encode4_text_16384,
+            .text_16385 = &golden.encode4_text_16385,
+            .text_131072 = &golden.encode4_text_131072,
+            .text_131073 = &golden.encode4_text_131073,
+            .text_262144 = &golden.encode4_text_262144,
+            .text_262145 = &golden.encode4_text_262145,
+            .rle_133005 = &golden.encode4_rle_133005,
+        },
+        .{
+            .text_100 = &golden.encode5_text_100,
+            .text_16384 = &golden.encode5_text_16384,
+            .text_16385 = &golden.encode5_text_16385,
+            .text_131072 = &golden.encode5_text_131072,
+            .text_131073 = &golden.encode5_text_131073,
+            .text_262144 = &golden.encode5_text_262144,
+            .text_262145 = &golden.encode5_text_262145,
+            .rle_133005 = &golden.encode5_rle_133005,
+        },
+        .{
+            .text_100 = &golden.encode6_text_100,
+            .text_16384 = &golden.encode6_text_16384,
+            .text_16385 = &golden.encode6_text_16385,
+            .text_131072 = &golden.encode6_text_131072,
+            .text_131073 = &golden.encode6_text_131073,
+            .text_262144 = &golden.encode6_text_262144,
+            .text_262145 = &golden.encode6_text_262145,
+            .rle_133005 = &golden.encode6_rle_133005,
+        },
+        .{
+            .text_100 = &golden.encode7_text_100,
+            .text_16384 = &golden.encode7_text_16384,
+            .text_16385 = &golden.encode7_text_16385,
+            .text_131072 = &golden.encode7_text_131072,
+            .text_131073 = &golden.encode7_text_131073,
+            .text_262144 = &golden.encode7_text_262144,
+            .text_262145 = &golden.encode7_text_262145,
+            .rle_133005 = &golden.encode7_rle_133005,
+        },
+        .{
+            .text_100 = &golden.encode8_text_100,
+            .text_16384 = &golden.encode8_text_16384,
+            .text_16385 = &golden.encode8_text_16385,
+            .text_131072 = &golden.encode8_text_131072,
+            .text_131073 = &golden.encode8_text_131073,
+            .text_262144 = &golden.encode8_text_262144,
+            .text_262145 = &golden.encode8_text_262145,
+            .rle_133005 = &golden.encode8_rle_133005,
+        },
+        .{
+            .text_100 = &golden.encode9_text_100,
+            .text_16384 = &golden.encode9_text_16384,
+            .text_16385 = &golden.encode9_text_16385,
+            .text_131072 = &golden.encode9_text_131072,
+            .text_131073 = &golden.encode9_text_131073,
+            .text_262144 = &golden.encode9_text_262144,
+            .text_262145 = &golden.encode9_text_262145,
+            .rle_133005 = &golden.encode9_rle_133005,
+        },
+        .{
+            .text_100 = &golden.encode10_text_100,
+            .text_16384 = &golden.encode10_text_16384,
+            .text_16385 = &golden.encode10_text_16385,
+            .text_131072 = &golden.encode10_text_131072,
+            .text_131073 = &golden.encode10_text_131073,
+            .text_262144 = &golden.encode10_text_262144,
+            .text_262145 = &golden.encode10_text_262145,
+            .rle_133005 = &golden.encode10_rle_133005,
+        },
+    };
+    var source: [270 * 1024]u8 = undefined;
+    for (lazy_levels, targets) |level, expected| {
+        const cases = [_]struct { shape: golden.Shape, size: usize, bytes: []const u8 }{
+            .{ .shape = .text, .size = 100, .bytes = expected.text_100 },
+            .{ .shape = .text, .size = 16384, .bytes = expected.text_16384 },
+            .{ .shape = .text, .size = 16385, .bytes = expected.text_16385 },
+            .{ .shape = .text, .size = 131072, .bytes = expected.text_131072 },
+            .{ .shape = .text, .size = 131073, .bytes = expected.text_131073 },
+            .{ .shape = .text, .size = 262144, .bytes = expected.text_262144 },
+            .{ .shape = .text, .size = 262145, .bytes = expected.text_262145 },
+            .{ .shape = .rle, .size = 133005, .bytes = expected.rle_133005 },
+        };
+        for (cases) |case| {
+            const input = source[0..case.size];
+            golden.fillShape(case.shape, input);
+            const target = try gpa.alloc(u8, maxCompressedLength(input.len));
+            defer gpa.free(target);
+            const written = try compressAlloc(gpa, input, target, .{ .level = level });
+            try testing.expectEqual(case.bytes.len, written);
+            try testing.expectEqualSlices(u8, case.bytes, target[0..written]);
+            const plain = try gpa.alloc(u8, input.len + 64);
+            defer gpa.free(plain);
+            internal.sentinel.fill(plain);
+            const decoded = try decode.decompress(case.bytes, plain, null);
+            try testing.expectEqual(input.len, decoded);
+            try testing.expectEqualSlices(u8, input, plain[0..decoded]);
+            try internal.sentinel.expect(plain, decoded);
+        }
+    }
+}
+
+test "levels 4 through 10 refuse the stack form and dictionaries" {
+    const gpa = testing.allocator;
+    var source: [1024]u8 = undefined;
+    golden.fillShape(.text, &source);
+    var target: [2048]u8 = undefined;
+    const raw = try gpa.create(Dictionary);
+    defer gpa.destroy(raw);
+    raw.* = Dictionary.initRaw("dictionary");
+    for (lazy_levels) |level| {
+        try testing.expectError(
+            error.BufferRequired,
+            compress(&source, &target, .{ .level = level }),
+        );
+        try testing.expectError(
+            error.DictionaryUnsupported,
+            compressAlloc(gpa, &source, &target, .{
+                .level = level,
+                .dict = raw,
+            }),
+        );
+    }
 }

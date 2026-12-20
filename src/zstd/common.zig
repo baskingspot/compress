@@ -7,14 +7,31 @@
 
 const internal = @import("../internal/root.zig");
 
-/// The C's `ZSTD_strategy` values the landed finders implement: the finder,
-/// splitter, and sequences heuristic select their behavior by strategy, not
-/// by level (level 2 crosses over between
-/// the two by size class, and a dictionary's CDict parameters carry the
-/// strategy too).
+/// The C's `ZSTD_strategy` values (`zstd.h`): the finder, splitter, and
+/// sequences heuristic select their behavior by strategy, not by level
+/// (every level crosses over between strategies by size class, and a
+/// dictionary's CDict parameters carry the strategy too). Values 1-6 are
+/// implemented; 7-9 are the optimal-parser strategies, named so the
+/// strategy-dependent switches read like the C's.
 pub const Strategy = enum(u8) {
     fast = 1,
     dfast = 2,
+    greedy = 3,
+    lazy = 4,
+    lazy2 = 5,
+    btlazy2 = 6,
+    btopt = 7,
+    btultra = 8,
+    btultra2 = 9,
+
+    /// `ZSTD_rowMatchFinderSupported` (`zstd_compress.c:225-227`): greedy
+    /// through lazy2.
+    pub fn rowSupported(strategy: Strategy) bool {
+        return switch (strategy) {
+            .greedy, .lazy, .lazy2 => true,
+            else => false,
+        };
+    }
 };
 
 /// Reads an integer from memory with bit count specified by T.

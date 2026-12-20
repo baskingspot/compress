@@ -89,12 +89,14 @@ pub const State = struct {
     /// sequences section with a nonzero count. Repeat_Mode reuses it, the way
     /// the decoder reuses its own resolved table.
     tables: std.EnumArray(Alphabet, ?Resolved),
-    /// The C's `FSE_repeat_valid` per alphabet: a table that covers its whole
-    /// alphabet, which only a dictionary's entropy tables are promoted to
-    /// (`ZSTD_dictNCountRepeat`, `zstd_compress.c:5044-5058`). No dictionary
-    /// exists in this package, so nothing sets it and Repeat_Mode is never
-    /// selected — exactly the C's own no-dictionary behavior.
-    repeat_valid: std.EnumSet(Alphabet),
+    /// The C's `FSE_repeat` state per alphabet (`fse.h`): `none` (no table to
+    /// repeat), `check` (a table this frame built or a dictionary promoted
+    /// with incomplete statistics — the cost model may test its cost and
+    /// repeat it), or `valid` (a dictionary table covering the whole
+    /// alphabet, which the fast heuristic may reuse blindly). The heuristic
+    /// path consults only `valid`; the cost model for lazy and above treats
+    /// both `valid` and `check` as repeatable.
+    repeat: std.EnumArray(Alphabet, Repeat),
 
     /// A frame state before its first sequences section: no table resolved,
     /// both slots free, and no alphabet promoted.
@@ -102,7 +104,7 @@ pub const State = struct {
         .built = .initUndefined(),
         .active = .initFill(0),
         .tables = .initFill(null),
-        .repeat_valid = .empty,
+        .repeat = .initFill(.none),
     };
 
     /// The state's mutable fields apart from the table storage: everything a
@@ -113,7 +115,7 @@ pub const State = struct {
     pub const Header = struct {
         active: std.EnumArray(Alphabet, u1),
         tables: std.EnumArray(Alphabet, ?Resolved),
-        repeat_valid: std.EnumSet(Alphabet),
+        repeat: std.EnumArray(Alphabet, Repeat),
     };
 
     /// The state's current header, for the block layer's pre-attempt snapshot.
@@ -121,7 +123,7 @@ pub const State = struct {
         return .{
             .active = state.active,
             .tables = state.tables,
-            .repeat_valid = state.repeat_valid,
+            .repeat = state.repeat,
         };
     }
 
@@ -131,9 +133,13 @@ pub const State = struct {
     pub fn restore(state: *State, saved: *const Header) void {
         state.active = saved.active;
         state.tables = saved.tables;
-        state.repeat_valid = saved.repeat_valid;
+        state.repeat = saved.repeat;
     }
 };
+
+/// `FSE_repeat` (`fse.h`): whether a previous table may be repeated, and how
+/// much the encoder trusts it.
+pub const Repeat = enum { none, check, valid };
 
 /// What one alphabet resolved to (`§3.1.1.3.2.1`'s four modes, from the
 /// encoder's side): the decoder's own resolved table, which Repeat_Mode
@@ -452,19 +458,153 @@ fn writeSequenceCount(target: []u8, count: usize) Error!usize {
     return 3;
 }
 
-/// The C's fast-strategy mode ladder (`ZSTD_selectEncodingType`,
-/// `zstd_compress_sequences.c:157-235`) for `strategy < ZSTD_lazy`, with the
-/// strategy's `mult = 10 - strategy` (`:182` — 9 for fast, 8 for dfast, 7 for
-/// greedy): the `dynamicFse_nbSeq_min` threshold is `(1 << defaultNormLog) *
-/// mult >> 3`, so it is 36/72 at fast and 32/64 at dfast (offset/lengths).
+/// `kInverseProbabilityLog256` (`zstd_compress_sequences.c:21-47`):
+/// `floor(-log2(x / 256) * 256)` for `x` in `[0, 256)`, 0 at 0.
+const k_inverse_probability_log256 = [256]u16{
+    0,    2048, 1792, 1642, 1536, 1453, 1386, 1329, 1280, 1236, 1197, 1162,
+    1130, 1100, 1073, 1047, 1024, 1001, 980,  960,  941,  923,  906,  889,
+    874,  859,  844,  830,  817,  804,  791,  779,  768,  756,  745,  734,
+    724,  714,  704,  694,  685,  676,  667,  658,  650,  642,  633,  626,
+    618,  610,  603,  595,  588,  581,  574,  567,  561,  554,  548,  542,
+    535,  529,  523,  517,  512,  506,  500,  495,  489,  484,  478,  473,
+    468,  463,  458,  453,  448,  443,  438,  434,  429,  424,  420,  415,
+    411,  407,  402,  398,  394,  390,  386,  382,  377,  373,  370,  366,
+    362,  358,  354,  350,  347,  343,  339,  336,  332,  329,  325,  322,
+    318,  315,  311,  308,  305,  302,  298,  295,  292,  289,  286,  282,
+    279,  276,  273,  270,  267,  264,  261,  258,  256,  253,  250,  247,
+    244,  241,  239,  236,  233,  230,  228,  225,  222,  220,  217,  215,
+    212,  209,  207,  204,  202,  199,  197,  194,  192,  190,  187,  185,
+    182,  180,  178,  175,  173,  171,  168,  166,  164,  162,  159,  157,
+    155,  153,  151,  149,  146,  144,  142,  140,  138,  136,  134,  132,
+    130,  128,  126,  123,  121,  119,  117,  115,  114,  112,  110,  108,
+    106,  104,  102,  100,  98,   96,   94,   93,   91,   89,   87,   85,
+    83,   82,   80,   78,   76,   74,   73,   71,   69,   67,   66,   64,
+    62,   61,   59,   57,   55,   54,   52,   50,   49,   47,   46,   44,
+    42,   41,   39,   37,   36,   34,   33,   31,   30,   28,   26,   25,
+    23,   22,   20,   19,   17,   16,   14,   13,   11,   10,   8,    7,
+    5,    4,    2,    1,
+};
+
+/// The Predefined_Mode normalized distribution for an alphabet
+/// (`§3.1.1.3.2.2`).
+fn defaultDistribution(alphabet: Alphabet) []const i16 {
+    return switch (alphabet) {
+        .literals_lengths => &sequences.literals_length_distribution,
+        .offsets => &sequences.offset_distribution,
+        .match_lengths => &sequences.match_length_distribution,
+    };
+}
+
+/// `ZSTD_crossEntropyCost` (`zstd_compress_sequences.c:105-122`): the
+/// default table's estimated bits, from the distribution's norm values.
+fn crossEntropyCost(
+    norm: []const i16,
+    accuracy_log: u5,
+    counts: []const u32,
+    max_code: u16,
+) usize {
+    const shift: u5 = @intCast(8 - accuracy_log);
+    var cost: u32 = 0;
+    for (0..@as(usize, max_code) + 1) |symbol| {
+        const norm_acc: u32 = if (norm[symbol] != -1) @intCast(norm[symbol]) else 1;
+        const norm256: u32 = norm_acc << shift;
+        assert(norm256 > 0);
+        assert(norm256 < 256);
+        cost += counts[symbol] * k_inverse_probability_log256[norm256];
+    }
+    return cost >> 8;
+}
+
+/// `ZSTD_entropyCost` (`zstd_compress_sequences.c:71-88`): the entropy
+/// bound of the distribution itself, on the 256-scale inverse probability
+/// table.
+fn entropyCost(counts: []const u32, max_code: u16, total: u32) usize {
+    assert(total > 0);
+    var cost: u32 = 0;
+    for (0..@as(usize, max_code) + 1) |symbol| {
+        const count = counts[symbol];
+        var norm: u32 = (256 * count) / total;
+        if (count != 0 and norm == 0) norm = 1;
+        cost += count * k_inverse_probability_log256[norm];
+    }
+    return cost >> 8;
+}
+
+/// `ZSTD_fseBitCost` (`zstd_compress_sequences.c:92-119`): the estimated
+/// bits of encoding the distribution with an existing table, or null when
+/// the table cannot represent every symbol the distribution uses.
+fn fseBitCost(
+    table: *const fse_compress.Table,
+    counts: []const u32,
+    max_code: u16,
+) ?usize {
+    const accuracy_log: u5 = 8;
+    if (table.maxSymbol() < max_code) return null;
+    const table_log: u32 = table.norm.accuracy_log;
+    const bad_cost = (table_log + 1) << accuracy_log;
+    var cost: u64 = 0;
+    for (0..@as(usize, max_code) + 1) |symbol| {
+        if (counts[symbol] == 0) continue;
+        const bit_cost = table.bitCost(@intCast(symbol), accuracy_log);
+        if (bit_cost >= bad_cost) return null;
+        cost += @as(u64, counts[symbol]) * bit_cost;
+    }
+    return @intCast(cost >> accuracy_log);
+}
+
+/// `ZSTD_NCountCost` (`zstd_compress_sequences.c:59-68`): the table
+/// description's byte length for the distribution, normalized at the
+/// optimal accuracy log.
+fn nCountCost(
+    alphabet: Alphabet,
+    stats: *const Stats,
+    sequence_count: u32,
+) ?usize {
+    const spec = specOf(alphabet);
+    const accuracy_log = fse_compress.optimalAccuracyLog(
+        spec.accuracy_log_max,
+        sequence_count,
+        stats.max_code,
+        2,
+    );
+    var norm: fse_compress.Norm = undefined;
+    fse_compress.normalize(
+        &norm,
+        &stats.counts,
+        sequence_count,
+        stats.max_code,
+        accuracy_log,
+        if (sequence_count >= 2048) .minus_one else .one,
+    ) catch return null;
+    var scratch: [512]u8 = undefined;
+    return fse_compress.writeDescription(&scratch, &norm) catch return null;
+}
+
+/// The table a repeat-cost estimate reads: the previous block's resolved
+/// table, `null` when it cannot be a repeat source (RLE has no FSE table).
+fn repeatTable(state: *const State, alphabet: Alphabet) ?*const fse_compress.Table {
+    const resolved = state.tables.get(alphabet) orelse return null;
+    return switch (resolved) {
+        .fse => |table| table,
+        .predefined => &predefined_tables[@backingInt(alphabet)],
+        .rle => null,
+    };
+}
+
+/// The C's mode ladder (`ZSTD_selectEncodingType`,
+/// `zstd_compress_sequences.c:157-235`): the fast heuristic for
+/// `strategy < ZSTD_lazy` (fast, dfast, greedy), and the integer bit-cost
+/// comparison for lazy and above.
 ///
-/// - one code carries every sequence: RLE, or Predefined at two or fewer
-///   sequences ("RLE uses 1 byte, but set_basic uses 5-6 bits per symbol",
-///   `:166-178`);
-/// - a valid previous table and fewer than 1000 sequences: Repeat;
-/// - below the alphabet's `dynamicFse_nbSeq_min` or a skewed distribution
-///   (`mostFrequent < nbSeq >> (defaultNormLog - 1)`): Predefined;
-/// - otherwise FSE_Compressed.
+/// Fast path, with `mult = 10 - strategy`: one code carries every sequence
+/// chooses RLE (Predefined at two or fewer sequences); a `valid` previous
+/// table and fewer than 1000 sequences chooses Repeat; below
+/// `dynamicFse_nbSeq_min` or a skewed distribution chooses Predefined;
+/// otherwise FSE_Compressed.
+///
+/// Cost path: compare the default table's cross-entropy cost, the previous
+/// table's FSE bit cost, and the compressed table's description cost plus
+/// the entropy bound, in that order of ties.
 fn selectMode(
     alphabet: Alphabet,
     stats: *const Stats,
@@ -478,21 +618,56 @@ fn selectMode(
     // (`zstd_compress_sequences.c:2822`: `max <= DefaultMaxOff`).
     const default_allowed = stats.max_code <= spec.default_symbol_max;
     if (stats.most_frequent == sequence_count) {
-        state.repeat_valid.remove(alphabet);
+        state.repeat.set(alphabet, .none);
         if (default_allowed and sequence_count <= 2) return .predefined;
         return .rle;
     }
-    if (default_allowed) {
-        if (state.repeat_valid.contains(alphabet) and sequence_count < 1000) return .repeat;
-        const mult: u32 = 10 - @as(u32, @backingInt(strategy));
-        const dynamic_min = ((@as(u32, 1) << spec.accuracy_log_default) * mult) >> 3;
-        if (sequence_count < dynamic_min or
-            stats.most_frequent < (sequence_count >> (spec.accuracy_log_default - 1)))
-        {
-            state.repeat_valid.remove(alphabet);
+    if (@backingInt(strategy) < @backingInt(common.Strategy.lazy)) {
+        if (default_allowed) {
+            if (state.repeat.get(alphabet) == .valid and sequence_count < 1000) return .repeat;
+            const mult: u32 = 10 - @as(u32, @backingInt(strategy));
+            const dynamic_min = ((@as(u32, 1) << spec.accuracy_log_default) * mult) >> 3;
+            if (sequence_count < dynamic_min or
+                stats.most_frequent < (sequence_count >> (spec.accuracy_log_default - 1)))
+            {
+                state.repeat.set(alphabet, .none);
+                return .predefined;
+            }
+        }
+        state.repeat.set(alphabet, .check);
+        return .fse;
+    }
+    const basic_cost: ?usize = if (default_allowed)
+        crossEntropyCost(
+            defaultDistribution(alphabet),
+            spec.accuracy_log_default,
+            &stats.counts,
+            stats.max_code,
+        )
+    else
+        null;
+    const repeat_cost: ?usize = if (state.repeat.get(alphabet) != .none)
+        if (repeatTable(state, alphabet)) |table|
+            fseBitCost(table, &stats.counts, stats.max_code)
+        else
+            null
+    else
+        null;
+    const compressed_cost: usize = if (nCountCost(alphabet, stats, sequence_count)) |ncount|
+        (ncount << 3) + entropyCost(&stats.counts, stats.max_code, sequence_count)
+    else
+        std.math.maxInt(usize);
+    if (basic_cost) |basic| {
+        const repeat_ok = if (repeat_cost) |repeat| basic <= repeat else true;
+        if (repeat_ok and basic <= compressed_cost) {
+            state.repeat.set(alphabet, .none);
             return .predefined;
         }
     }
+    if (repeat_cost) |repeat| {
+        if (repeat <= compressed_cost) return .repeat;
+    }
+    state.repeat.set(alphabet, .check);
     return .fse;
 }
 
@@ -528,10 +703,7 @@ fn writeTable(
             return 0;
         },
         .fse => {
-            // The C's `*repeatMode = FSE_repeat_check`: a table this block
-            // built is not reusable, even when a dictionary promoted the one
-            // it replaces (`zstd_compress_sequences.c:227-230`).
-            state.repeat_valid.remove(alphabet);
+            // `selectMode` already set the C's `*repeatMode = FSE_repeat_check`.
             const accuracy_log = fse_compress.optimalAccuracyLog(
                 spec.accuracy_log_max,
                 sequence_count,
@@ -938,7 +1110,7 @@ test "the mode ladder follows the C's thresholds" {
     );
     // A valid previous table and under 1000 sequences: Repeat (the C's
     // `FSE_repeat_valid`, which only a dictionary sets).
-    state.repeat_valid.insert(.literals_lengths);
+    state.repeat.set(.literals_lengths, .valid);
     stats.max_code = 2;
     try testing.expectEqual(
         sequences.Mode.repeat,
@@ -1009,7 +1181,7 @@ test "Repeat_Mode's section carries no table and reuses the previous one" {
     // The tables the first block resolved are now the frame's.
     for (description_order) |alphabet| {
         try testing.expect(state.tables.get(alphabet) != null);
-        state.repeat_valid.insert(alphabet);
+        state.repeat.set(alphabet, .valid);
     }
     var second_target: [4096]u8 = undefined;
     const second_len = try write(&second_target, &second, &state, .fast);
