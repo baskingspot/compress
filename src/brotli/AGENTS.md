@@ -649,10 +649,12 @@ one-shot's exact bytes (a test pins that); a caller that flushes mid-stream or
 writes in pieces gets a valid stream with the encoder's own meta-block
 boundaries, which is the README's contract and the zstd precedent.
 
-**`maxCompressedLength` is the q3 class's bound, not §11.1's.** The research's
-`EQ6` recorded `input_len + 3 * (input_len >> 16) + 5` — §11.1's bound for the
-*trivial* compressor's 64-KiB blocks. The q3 class emits 16-KiB-granular
-meta-blocks and a fresh tree per meta-block, so its worst case is larger:
+**`maxCompressedLength` is the q0-q3 classes' shared bound, not §11.1's.**
+The research's `EQ6` recorded `input_len + 3 * (input_len >> 16) + 5` —
+§11.1's bound for the *trivial* compressor's 64-KiB blocks. The q2/q3 class
+emits 16-KiB-granular meta-blocks and a tree per meta-block, and the q0/q1
+fragments store an incompressible chunk uncompressed, so the worst case is
+larger:
 every meta-block costs at most five bytes of header beyond its input (the
 `bytes + 4 < (*storage_ix >> 3)` rollback rule bounds the kept compressed
 form, and an uncompressed meta-block's header is at most 28 bits plus the
@@ -669,6 +671,95 @@ and zstd's `match_compress.scanBlock` are (the house's deviation register) —
 one labeled control flow whose state would otherwise be threaded through
 helpers. Its pure pieces are extracted. The encoder carries no Tracy zones
 (the repo has no profiler dependency) and no allocation on any path.
+
+## The quality ladder (q0-q3)
+
+The quality API follows the house `Level`/`Options` precedent (flate, zstd):
+`encode.Level` is an `enum(u8)` with tags `@"0"`..`@"3"`, `Level.fromInt`
+returns `null` for the unimplemented `q4`-`q11` (no silent alias, no
+hand-rolled substitute), and `encode.Options = struct { level: Level = .@"3" }`
+keeps the landed `q3` bytes and speed as the default. `encode.compress`,
+`Writer.init`, and `Writer.streamAll` take `options`; every caller (tests,
+example, oracle, bench, docs) passes it. The one-shot is byte-pinned per
+implemented quality to the CLI's *file* form (`brotli -q N -c FILE`): the
+auto window `windowBitsFor(len)`, the CLI's 512-KiB read chunks and EOF
+corner, and the CLI's `SIZE_HINT` (`min(len, 1<<30)`, though only q4+ reads
+it today). The `Writer` is valid-stream-only at every quality; at `q0`/`q1`
+it runs the fragment compressors over its 16-KiB staging blocks and forces
+the stream header window to at least 18 (`max(window_wbits, 18)`), the
+reference's own fast-path rule.
+
+- **q2 (`encode.zig` q2 mode, `encode_match.zig`, `encode_huffman.zig`,
+  `encode_dict.zig`).** Same state machine, input-block cadence, buffering
+  (`0x2FFF` symbols), `ShouldCompress`, rollback, and `Command` math as
+  `q3`; the differences are the H2 hasher (`BUCKET_BITS 16`, one slot, hash
+  len 5, `USE_DICTIONARY 1`), the reference's fast Huffman builder
+  (`BrotliBuildAndStoreHuffmanTreeFast`: depth limit 14, the count-only
+  comparator with no symbol tie-break, the fixed static code-length code and
+  the precomputed repeat tables from `entropy_encode_static.h`), the static
+  command (704 × 8/11 bit, 59-bit pattern) and distance (64 × 6 bit, 28-bit
+  pattern) trees for `n_commands <= 128`, and `BrotliStoreMetaBlockFast`'s
+  fresh fast-tree path above 128 commands. H2's last-distance candidate
+  returns before consulting the bucket or the dictionary when it wins;
+  otherwise the single bucket slot is checked and the static-dictionary
+  lookup is the fallback (`SearchInStaticDictionary`, shallow = the even
+  `Hash14 << 1` bucket; the lookup/match throttle is stream-scoped).
+  Dictionary matches carry the produced/copy-code delta (`Command.copy_len`
+  vs `copy_len_code`) and the distance is
+  `max_backward + 1 + word_idx + (transform_id << NDBITS[len])`; the fast
+  dictionary table is generated from the shipped dictionary and NDBITS by
+  `scripts/brotli_encoder_dict_gen.py`, including the C table's `frozen_idx`
+  collision-finality bitmap, and was diffed byte-for-byte against
+  google/brotli v1.2.1 `dictionary_hash_inc.h` at landing.
+- **q0 (`encode_fragment.zig`, `encode_fragment_common.zig`).** A faithful
+  port of `compress_fragment.c`: the snappy-derived one-pass fragment hash
+  (table bits 9/11/13/15 via `GetHashTable`'s odd-shift rule, max `1<<15`),
+  the 5-byte match/`IsMatch`, skip heuristic, 98,304-byte first block and
+  65,536-byte merged blocks (up to a 1-MiB meta-block when
+  `ShouldMergeBlock`'s sampled double comparison passes), in-place MLEN
+  patch, the compact 64-command + 64-distance alphabet with its depth/bits
+  remap hoops and the initial 448-bit command code, `kCmdHistoSeed`, the
+  unsampled vs sampled (rate 29) literal prefix code with the first-11
+  sample weight, `ShouldUseUncompressedMode`, the whole-chunk uncompressed
+  rewrite, and the CLI's 512-KiB chunk model with forced WBITS >= 18.
+- **q1 (`encode_fragment_two_pass.zig`).** A faithful port of
+  `compress_fragment_two_pass.c`: the 8..17 table bits and `min_match`
+  4/6 selection, 128-KiB blocks, the two-pass command/literal buffers, the
+  block-local `ShouldCompress` (0.98 literal ratio or 43-sample entropy),
+  per-block fast literal tree and fresh 64+64 command/distance trees
+  (seeded at codes 1, 2, 64, 84) with the q1 compact remap hoops, the
+  per-block uncompressed fallback and whole-chunk rewrite.
+- **The fragment storage.** `encode_fragment_common.Storage` is a
+  bit-addressable output with `count` and `slice` modes: it supports the
+  fragment code's rewind-to-meta-block, 20-bit MLEN patch, byte align, and
+  raw uncompressed copy, and clamps slice writes beyond the counted stream
+  length. The one-shot runs the fragment once in `count` mode to learn the
+  exact stream length (returning `BufferTooSmall` before touching `target`
+  when it does not fit) and once over `target[0..len]`, so intermediate
+  discarded compressed bits never pass the returned length. The `Writer`
+  runs each 16-KiB staging block into `Buffer.out` (bounded by
+  `2*16384+503 < 65536`), carries the partial byte across calls, and keeps
+  the q0 arena and q1 buffers in the existing `Buffer` regions (`scratch`
+  as the fragment arena, `hash` as the fragment table, `commands` as the
+  q1 command/literal memory) — the buffer layout and its 9,097,172-byte size
+  are unchanged.
+- **The parity/pin constants.** `ShouldCompress`'s threshold uses the C
+  evaluation order `(byte_count * 7.92) * (1.0 / 13.0)` (O6). The static
+  tables live in `encode_static_data.zig`, transcribed from google/brotli
+  v1.2.1 `entropy_encode_static.h` (diffed against the C arrays at landing)
+  with the q0 initials from `encode.c`; `THIRD_PARTY.md` names the tag.
+- **Provenance (O8).** The flake's nixpkgs resolves brotli 1.2.1; the
+  encoder source (`c/enc`, `c/tools`) is byte-for-byte identical between
+  v1.2.0 and v1.2.1 (only the decoder's T9 fix and version header moved),
+  and the two CLIs emit identical bytes on the research's 132-row sweep.
+  The source of record for the encoder ports is v1.2.1; the oracle keeps its
+  `>= 1.2.0` floor and notes the identity.
+- **Fixtures (O7).** The committed regression anchors are compact per-quality
+  base64 rows over a fixed small shape plus the existing decoder anchors;
+  the exhaustive matrix (conformance shapes, the 32/64-KiB corpus shapes when
+  generated, the 22-size boundary ladder, file-form decode at every
+  quality, and `Writer` rows at windows 10/16/22/24) lives in
+  `just brotli-oracle` and is pinned by its `EXPECTED_ROWS`.
 
 ## Encoder register findings
 
