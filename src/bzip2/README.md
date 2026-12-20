@@ -1,21 +1,61 @@
 # bzip2
 
-bzip2 for Zig: a complete decoder — the stream header, the block-sorting
-pipeline (RLE1, the Burrows-Wheeler transform, move-to-front coding with RLE2,
-and Huffman coding), the block and stream checksums, and randomized blocks —
-as one-shot `decode.decompress` over caller-owned buffers and a streaming
-`Reader` over `std.Io`. This is the `compress.bzip2` namespace; it imports only
-`std` and `fastmem`, and it allocates nothing.
+bzip2 for Zig: a complete encoder and decoder — the stream header, the
+block-sorting pipeline (RLE1, the Burrows-Wheeler transform, move-to-front
+coding with RLE2, and Huffman coding), the block and stream checksums, and
+randomized blocks — as one-shot `encode.compress` and `decode.decompress` over
+caller-owned buffers and streaming `Writer` and `Reader` over `std.Io`. This is
+the `compress.bzip2` namespace; it imports only `std` and `fastmem`, and it
+allocates nothing.
 
 The bzip2 format has no official published specification. The contract is the
 reference implementation, libbzip2 1.0.8 (permissive license); Joe Tsai's
 format document is the descriptive companion. Tests cite the reference source
 by file and line and Tsai's sections.
 
-The namespace is `{decode, Reader}` today: the decoder first, with the encoder
-(`encode` and `Writer`) as the other two names to come.
+The encoder is byte-identical to libbzip2 1.0.8 at levels 1 through 9 — the
+`bzip2 -<level> -c` and Python `bz2.compress` output — for any input, and the
+decoder reads what any reference encoder writes, including randomized blocks.
+The namespace is `{encode, Writer, decode, Reader}`.
 
 ## Usage
+
+One-shot encode over buffers you own. `target` is a cap; `maxCompressedLength`
+is the guaranteed worst case:
+
+```text
+const std = @import("std");
+const bzip2 = @import("compress").bzip2;
+
+fn encode(gpa: std.mem.Allocator, plain: []const u8, out: *std.Io.Writer) !void {
+    const compressed = try gpa.alloc(u8, bzip2.encode.maxCompressedLength(plain.len));
+    defer gpa.free(compressed);
+    const n = try bzip2.encode.compress(plain, compressed, .{}); // level 9
+    try out.writeAll(compressed[0..n]);
+}
+```
+
+`compress` keeps its 7,518,052-byte workspace on the stack, so give that thread
+more than 8 MiB of stack. To keep it off the thread, place a
+`bzip2.encode.Buffer` in static or heap storage and call
+`compressBuffered(plain, compressed, &buffer, .{})`.
+
+Streaming encode, through the `std.Io` interfaces. The buffer is 7,518,052
+bytes: keep it in static or heap storage. `finish` is required — it writes the
+last block, the stream footer, and the padding:
+
+```text
+fn compressTo(gpa: std.mem.Allocator, in: *std.Io.Reader, out: *std.Io.Writer) !void {
+    const buffer = try gpa.create(bzip2.Writer.Buffer);
+    defer gpa.destroy(buffer);
+    var w: bzip2.Writer = .init(out, buffer, .{});
+    _ = try in.streamRemaining(&w.writer);
+    try w.finish();
+}
+```
+
+`bzip2.Writer.streamAll(in, out, &buffer, .{})` encodes the whole input in one
+call.
 
 One-shot decode over buffers you own. The format records no decoded length, so
 `target` is a cap:
@@ -36,8 +76,8 @@ fn decode(gpa: std.mem.Allocator, stream: []const u8, out: *std.Io.Writer) !void
 thread, place a `bzip2.decode.Buffer` in static or heap storage and call
 `decompressBuffered(stream, plain, &buffer)`.
 
-Streaming, through the `std.Io` interfaces. The buffer is 3,637,440 bytes:
-keep it in static or heap storage.
+Streaming decode, through the `std.Io` interfaces. The buffer is 3,637,440
+bytes: keep it in static or heap storage.
 
 ```zig
 fn decompressTo(gpa: std.mem.Allocator, in: *std.Io.Reader, out: *std.Io.Writer) !void {
@@ -49,12 +89,35 @@ fn decompressTo(gpa: std.mem.Allocator, in: *std.Io.Reader, out: *std.Io.Writer)
 ```
 
 `bzip2.Reader.streamAll(in, out, &buffer)` decodes every stream in `in` in one
-call; `just example bzip2 decode FILE.bz2 > FILE` runs the example CLI.
+call; `just example bzip2 encode FILE > FILE.bz2` and `just example bzip2
+decode FILE.bz2 > FILE` run the example CLI.
 
 ## API
 
 ```text
-const bzip2 = @import("compress").bzip2; // two names: `decode`, `Reader`
+const bzip2 = @import("compress").bzip2; // four names: encode, Writer, decode, Reader
+
+// One-shot encode: one stream, header through last byte. `target` is a cap;
+// the return value is the compressed length. Its state rides the stack.
+bzip2.encode.Level = enum(u8) { @"1" = 1, ..., @"9" = 9 };
+bzip2.encode.Level.fromInt(number: u8) ?Level // null outside 1..9
+bzip2.encode.Options = struct { level: Level = .@"9" }; // .{} is level 9
+bzip2.encode.maxCompressedLength(input_len: usize) usize // provable bound
+bzip2.encode.compress(source: []const u8, target: []u8, options: Options) Error!usize
+bzip2.encode.compressBuffered(source: []const u8, target: []u8, buffer: *Buffer, options: Options) Error!usize
+bzip2.encode.Buffer = struct { ptr, work, ftab, state, staging, reserve }; // 7,518,052 bytes
+bzip2.encode.Error = error{ BufferTooSmall };
+
+// Streaming encode: one Writer writes one stream. You own the Buffer, which is
+// the encoder workspace the one-shot encode uses.
+bzip2.Writer.Buffer = bzip2.encode.Buffer // 7,518,052 bytes
+bzip2.Writer.init(output: *Io.Writer, buffer: *Buffer, options: encode.Options) Writer
+    // write through `&w.writer`; `finish` is required
+bzip2.Writer.finish(w: *Writer) Io.Writer.Error!void
+    // writes the last block, end marker, combined CRC, zero padding; flushes;
+    // poisons the writer
+bzip2.Writer.streamAll(in: *Io.Reader, out: *Io.Writer, buffer: *Buffer, options: encode.Options)
+    error{ ReadFailed, WriteFailed }!usize
 
 // One-shot decode: one stream, header through last byte. `target` is a cap;
 // the return value is the decoded length. Its state rides the stack.
@@ -111,32 +174,57 @@ bzip2.Reader.streamAll(in: *Io.Reader, out: *Io.Writer, buffer: *Buffer)
     error{ ReadFailed, WriteFailed }!usize
 ```
 
-`decompress` and `decompressCounted` use the same state; `decompress` is the
+`compress` and `compressBuffered` use the same state; `compress` is the
 convenience form and puts `Buffer` on the stack. `Buffer` is also the type
-behind `Reader.Buffer`, so a streaming caller's buffer and a one-shot caller's
-buffer have the same size and layout.
+behind `Writer.Buffer`, so a streaming caller's buffer and a one-shot caller's
+buffer have the same size and layout. The decode side mirrors it with
+`decompress`/`decompressBuffered` and `Reader.Buffer`.
 
 ## Behavior
 
+- **Levels and byte parity.** `encode.Level` has `@"1"` through `@"9"`, all
+  implemented, with `Options.level` defaulting to `@"9"` (the CLI and Python
+  default). Level `L` sets the block size to `100000 * L` symbols and the
+  encoder's flush threshold to `100000 * L - 19` bytes. For every input and
+  every level, `encode.compress`, `encode.compressBuffered`, and a `Writer`
+  fed the same bytes and finished emit the same stream, byte for byte, as
+  libbzip2 1.0.8 (`bzip2 -<L> -c` and Python `bz2.compress`): the same RLE1
+  block boundaries (a pending run carries across a block boundary), the same
+  BWT sort order and origin pointer (equal rotations included), the same
+  Huffman tables, selector list, and tree serialization. Block boundaries
+  depend only on the input bytes and the level, never on write chunking.
+- **Empty input.** Encoding zero bytes emits the 14-byte empty stream:
+  `BZh<level>`, the end marker, and combined CRC 0. Decoding that stream
+  yields zero bytes; decoding zero bytes is `Truncated` (no stream began).
+- **Randomized blocks.** The encoder always writes the randomization bit as
+  zero. The decoder accepts both forms: a block with the bit set has each
+  inverse-BWT byte unmasked with libbzip2's `rNums[512]` schedule before RLE1
+  expansion.
 - **Buffers.** You own every buffer; nothing is allocated, freed, or retained,
-  and no function takes an allocator. `decompress` writes only into `target`,
-  leaves the bytes past the returned length untouched, and returns
-  `error.BufferTooSmall` before any write that would pass the end. The decoded
-  size is not recorded in the stream: a block expands by at most 259/5 of its
-  900,000-symbol level-9 capacity, 46,620,000 bytes (`max_block_expansion`),
-  and a stream can hold any number of blocks, so `target` is the caller's cap.
-- **Levels.** The stream header names a block capacity of 100,000 to 900,000
-  symbols (level 1 to 9); every level is decoded by the same code, with the
-  block symbol cap taken from the header.
-- **Checksums.** Each block verifies CRC-32/BZIP2 over its decoded bytes and
-  folds the block CRC into the stream's combined CRC (`rotl32(combined, 1) ^
-  block_crc`); the footer's combined CRC is checked at the end. A one-shot
-  decode returns an error rather than a short stream; a `Reader` serves block
-  bytes as it goes, so its output is unverified until the stream ends cleanly.
-- **Randomized blocks.** The format's randomization bit is accepted: a block
-  with the bit set has each inverse-BWT byte unmasked with libbzip2's
-  `rNums[512]` schedule before RLE1 expansion. Modern encoders write the bit
-  as zero.
+  and no function takes an allocator. On encode, `target` is a cap:
+  `error.BufferTooSmall` is returned before any write past `target`, and
+  `maxCompressedLength(input_len)` is a provable bound covering RLE1's 5/4
+  expansion, the encoder's 17-bit Huffman cap, every 50-symbol selector group,
+  and each block's header, independent of the level. On decode,
+  `decompress` writes only into `target`, leaves the bytes past the returned
+  length untouched, and returns `error.BufferTooSmall` before any write that
+  would pass the end. The decoded size is not recorded in the stream: a block
+  expands by at most 259/5 of its 900,000-symbol level-9 capacity, 46,620,000
+  bytes (`max_block_expansion`), and a stream can hold any number of blocks, so
+  `target` is the caller's cap.
+- **Streaming writer.** Write through `&w.writer`, then call `finish`. `finish`
+  flushes the pending run, emits the last block (when any), writes the end
+  marker, the combined CRC, and the zero padding, flushes `output`, and poisons
+  the writer: later writes and `finish` calls return `error.WriteFailed`. A
+  `flush` emits only already-completed output and never cuts a partial block,
+  so a `Writer` fed the same bytes produces the same stream as the one-shot
+  encode. The stream is incomplete until `finish`.
+- **Checksums.** Each block carries CRC-32/BZIP2 over its uncompressed bytes
+  and folds the block CRC into the stream's combined CRC
+  (`rotl32(combined, 1) ^ block_crc`); the footer's combined CRC is checked at
+  the end. A one-shot decode returns an error rather than a short stream; a
+  `Reader` serves block bytes as it goes, so its output is unverified until the
+  stream ends cleanly.
 - **Degenerate trees.** The Huffman decode tables are built exactly as
   libbzip2 builds them, and decode only errors where the reference errors: an
   incomplete or over-subscribed tree can still decode the bit patterns that
@@ -150,8 +238,8 @@ buffer have the same size and layout.
   still decodes the reference way: the walk emits exactly `nblock` bytes and
   is bounded by the block's symbol count. No bijectivity check is added.
 - **Padding.** The 0..7 bits after the combined CRC are padding; their value
-  is ignored, as libbzip2 ignores them. The stream ends on the byte holding the
-  last CRC bit.
+  is ignored on decode, as libbzip2 ignores them. The encoder writes zeros. The
+  stream ends on the byte holding the last CRC bit.
 - **Corrupt input.** Every malformed header, block header, tree, symbol
   stream, RLE run, or checksum returns a specific error. `decompress` and
   `decompressCounted` report the first one; `Reader` reports `error.ReadFailed`
@@ -170,8 +258,8 @@ buffer have the same size and layout.
   garbage; this package fails closed.
 - **Empty input.** Zero bytes is `Truncated` from `decompress` and a `Reader`:
   no stream began. The empty _stream_ is the 14-byte `BZh<level>` + end marker
-  + zero combined CRC and decodes to zero bytes. `streamAll` treats a zero-byte
-  input as the walk's clean end (zero streams), like the other codecs here.
+  - zero combined CRC and decodes to zero bytes. `streamAll` treats a zero-byte
+    input as the walk's clean end (zero streams), like the other codecs here.
 - **Reader input.** `input` needs a buffer of at least one byte;
   `Io.Reader.fixed` always qualifies. The reader serves decoded bytes through
   the `selectors` region of its `Buffer` (18,002 bytes), one block at a time:
@@ -180,39 +268,44 @@ buffer have the same size and layout.
   request that would have to cross a block boundary while earlier output is
   still unconsumed fails with `StreamTooLong`; ordinary streaming reads do
   not.
-- **Stack.** `decompress` carries the 3,637,440-byte `Buffer` as a stack
-  local, so give its thread 4 MiB or more; `decompressBuffered` and the
-  `Reader` keep the same state in the caller's `Buffer` and their stacks stay
-  KiB-scale. The `Reader` is used in place and not moved after `init`.
+- **Stack.** `compress` and `decompress` carry their `Buffer` (7,518,052 and
+  3,637,440 bytes) as stack locals, so give their threads more than 8 MiB of
+  stack; `compressBuffered`, `decompressBuffered`, and the streaming `Writer`
+  and `Reader` keep the same state in the caller's `Buffer` and their stacks
+  stay KiB-scale. The `Writer` and `Reader` are used in place and not moved
+  after `init`.
 
 ## Limitations
 
-- **No encoder yet.** `bzip2.encode` and `bzip2.Writer` are not present; the
-  decoder is complete on its own and reads anything the reference encoders
-  write, levels 1 through 9.
-- **No file wrapper.** The stream is the unit; concatenated streams decode
-  through `Reader.streamAll` or the caller's own loop. There is no
+- **Levels 1-9 only.** Every level is the same algorithm parameterized by
+  block size; the bzip1/legacy formats are not supported, and neither is
   `bzip2recover`-style recovery from a corrupt block.
-- **No heap allocation.** A caller who cannot place the 3.6 MB `Buffer` on the
-  stack must supply its own storage (a static or heap-allocated
-  `decode.Buffer`). There is no allocator-taking pump.
+- **Fixed encoder workspace.** `encode.Buffer` is sized for the level-9
+  envelope (7,518,052 bytes) at every level; the decoder's is 3,637,440 bytes
+  for the largest block any stream can name. There is no comptime
+  level-capacity buffer variant.
+- **Randomization is decode-only.** The decoder reads randomized blocks
+  (flag 1); the encoder always writes flag 0, as libbzip2 1.0.8 does.
+- **No file wrapper.** The stream is the unit; concatenated streams decode
+  through `Reader.streamAll` or the caller's own loop.
+- **No heap allocation.** A caller who cannot place an encoder or decoder
+  `Buffer` on the stack must supply its own storage (a static or heap-allocated
+  `Buffer`). There is no allocator-taking pump.
 
 ## Testing
 
 `just test` runs the unit tests: the CRC-32/BZIP2 check values and bit reader
 order, the hand-composed minimal streams (the empty stream, single-symbol
 blocks, multi-block and concatenated streams), the Go standard library's
-bzip2 decode vectors, the libbzip2 sample streams, and the corruption matrix
-(bad header, magic, CRC, tree counts and lengths, selectors, RLE2 run and
-block overflow, RLE1, origPtr, truncation at every field). Every decode checks
-that no byte past the decoded length was written.
-`just fuzz 1M` runs the decoder's targets (safe only): the golden corpus,
-truncation, corruption, the one-shot against the reader, RLE/BWT and Huffman
-bounds, the stream reader's lifecycle, and the amplification cap.
-`just bzip2-oracle` cross-checks the decoder against python3's `bz2` (libbz2
-1.0.8) and the `bzip2` CLI over generated shapes, truncations, and corrupted
-streams. `just bench` runs the local benchmarks; local numbers are not
-performance claims.
+bzip2 decode vectors, the libbzip2 sample streams, the corruption matrix (bad
+header, magic, CRC, tree counts and lengths, selectors, RLE2 run and block
+overflow, RLE1, origPtr, truncation at every field), and the encoder's byte
+pins against libbzip2 1.0.8 at every level. Every decode checks that no byte
+past the decoded length was written. `just bzip2-oracle` cross-checks both
+directions against python3's `bz2` (libbz2 1.0.8), the `bzip2` CLI, and Go's
+`compress/bzip2`: encoder bytes at levels 1-9 are byte-identical to the
+reference, and the reference decoders read every stream. `just bench` runs the
+local benchmarks; local numbers are not performance claims.
 
 ## License
 
