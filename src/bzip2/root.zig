@@ -1,4 +1,4 @@
-//! bzip2 decoder in pure Zig. The decoder lands in layers: the checksum
+//! bzip2 encoder and decoder in pure Zig. The decoder lands in layers: the checksum
 //! kernel (`crc32.zig`), the MSB-first bit reader (`bits.zig`), the format
 //! constants (`common.zig`), then the framing and Huffman layers, the block
 //! pipeline, the one-shot `decode`, and the streaming `Reader`. Imports only
@@ -25,6 +25,9 @@ const huffman = @import("huffman.zig");
 /// `decompressCounted`, `DecompressError`, `Buffer`, and the pinned
 /// `max_block_size` and `max_block_expansion` limits.
 pub const decode = @import("decode.zig");
+/// The one-shot encoder: `compress`, `compressBuffered`, `Level`,
+/// `Options`, `Error`, `Buffer`, and the pinned `maxCompressedLength`.
+pub const encode = @import("encode.zig");
 /// The streaming decoder: an `Io.Reader` over one bzip2 stream, the
 /// caller-owned `Reader.Buffer` (the one-shot decoder's workspace), and the
 /// `streamAll` multi-stream walk.
@@ -38,6 +41,7 @@ test {
     _ = common;
     _ = crc32;
     _ = decode;
+    _ = encode;
     _ = encode_bwt;
     _ = encode_huffman;
     _ = frame;

@@ -23,7 +23,7 @@ The namespace is `{encode, Writer, decode, Reader}`.
 One-shot encode over buffers you own. `target` is a cap; `maxCompressedLength`
 is the guaranteed worst case:
 
-```text
+```zig
 const std = @import("std");
 const bzip2 = @import("compress").bzip2;
 

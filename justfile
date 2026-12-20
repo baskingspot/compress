@@ -168,10 +168,11 @@ zstd-oracle:
 xz-oracle:
     zig build xz-oracle-harness
     uv run scripts/xz_oracle.py
-[doc("Check bzip2 against python3's bz2 (libbz2 1.0.8) and the bzip2 CLI, decode rows over levels 1-9, the boundary streams, truncations, and the corruption matrix")]
+[doc("Check bzip2 against python3's bz2 (libbz2 1.0.8), the bzip2 CLI, and Go's compress/bzip2 in both directions: encode byte parity at levels 1-9, decode rows over levels 1-9, the boundary streams, truncations, and the corruption matrix")]
 [group("conformance")]
 bzip2-oracle:
     zig build bzip2-oracle-harness
+    go build -C scripts/bzip2_go -o ../../zig-out/bin/bzip2-go .
     uv run scripts/bzip2_oracle.py
 
 [doc("Check brotli against the reference CLI, brotli 1.2.0 or newer, and andybalholm/brotli, in both directions: decode the CLI's streams, and encode at quality 3 with byte parity to the CLI's file form")]

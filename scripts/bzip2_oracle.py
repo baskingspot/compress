@@ -1,18 +1,22 @@
-"""Check the bzip2 decoder against libbzip2 1.0.8 and the bzip2 CLI.
+"""Check the bzip2 encoder and decoder against libbzip2 1.0.8 and the bzip2 CLI.
 
 bzip2 has no official specification; the reference is libbzip2 1.0.8, which
-CPython's `bz2` links and the `bzip2` CLI wraps. Every stream is produced by
-both encoders at levels 1 through 9 and decoded by our one-shot and streaming
-paths; the two references' bytes are asserted identical so either seat pins
-the decoder. The decode rows cover the shared conformance shapes, the
-boundary inputs (RLE runs, the level-1 block boundary, multi-block input),
+CPython's `bz2` links and the `bzip2` CLI wraps, and Go's `compress/bzip2` is
+a second decoder. The encode rows assert our one-shot bytes equal
+`bz2.compress` and `bzip2 -<level> -c` at levels 1 through 9 over the shared
+shapes and the boundary inputs (the empty stream, RLE runs, the periodic
+tie-order case, the level-1 block boundary, and multi-block inputs); the
+references (python, the CLI, and Go) decode our streams back to the input.
+The decode rows produce every stream by both reference encoders at levels 1
+through 9, assert the references agree, and decode them through our one-shot
+and streaming paths: the shared conformance shapes, the boundary inputs,
 concatenated streams, trailing bytes, empty input and the empty stream, a
 hand-built randomized block, truncations at every prefix, and the named
 error vocabulary for the corrupt-stream matrix.
 
-Run it with `just bzip2-oracle`; python3 and the bzip2 CLI come from the
-flake. The harness is built from src/bzip2/oracle.zig. The shared plumbing
-is in scripts/oracle_common.py.
+Run it with `just bzip2-oracle`; python3, the bzip2 CLI, and Go come from the
+flake. The harness is built from src/bzip2/oracle.zig and the Go decoder
+from scripts/bzip2_go. The shared plumbing is in scripts/oracle_common.py.
 """
 
 import bz2
@@ -276,8 +280,57 @@ p = common.run_example("bzip2", ["decode", "-"], text_stream + b"XYZ")
 assert p.returncode != 0, "example CLI fails closed on trailing garbage"
 rows += 3
 
+decode_rows = rows
+
+# 8. Encode parity: our one-shot bytes equal python bz2.compress and
+#    `bzip2 -<level> -c` at every level over the shape matrix, and python,
+#    the CLI, and Go's compress/bzip2 all decode our streams back. The extra
+#    shapes pin the mainSort equal-rotation tie order ("abba" * 2501) and the
+#    level-1 boundary where the RUNNING-mode emission leaves the pending
+#    byte for the next block (99,982 distinct bytes). The harness builds its
+#    target at maxCompressedLength(input.len), exercising the bound.
+go_oracle = root / "zig-out/bin/bzip2-go"
+
+
+def our_encode(data: bytes, level: int) -> bytes:
+    """Our one-shot encoder, through the oracle harness."""
+    return common.harness_output(harness, "encode", data, str(level))
+
+
+def go_decode(stream: bytes) -> bytes:
+    """Go compress/bzip2's decode of one stream, through the Go helper."""
+    return common.harness_output(go_oracle, "decode", stream)
+
+
+encode_shapes = dict(shapes)
+encode_shapes["periodic abba tie order"] = b"abba" * 2501
+encode_shapes["level-1 block boundary +1"] = bytes((i * 37 + 11) % 256 for i in range(99_982))
+
+encode_rows = 0
+for desc, data in encode_shapes.items():
+    for level in range(1, 10):
+        py_stream = bz2.compress(data, level)
+        cli_stream = cli_encode(data, level)
+        assert cli_stream == py_stream, f"CLI vs python bz2 encode ({desc}, {level})"
+        ours = our_encode(data, level)
+        assert ours == py_stream, (
+            f"encode parity ({desc}, {level}): {len(ours)} != {len(py_stream)}"
+        )
+        if desc == "empty":
+            assert len(ours) == 14 and ours[:4] == b"BZh" + bytes([0x30 + level])
+            assert bz2.decompress(ours) == b""
+        assert bz2.decompress(ours) == data, f"python decode of our stream ({desc}, {level})"
+        p = cli_decode(ours)
+        assert p.returncode == 0, f"bzip2 -dc of our stream ({desc}, {level}): {p.stderr.decode()}"
+        assert p.stdout == data, f"bzip2 -dc output ({desc}, {level})"
+        assert go_decode(ours) == data, f"Go decode of our stream ({desc}, {level})"
+        encode_rows += 1
+
 print(
-    f"bzip2-oracle: {rows} decode rows (levels 1-9, shapes, boundaries, concatenation, "
+    f"bzip2-oracle: {encode_rows} encode rows (levels 1-9, shapes, boundaries, RLE runs, "
+    "periodic tie order, multi-block; byte parity against libbz2 1.0.8 and the bzip2 CLI, "
+    "with python, CLI, and Go decodes) and "
+    f"{decode_rows} decode rows (levels 1-9, shapes, boundaries, concatenation, "
     "randomized, corruption names, every prefix truncation) against libbz2 1.0.8 and "
     "the bzip2 CLI: OK"
 )
