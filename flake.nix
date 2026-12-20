@@ -60,6 +60,11 @@
               # itself with zig cc.
               zstd
               gzip
+              # The codec expansion's oracle CLIs: lz4 (frame and HC), bzip2,
+              # and xz.
+              lz4
+              bzip2
+              xz
             ])
             # `just test-be` runs the unit tests on a big-endian target;
             # qemu-user builds only for Linux hosts.
