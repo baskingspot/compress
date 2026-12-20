@@ -10,5 +10,7 @@ const testing = std.testing;
 
 test {
     _ = @import("crc64.zig");
+    _ = @import("lzma.zig");
+    _ = @import("range.zig");
     testing.refAllDecls(@This());
 }
