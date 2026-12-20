@@ -149,13 +149,17 @@ and dependency with a license that is not ours.
   51,316-byte `good-1-delta-lzma2.tiff.xz` and the `.lzma`/`.lz` vectors.
   Attribution: Copyright the XZ Utils authors (Lasse Collin and
   contributors), https://tukaani.org/xz/.
-- `src/xz/lzma2.zig`, `src/xz/lzma.zig`, `src/xz/frame.zig`: the LZMA2 chunk
-  wire format and reset state machine, and the LZMA1 core, follow the public
-  LZMA specification (docs/specs/lzma-specification.txt) and, where the
-  vendored xz specification leaves filter-specific data out of scope, the
-  reference liblzma 5.8.4 (0BSD) `src/liblzma/lzma/lzma2_decoder.c`,
-  `src/liblzma/lzma/lzma_decoder.c`, and
-  `src/liblzma/rangecoder/range_decoder.h`. The code is a reimplementation;
+- `src/xz/lzma2.zig`, `src/xz/lzma.zig`, `src/xz/frame.zig`,
+  `src/xz/lzma2_encode.zig`, `src/xz/lzma_encode.zig`,
+  `src/xz/range_encode.zig`, `src/xz/match_encode.zig`,
+  `src/xz/stream_encode.zig`: the LZMA2 chunk wire format and reset state
+  machine, and the LZMA1 core (both directions), follow the public LZMA
+  specification (docs/specs/lzma-specification.txt) and, where the vendored
+  xz specification leaves filter-specific data out of scope, the reference
+  liblzma 5.8.4 (0BSD) `src/liblzma/lzma/lzma2_decoder.c`,
+  `src/liblzma/lzma/lzma2_encoder.c`, `src/liblzma/lzma/lzma_decoder.c`,
+  `src/liblzma/rangecoder/range_decoder.h`, and
+  `src/liblzma/rangecoder/range_encoder.h`. The code is a reimplementation;
   attribution: Copyright the XZ Utils authors, https://tukaani.org/xz/.
 - `src/flate/encode.zig` persistent `FinderTable`: the `Lookup`/persistent-chain
   design in Zig std's `std.compress.flate` (MIT) is studied, not copied

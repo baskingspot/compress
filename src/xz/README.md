@@ -54,8 +54,8 @@ fn encodeStreaming(gpa: std.mem.Allocator, in: *std.Io.Reader, out: *std.Io.Writ
 }
 ```
 
-`xz.Writer.streamAll(xz.Writer.Buffer(dict_len), in, out, &buffer, options)`
-compresses a whole input in one call; `just example xz encode FILE > FILE.xz`
+`xz.Writer.streamAll(dict_len, in, out, &buffer, options)` compresses a whole
+input in one call; `just example xz encode FILE > FILE.xz`
 runs the example CLI.
 
 One-shot decode over buffers you own. `.xz` records no decoded length, so
@@ -326,7 +326,7 @@ word-text shape each level lands within 0.2% of its `xz` fast counterpart, and
 - **Streaming writer lifecycle.** Input accumulates in `Writer.Buffer`'s 64 KiB
   block region and is encoded as chunks when the region fills, on
   `&w.writer.flush()`, and on `finish`. A `flush` emits any buffered input as a
-  shorter chunk and flushes `output`; it does not end the Stream, so more input
+  chunk (usually shorter than 64 KiB) and flushes `output`; it does not end the Stream, so more input
   may follow. `finish` is required: it writes the end marker, Block Padding,
   Check, Index, and Footer (or the empty Stream if no input was written),
   flushes `output`, and poisons the writer; a failed or finished writer reports

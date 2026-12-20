@@ -276,6 +276,10 @@ succeeds with the first Stream's output while `streamAll` fails `ReadFailed`
   points. Format tests cite `docs/specs/xz-file-format.txt` section numbers,
   `docs/specs/lzma-specification.txt` sections, or the liblzma
   function for the LZMA2 chunk wire rules.
-- `just fuzz <budget>` runs the targets in `fuzz.zig` (safe only).
+- `just fuzz <budget>` runs the targets in `fuzz.zig` (safe only), including
+  the bounded encode round-trip target (`fuzzEncodeRoundTrip`), which drives
+  the one-shot encoder and, on half the iterations, the streaming `Writer`
+  with split writes and flushes.
 - `just xz-oracle` runs `scripts/xz_oracle.py` against the pinned xz CLI
-  (5.8.4) and Python's `lzma` module.
+  (5.8.4) and Python's `lzma` module, both decode and encode rows, and prints
+  the measured ratio table.

@@ -23,6 +23,7 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
+const Allocator = std.mem.Allocator;
 const testing = std.testing;
 
 const fastmem = @import("fastmem");
@@ -43,7 +44,7 @@ pub const max_chunk: usize = 65536;
 pub const props_byte: u8 = 0x5d;
 
 /// The properties the encoder's model uses at every level.
-pub const properties = lzma.Properties{ .lc = 3, .lp = 0, .pb = 2 };
+pub const properties: lzma.Properties = .{ .lc = 3, .lp = 0, .pb = 2 };
 
 /// The LZMA2 stream's end-of-payload marker.
 pub const end_marker: u8 = 0x00;
@@ -117,7 +118,7 @@ pub const StreamState = struct {
         else
             0;
         if (mode != 0) self.model.resetState();
-        var enc = range_enc.Encoder.init(chunk_out[0..chunk.len]);
+        var enc: range_enc.Encoder = .init(chunk_out[0..chunk.len]);
         const status = lzma_encode.encodeChunk(
             &self.model,
             finder,
@@ -189,7 +190,7 @@ const TestWorkspace = struct {
     probs: lzma.Probs,
 };
 
-fn testWorkspace(gpa: std.mem.Allocator, dict_len: usize) !TestWorkspace {
+fn testWorkspace(gpa: Allocator, dict_len: usize) !TestWorkspace {
     const hash_bits = match_encode.hashBits(65_536);
     const head = try gpa.alloc(u32, @as(usize, 1) << hash_bits);
     const prev = try gpa.alloc(u32, dict_len);
@@ -202,7 +203,7 @@ fn testWorkspace(gpa: std.mem.Allocator, dict_len: usize) !TestWorkspace {
     };
 }
 
-fn testRelease(gpa: std.mem.Allocator, ws: TestWorkspace) void {
+fn testRelease(gpa: Allocator, ws: TestWorkspace) void {
     gpa.free(ws.head);
     gpa.free(ws.prev);
     gpa.free(ws.chunk_out);
@@ -210,7 +211,7 @@ fn testRelease(gpa: std.mem.Allocator, ws: TestWorkspace) void {
 
 fn testFinder(ws: *TestWorkspace, dict_size: u32) match_encode.HashChain {
     const hash_bits = match_encode.hashBits(65_536);
-    var finder = match_encode.HashChain.init(ws.head, ws.prev, hash_bits, .{
+    var finder: match_encode.HashChain = .init(ws.head, ws.prev, hash_bits, .{
         .dict_size = dict_size,
         .depth = 8,
         .nice_len = 128,
@@ -226,7 +227,7 @@ test "lzma2_encode: the first compressible chunk is mode 3 and follows the chunk
     const gpa = testing.allocator;
     var ws = try testWorkspace(gpa, 65_536);
     defer testRelease(gpa, ws);
-    var state = StreamState.init(&ws.probs, 65_536);
+    var state: StreamState = .init(&ws.probs, 65_536);
     var finder = testFinder(&ws, 65_536);
     const text = repeat.repeatString("the quick brown fox jumps over the lazy dog. ", 20);
     finder.setWindow(text, 0);
@@ -252,7 +253,7 @@ test "lzma2_encode: incompressible chunks fall back to raw with 0x01 then 0x02" 
     const gpa = testing.allocator;
     var ws = try testWorkspace(gpa, 65_536);
     defer testRelease(gpa, ws);
-    var state = StreamState.init(&ws.probs, 65_536);
+    var state: StreamState = .init(&ws.probs, 65_536);
     var finder = testFinder(&ws, 65_536);
     const random = [_]u8{ 0x9a, 0x17, 0xf2, 0x44 };
     finder.setWindow(&random, 0);
@@ -296,7 +297,7 @@ test "lzma2_encode: reset modes follow raw and LZMA chunks" {
     fastmem.copy(u8, combined[text.len * 2 ..][0..noise.len], &noise);
     fastmem.copy(u8, combined[text.len * 2 + noise.len ..][0..text.len], text);
 
-    var state = StreamState.init(&ws.probs, 65_536);
+    var state: StreamState = .init(&ws.probs, 65_536);
     var finder = testFinder(&ws, 65_536);
     finder.setWindow(combined[0..text.len], 0);
     const c1 = state.encodeChunk(&finder, combined[0..text.len], 0, ws.chunk_out);
@@ -343,7 +344,7 @@ test "lzma2_encode: reset modes follow raw and LZMA chunks" {
     defer gpa.free(tail_combined);
     fastmem.copy(u8, tail_combined[0..noise.len], &noise);
     fastmem.copy(u8, tail_combined[noise.len..], text);
-    var state2 = StreamState.init(&ws.probs, 65_536);
+    var state2: StreamState = .init(&ws.probs, 65_536);
     var finder2 = testFinder(&ws, 65_536);
     finder2.setWindow(tail_combined[0..noise.len], 0);
     const r1 = state2.encodeChunk(&finder2, tail_combined[0..noise.len], 0, ws.chunk_out);

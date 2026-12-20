@@ -1,6 +1,10 @@
-//! xz example CLI: decode-only, `xz decode [FILE|-] > out`, sharing the
-//! scaffolding in `examples/cli.zig` (the encode direction is reported as
-//! usage until the encoder lands).
+//! xz example CLI: `xz encode [FILE|-] > out`, `xz decode [FILE|-] > out`,
+//! sharing the scaffolding in `examples/cli.zig`.
+//!
+//! `encode` runs the input through `xz.Writer.streamAll` at the default
+//! options (level 1, CRC-64), writing one Stream. The writer buffer is about
+//! 6.2 MiB, so it comes from the arena rather than the stack; nothing else
+//! is allocated.
 //!
 //! `decode` runs the input through `xz.Reader.streamAll`, which decodes
 //! every Stream and Stream Padding in the file and writes the concatenation.
@@ -18,18 +22,37 @@ const xz = @import("compress").xz;
 /// The codec's CLI surface: `main` runs it, the tests drive the same pump.
 const codec: cli.Codec = .{
     .name = "xz",
-    .encode = null,
+    .encode = encode,
     .decode = decode,
 };
+
+fn encode(arena: Allocator, in: *Io.Reader, out: *Io.Writer) !void {
+    // The default options are level 1 (a 1 MiB dictionary) and CRC-64; the
+    // level's dictionary sizes the writer buffer (about 6.2 MiB).
+    const dict_len = 1024 * 1024;
+    const buffer = try arena.create(xz.Writer.Buffer(dict_len));
+    defer arena.destroy(buffer);
+    _ = try xz.Writer.streamAll(dict_len, in, out, buffer, .{});
+}
 
 fn decode(arena: Allocator, in: *Io.Reader, out: *Io.Writer) !void {
     // The default buffer is about 8.2 MiB: never a stack local.
     const buffer = try arena.create(xz.Reader.DefaultBuffer);
+    defer arena.destroy(buffer);
     _ = try xz.Reader.streamAll(xz.Reader.default_dict_len, in, out, buffer);
 }
 
 pub fn main(init: std.process.Init) !u8 {
     return cli.run(codec, init);
+}
+
+test "example: encode and decode round-trip" {
+    try cli.expectRoundTrip(codec, "hello hello hello, streaming xz round-trip");
+    // A staged shape crosses the 64 KiB LZMA2 chunk boundary.
+    const big = try std.testing.allocator.alloc(u8, 70_000);
+    defer std.testing.allocator.free(big);
+    for (big, 0..) |*byte, i| byte.* = @truncate((i *% 37) ^ (i >> 3));
+    try cli.expectRoundTrip(codec, big);
 }
 
 test "example: the empty stream decodes to nothing" {

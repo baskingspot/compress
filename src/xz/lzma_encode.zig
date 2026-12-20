@@ -92,7 +92,8 @@ pub const State = struct {
         else
             @as(u32, prev_byte) >> @intCast(8 - self.lc);
         const lit_state: usize = @intCast(pos_lp | @as(u64, prev_bits));
-        const lit_probs = self.probs.lit[lit_state * lzma.literal_coder_size ..][0..lzma.literal_coder_size];
+        const lit_at = lit_state * lzma.literal_coder_size;
+        const lit_probs = self.probs.lit[lit_at..][0..lzma.literal_coder_size];
         const value: u32 = byte;
         var symbol: u32 = 1;
         var bit_index: i32 = 7;
@@ -497,14 +498,14 @@ fn roundTrip(source: []const u8, dict_size: u32) !usize {
     state.setProperties(.{ .lc = 3, .lp = 0, .pb = 2 });
     state.dict_size = dict_size;
     state.resetState();
-    var finder = match_encode.HashChain.init(head, prev, hash_bits, .{
+    var finder: match_encode.HashChain = .init(head, prev, hash_bits, .{
         .dict_size = dict_size,
         .depth = 8,
         .nice_len = 128,
     });
     finder.reset();
     finder.setWindow(source, 0);
-    var enc = range_enc.Encoder.init(out_buf);
+    var enc: range_enc.Encoder = .init(out_buf);
     const status = encodeChunk(&state, &finder, 0, @intCast(source.len), &enc);
     try testing.expectEqual(ChunkStatus.complete, status);
     const csz = enc.pos;
@@ -514,7 +515,7 @@ fn roundTrip(source: []const u8, dict_size: u32) !usize {
     try dstate.setProperties(0x5d);
     dstate.dict_size = dict_size;
     dstate.resetState();
-    var rc = try range.Decoder.init(out_buf[0..csz]);
+    var rc: range.Decoder = try .init(out_buf[0..csz]);
     var sink: TestSink = .{ .data = decoded };
     while (sink.len < source.len) {
         switch (try dstate.decodeSymbol(&rc, TestSink, &sink)) {

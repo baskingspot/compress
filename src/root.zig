@@ -35,10 +35,10 @@ pub const lz4 = @import("lz4/root.zig");
 /// docs/specs/snappy-format-description.txt.
 pub const snappy = @import("snappy/root.zig");
 /// xz (`.xz` container) over its private LZMA2 and LZMA1 core: the one-shot
-/// `decode.decompress` and the streaming `Reader` with `Reader.Buffer`.
-/// Caller-owned buffers, no heap allocation; the encoder is a later change.
-/// API: `src/xz/README.md`. Formats: docs/specs/xz-file-format.txt and
-/// docs/specs/lzma-specification.txt.
+/// `encode.compress` (levels 0-3) and `decode.decompress`, and the streaming
+/// `Writer` and `Reader` with their `Buffer(dict_len)` types. Caller-owned
+/// buffers, no heap allocation. API: `src/xz/README.md`. Formats:
+/// docs/specs/xz-file-format.txt and docs/specs/lzma-specification.txt.
 pub const xz = @import("xz/root.zig");
 /// zlib (RFC 1950) over `flate`: one-shot `encode.compress` and
 /// `decode.decompress`, and the streaming `Reader` and `Writer`. Caller-owned
@@ -60,6 +60,16 @@ test {
     _ = lz4;
     _ = zlib;
     _ = zstd;
+    _ = xz.encode.Options;
+    _ = xz.encode.Level;
+    _ = xz.encode.Check;
+    _ = xz.encode.Buffer;
+    _ = xz.encode.maxCompressedLength;
+    _ = xz.encode.compress;
+    _ = xz.encode.compressBuffered;
+    _ = xz.Writer.Buffer;
+    _ = xz.Writer.init;
+    _ = xz.Writer.streamAll;
     _ = xz.decode.decompress;
     _ = xz.decode.DecompressError;
     _ = xz.Reader.Buffer;

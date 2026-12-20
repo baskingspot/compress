@@ -181,7 +181,7 @@ fn compressInto(
     options: Options,
 ) Io.Writer.Error!usize {
     var out: Io.Writer = .fixed(target);
-    var stream = stream_encode.StreamWriter.init(
+    var stream: stream_encode.StreamWriter = .init(
         dict_len,
         &out,
         buffer,
@@ -376,8 +376,8 @@ test "encode: the size ladder round-trips inside maxCompressedLength" {
     const buffer = try gpa.create(Buffer(256 * 1024));
     defer gpa.destroy(buffer);
     const sizes = [_]usize{
-        0,   1,     2,     3,     63,    64,    65,    127,
-        128, 129,   4096,  65535, 65536, 65537, 131_072, 200_000,
+        0,   1,   2,    3,     63,    64,    65,      127,
+        128, 129, 4096, 65535, 65536, 65537, 131_072, 200_000,
     };
     const source = try gpa.alloc(u8, 200_000);
     defer gpa.free(source);
@@ -449,4 +449,26 @@ test "encode: BufferTooSmall never writes past the target cap" {
         compressBuffered(256 * 1024, source, storage[0 .. n - 1], buffer, .{ .level = .@"0" }),
     );
     try sentinel.expect(storage, n - 1);
+}
+
+test "encode: the golden own-output pins match the encoder" {
+    // golden.encoder_pins are our encoder's own bytes at the default options
+    // (level @"1", CRC-64); they pin the raw-fallback and LZMA-chunk paths
+    // and the container fields without claiming liblzma byte parity.
+    const gpa = testing.allocator;
+    const buffer = try gpa.create(Buffer(1024 * 1024));
+    defer gpa.destroy(buffer);
+    for (golden.encoder_pins) |pin| {
+        const target = try gpa.alloc(u8, maxCompressedLength(pin.plain.len));
+        defer gpa.free(target);
+        const n = try compressBuffered(1024 * 1024, pin.plain, target, buffer, .{});
+        try testing.expectEqual(pin.source.len, n);
+        try testing.expectEqualSlices(u8, pin.source, target[0..n]);
+        var decoded: [128 + @as(usize, sentinel.len)]u8 = undefined;
+        sentinel.fill(&decoded);
+        const got = try decode.decompress(pin.source, decoded[0..pin.plain.len]);
+        try testing.expectEqual(pin.plain.len, got);
+        try testing.expectEqualSlices(u8, pin.plain, decoded[0..got]);
+        try sentinel.expect(&decoded, got);
+    }
 }

@@ -79,7 +79,7 @@ just test
 | [`zlib`](api/#compress.zlib)     | zlib, RFC 1950        | encode, decode, streaming, preset dictionary |
 | [`zstd`](api/#compress.zstd)     | Zstandard, RFC 8878   | encode, decode, streaming, dictionaries      |
 | [`brotli`](api/#compress.brotli) | Brotli, RFC 7932      | encode (qualities 0-3), decode, streaming    |
-| [`xz`](api/#compress.xz)         | xz, LZMA2             | decode, streaming                            |
+| [`xz`](api/#compress.xz)         | xz, LZMA2             | encode (levels 0-3), decode, streaming       |
 
 `flate` is the kernel: `gzip` and `zlib` are containers over it, each adding its framing, its checksum, and its own error names. `snappy`, `lz4`, `zstd`, `brotli`, and `xz` are self-contained.
 
@@ -217,4 +217,4 @@ plot` from the recorded run.
 - The Brotli encoder implements qualities 0-3 (`encode.Level` carries those four tags); the reference's q4-q11 are different encoders and `Level.fromInt` returns `null` for them.
 - There is no zstd dictionary trainer. The `zstd` CLI trains, and this package consumes.
 - The zstd encoder implements levels 1, 2, and 3. The CLI's other levels are different encoders, and `Level` cannot represent them.
-- `xz` is a decoder only, for `.xz` Streams whose Blocks use a single LZMA2 filter: the BCJ, ARM64, and Delta filters are refused with `UnsupportedFilter`, the legacy `.lzma` format is out of scope, and reserved Check IDs are refused (`UnsupportedCheck`).
+- The `xz` encoder implements the CLI fast-mode classes 0-3 (256 KiB to 4 MiB dictionaries); levels 4-9 (BT4/optimal parser) are not representable, and the ratio is a class pin against `xz -0`..`-3`, not byte parity. Encoder and decoder handle `.xz` Streams whose Blocks use a single LZMA2 filter: the BCJ, ARM64, and Delta filters are refused with `UnsupportedFilter`, the legacy `.lzma` format is out of scope, and reserved Check IDs are refused (`UnsupportedCheck`). The encoder emits one Stream with one Block (or the 32-byte zero-Block Stream for empty input) and no BCJ/Delta filters.

@@ -29,10 +29,10 @@ const fastmem = @import("fastmem");
 
 const lzma = @import("lzma.zig");
 
+pub const max_len: u32 = lzma.match_len_max;
 /// The minimum and maximum match lengths (`lzma-specification.txt`, "The
 /// match length decoding").
 pub const min_len: u32 = lzma.match_len_min;
-pub const max_len: u32 = lzma.match_len_max;
 
 /// The hash table's log2 bucket count for a `dict_len`: about one bucket per
 /// four dictionary bytes, clamped to 2^10..2^21 buckets.
@@ -52,16 +52,18 @@ pub fn hashEntries(comptime dict_len: usize) usize {
 /// A match candidate: real length and real distance (1..dict_size). `len ==
 /// 0` means no candidate.
 pub const Match = struct {
-    len: u32 = 0,
-    dist: u32 = 0,
+    len: u32,
+    dist: u32,
+
+    pub const none: Match = .{ .len = 0, .dist = 0 };
 };
 
 /// What `search` found at one position: the best hash-chain match and the
 /// match length for each of the four repeat distances (`rep_len[i]` is 0
 /// when the distance is outside the dictionary or the history).
 pub const Found = struct {
-    hash: Match = .{},
-    rep_len: [4]u32 = .{ 0, 0, 0, 0 },
+    hash: Match,
+    rep_len: [4]u32,
 };
 
 /// The finder's tuning: the level's dictionary size, hash-chain search
@@ -201,7 +203,7 @@ pub const HashChain = struct {
         assert(pos >= self.base);
         assert(pos + avail <= self.end);
         const limit: u32 = @min(avail, max_len);
-        var found: Found = .{};
+        var found: Found = .{ .hash = Match.none, .rep_len = .{ 0, 0, 0, 0 } };
         for (0..4) |ri| {
             const dist64: u64 = @as(u64, reps[ri]) + 1;
             if (dist64 > self.dict_size or dist64 > pos) continue;
@@ -266,7 +268,7 @@ test "match_encode: the chain finds the nearest repeating pattern and drops old 
     const source = "abcabcabcabcabcabcabcabc";
     var head: [64]u32 = undefined;
     var prev: [64]u32 = undefined;
-    var finder = HashChain.init(&head, &prev, 6, .{
+    var finder: HashChain = .init(&head, &prev, 6, .{
         .dict_size = 64,
         .depth = 8,
         .nice_len = 32,
@@ -288,7 +290,7 @@ test "match_encode: the dictionary size caps the distance and the chunk end caps
     var prev: [64]u32 = undefined;
     // A 16-byte dictionary: at position 15 the distance-15 candidate exists,
     // but at position 16 the first distance-16 match is at the cap.
-    var finder = HashChain.init(&head, &prev, 6, .{
+    var finder: HashChain = .init(&head, &prev, 6, .{
         .dict_size = 16,
         .depth = 8,
         .nice_len = 32,
@@ -313,7 +315,7 @@ test "match_encode: prepare skips positions whose hash would cross the window en
     const source = "abcdab";
     var head: [64]u32 = undefined;
     var prev: [64]u32 = undefined;
-    var finder = HashChain.init(&head, &prev, 6, .{
+    var finder: HashChain = .init(&head, &prev, 6, .{
         .dict_size = 64,
         .depth = 4,
         .nice_len = 16,

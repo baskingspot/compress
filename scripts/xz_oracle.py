@@ -534,6 +534,7 @@ def corruption_battery() -> None:
 # Encoder rows: our encode -> references decode.
 # ---------------------------------------------------------------------------
 
+
 # CRC-64/XZ (reflected polynomial, complement in/out) for the Check field
 # check; liblzma also verifies it through Python's LZMADecompressor.
 def _make_crc64_table() -> list[int]:
@@ -663,9 +664,7 @@ def verify_structure(stream: bytes, check_name: str, plain: bytes) -> dict:
         if len(stream) != pos + 12:
             raise AssertionError("trailing bytes after Stream Footer")
         footer = stream[pos : pos + 12]
-        if int.from_bytes(footer[0:4], "little") != (
-            zlib.crc32(footer[4:10]) & 0xFFFFFFFF
-        ):
+        if int.from_bytes(footer[0:4], "little") != (zlib.crc32(footer[4:10]) & 0xFFFFFFFF):
             raise AssertionError("bad Stream Footer CRC32")
         if (int.from_bytes(footer[4:8], "little") + 1) * 4 != index_size:
             raise AssertionError("bad Backward Size")
@@ -680,9 +679,7 @@ def verify_structure(stream: bytes, check_name: str, plain: bytes) -> dict:
         raise AssertionError(f"Block Header size byte {stream[pos]:#x}, wanted 0x02")
     header_len = 12
     header = stream[pos : pos + header_len]
-    if int.from_bytes(header[8:12], "little") != (
-        zlib.crc32(header[0:8]) & 0xFFFFFFFF
-    ):
+    if int.from_bytes(header[8:12], "little") != (zlib.crc32(header[0:8]) & 0xFFFFFFFF):
         raise AssertionError("bad Block Header CRC32")
     if header[1] != 0:
         raise AssertionError(f"Block Flags {header[1]:#x}, wanted 0x00")
@@ -764,9 +761,7 @@ def verify_structure(stream: bytes, check_name: str, plain: bytes) -> dict:
         uncompressed_total += usz
         chunks += 1
     if uncompressed_total != len(plain):
-        raise AssertionError(
-            f"LZMA2 chunks yield {uncompressed_total} bytes, input {len(plain)}"
-        )
+        raise AssertionError(f"LZMA2 chunks yield {uncompressed_total} bytes, input {len(plain)}")
     compressed_len = pos - compressed_start
     content = header_len + compressed_len
     pad = (4 - content % 4) % 4
@@ -804,9 +799,7 @@ def verify_structure(stream: bytes, check_name: str, plain: bytes) -> dict:
     if len(stream) != pos + 12:
         raise AssertionError("trailing bytes after Stream Footer")
     footer = stream[pos : pos + 12]
-    if int.from_bytes(footer[0:4], "little") != (
-        zlib.crc32(footer[4:10]) & 0xFFFFFFFF
-    ):
+    if int.from_bytes(footer[0:4], "little") != (zlib.crc32(footer[4:10]) & 0xFFFFFFFF):
         raise AssertionError("bad Stream Footer CRC32")
     if (int.from_bytes(footer[4:8], "little") + 1) * 4 != index_size:
         raise AssertionError("bad Backward Size")
@@ -875,7 +868,7 @@ def encode_rows() -> None:
         131072,
         1048576,
     ]
-    pattern = (b"the quick brown fox jumps over the lazy dog. " + b"0123456789")
+    pattern = b"the quick brown fox jumps over the lazy dog. " + b"0123456789"
     for size in boundary_sizes:
         data = (pattern * (size // len(pattern) + 1))[:size]
         expect_encode(data, 1, "crc64")
@@ -911,24 +904,16 @@ def encode_ratio_report() -> None:
     oracle shapes and the word-text shape; print the sizes and a coarse
     class-band assertion (the class pin, not byte parity)."""
     shapes = {**common.SHAPES, "word text (1.28 MB)": word_text(1_275_346)}
-    print(
-        "xz-oracle encode ratio (crc64; bytes; ours L0-L3 vs xz -0..-3, xz -6):"
-    )
+    print("xz-oracle encode ratio (crc64; bytes; ours L0-L3 vs xz -0..-3, xz -6):")
     for name, data in shapes.items():
         if not data:
             continue
         sizes = [len(our_encode(data, level, "crc64")) for level in range(4)]
         ref = [
-            len(
-                run_xz(
-                    data, ["--format=xz", "--check=crc64", "-T1", f"-{level}", "-c"]
-                ).stdout
-            )
+            len(run_xz(data, ["--format=xz", "--check=crc64", "-T1", f"-{level}", "-c"]).stdout)
             for level in range(4)
         ]
-        xz6 = len(
-            run_xz(data, ["--format=xz", "--check=crc64", "-T1", "-6", "-c"]).stdout
-        )
+        xz6 = len(run_xz(data, ["--format=xz", "--check=crc64", "-T1", "-6", "-c"]).stdout)
         line = f"  {name}: input={len(data)} ours={sizes} xz={ref} xz6={xz6}"
         print(line)
         for level in range(4):

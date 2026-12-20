@@ -25,22 +25,30 @@ pub const top_value: u32 = range.top_value;
 
 pub const Encoder = struct {
     /// The 64-bit low accumulator (`Low`).
-    low: u64 = 0,
+    low: u64,
     /// The range width; starts at 0xFFFFFFFF.
-    range: u32 = 0xffff_ffff,
+    range: u32,
     /// How many delayed bytes (the cache and any 0xFF run) are pending.
-    cache_size: u64 = 1,
+    cache_size: u64,
     /// The delayed byte before the 0xFF run.
-    cache: u8 = 0,
+    cache: u8,
     /// The caller's output slice.
     out: []u8,
     /// How many bytes of `out` were written.
-    pos: usize = 0,
+    pos: usize,
     /// Set when `emit` was called with no room; the output is incomplete.
-    overflow: bool = false,
+    overflow: bool,
 
     pub fn init(out: []u8) Encoder {
-        return .{ .out = out };
+        return .{
+            .low = 0,
+            .range = 0xffff_ffff,
+            .cache_size = 1,
+            .cache = 0,
+            .out = out,
+            .pos = 0,
+            .overflow = false,
+        };
     }
 
     /// Whether no more output can be written to `out`: the slice is full or
@@ -165,7 +173,7 @@ test "range_encode: a zero stream initializes with a leading 0x00 and finishes" 
     // The first flushed byte is the decoder's required 0x00 initialization
     // byte ("Range Decoder": the first byte must be zero).
     var out: [16]u8 = undefined;
-    var enc = Encoder.init(&out);
+    var enc: Encoder = .init(&out);
     var enc_prob: u16 = 0x400;
     enc.encodeBit(&enc_prob, 0);
     enc.finish();
@@ -182,7 +190,7 @@ test "range_encode: bits, trees, reverse trees, and direct bits round-trip" {
     // probabilities, a 6-bit normal tree (posSlot), a 5-bit reverse tree
     // (distance model), and direct bits (large-distance high bits).
     var out: [256]u8 = undefined;
-    var enc = Encoder.init(&out);
+    var enc: Encoder = .init(&out);
     var probs: [64]u16 = @splat(0x400);
     var tree_probs: [64]u16 = @splat(0x400);
     var reverse_probs: [32]u16 = @splat(0x400);
@@ -223,7 +231,7 @@ test "range_encode: an overflowing slice is reported, and full stays true" {
     // The chunk fallback signal: once the fixed slice fills, emit drops
     // bytes and `full` reports it; the encoder never writes past `out`.
     var out = [_]u8{ 0xaa, 0xaa, 0xaa, 0xaa };
-    var enc = Encoder.init(&out);
+    var enc: Encoder = .init(&out);
     var prob: u16 = 0x400;
     var i: usize = 0;
     while (i < 32) : (i += 1) enc.encodeBit(&prob, 1);
@@ -234,16 +242,10 @@ test "range_encode: an overflowing slice is reported, and full stays true" {
 }
 
 test "range_encode: empty output slice reports overflow on the first byte" {
-    var enc = Encoder.init(&.{});
+    var enc: Encoder = .init(&.{});
     var prob: u16 = 0x400;
     enc.encodeBit(&prob, 0);
     enc.finish();
     try testing.expect(enc.overflow);
     try testing.expectEqual(@as(usize, 0), enc.pos);
 }
-
-
-
-
-
-

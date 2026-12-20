@@ -159,7 +159,7 @@ pub const StreamWriter = struct {
         check_kind: check.Kind,
     ) StreamWriter {
         const hash_bits = match_encode.hashBits(dict_len);
-        var finder = match_encode.HashChain.init(buffer.head[0..], buffer.prev[0..], hash_bits, .{
+        var finder: match_encode.HashChain = .init(buffer.head[0..], buffer.prev[0..], hash_bits, .{
             .dict_size = params.dict_size,
             .depth = params.depth,
             .nice_len = params.nice_len,
@@ -322,7 +322,7 @@ test "stream_encode: the empty Streams match the xz CLI and Python bytes" {
         var out: Io.Writer = .fixed(&target);
         var ws: Buffer(4096) = undefined;
         const params: Params = .{ .dict_size = 4096, .dict_code = 0, .nice_len = 128, .depth = 4 };
-        var sw = StreamWriter.init(4096, &out, &ws, params, kind);
+        var sw: StreamWriter = .init(4096, &out, &ws, params, kind);
         try sw.finish();
         try testing.expectEqual(golden.empty_streams[i].source.len, out.end);
         try testing.expectEqualSlices(u8, golden.empty_streams[i].source, target[0..out.end]);
