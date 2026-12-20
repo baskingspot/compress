@@ -35,12 +35,12 @@ writer will instantiate `internal.writer.VTable`.
   the level-sized buffer for the call. The three encode functions are
   byte-for-byte the same frame; only the workspace's location differs.
   `compress` keeps the stack form only while the level's workspace fits the
-  documented ~2 MiB budget (levels 1-3); a larger level (4-12) returns
+  documented ~2 MiB budget (levels 1-3); a larger level (4-15) returns
   `error.BufferRequired`. A dictionary at a level whose dictionary path has
-  not landed (4 and up) returns `error.DictionaryUnsupported`. Levels 1-12
+  not landed (4 and up) returns `error.DictionaryUnsupported`. Levels 1-15
   are implemented: the fast/dfast band (1-4), the greedy/lazy/lazy2/btlazy2
-  band (4-10), and the btopt optimal-parser band (11-12), all four
-  `clevels.h` size classes each. The encoder's contracts are "The encoder"
+  band (4-10), the btopt optimal-parser band (11-12), and the post-splitter/
+  btultra band (13-15), all four `clevels.h` size classes each. The encoder's contracts are "The encoder"
   below.
 - **Buffers carry a level capacity.** `encode.Buffer(comptime max_level: Level)`
   and `Writer.Buffer(comptime max_level: Level, comptime window_log: usize)`
@@ -64,11 +64,23 @@ writer will instantiate `internal.writer.VTable`.
   buffer must also serve every runtime level below it: level 4's dfast C18,
   and level 12's <= 256-KiB btlazy2 row C19. Levels 5-12's own row tables
   put their hash positions in `long_table`/`tag_table` and leave `small_table`
-  to the <= 16-KiB chain/btree rows and the lower levels. The opt state and
-  HC3 table live in a caller-visible `opt_state` field only when
-  `max_level >= 11` (a zero-sized placeholder below, so every lower buffer
-  size is unchanged). The capacity is a comptime switch, so a later level
-  widens its buffer without growing today's defaults.
+  to the <= 16-KiB chain/btree rows and the lower levels. `.@"13"` adds the
+  level-13 btlazy2 default row's C22/level-12's H23/T23 (long 1<<23 + small
+  1<<22, tag overlaid, opt state + HC3 1<<14: 51,201,668 B, about 48.8 MiB);
+  `.@"14"` keeps those tables and widens HC3 to 1<<17 (51,660,420 B, about
+  49.3 MiB); `.@"15"` adds level 15's C23/H23 default row (long 1<<23 + small
+  1<<23, tag overlaid, HC3 1<<17: 68,437,636 B, about 65.3 MiB; C's
+  `ZSTD_estimateCCtxSize` at level 15 is 67.63 MB including its block/token
+  state). From level 13 on the row matcher's tag bytes overlay `small_table`
+  (a frame runs one strategy, so no block uses both; overlay keeps `.@"15"`
+  at 64 MiB of finder tables instead of 72 MiB while still serving level 12's
+  row table). The opt state (price/match tables and frequency sums) and the
+  HC3 table live in caller-visible `opt_state` and `hash3_table` fields only
+  when `max_level >= 11` (zero-sized below, so every lower buffer size is
+  unchanged); the HC3 capacity is 1<<14 for levels 11-13 (their minMatch-3
+  rows reach only W14) and 1<<17 from level 14 (whose btopt rows reach W17/18
+  at minMatch 3). The capacity is a comptime switch, so a later level widens
+  its buffer without growing today's defaults.
 - **The window is the caller's and comptime-sized (OQ1).** A frame declares its
   own window, 1 KB to 3.75 TB (§3.1.1.1.2); flate's is a fixed 32 KB.
   `Reader.init` takes the exact `Buffer(window_len)` type and reads the cap from
@@ -322,7 +334,7 @@ TE11 are resolved and kept as the record of what changed).
   skip), `ZSTD_newRep`, and the forward pass's pull-based path selection
   (literal relaxation, match-price downward scans with the optLevel-0 early
   abort, the cheapest-path reversal into sequences, and `ZSTD_updateStats`).
-  The no-dictionary path is wired: levels 4-12 refuse dictionaries before a
+  The no-dictionary path is wired: levels 4-15 refuse dictionaries before a
   frame starts. The pre-block splitter's btopt arm (`byChunks` level 3, rate
   1) is already in `split_compress.zig`; it cannot fire in the <= 16-KiB
   class (`blockSizeMax` 16 KiB < 128 KiB), and the larger classes stay on
@@ -337,6 +349,53 @@ TE11 are resolved and kept as the record of what changed).
   covers the source), which is the only path levels 11-12 reach with btopt;
   the multi-block statistics scaling and window-cursor arithmetic are ported
   anyway so `btopt` in a multi-block frame stays sound.
+- **Levels 13-15: the post-sequence block splitter and `btultra`
+  (`post_split.zig`, `opt_compress.zig`, `huff0_compress.zig`).** The rows
+  keep the note's table: default (>256 KiB) btlazy2 at level 13 (W22 C22 H22
+  S4 L5 TL32), 14 (W22 C22 H23 S5 L5 TL32), and 15 (W22 C23 H23 S6 L5 TL32);
+  <= 256 KiB and <= 128 KiB btopt at all three (13 L4 with S4/S3, TL16/TL12,
+  H19/H17; 14 and 15 L3 with the HC3 table, S4/S4 and S6/S6, TL32/32 and
+  128/256); <= 16 KiB btultra with L3 at 13 (W14 C15 H14 S5 TL32), 14
+  (W14 C15 H15 S6 TL64), and 15 (W14 C15 H15 S7 TL256). `btultra` is the C's
+  `ZSTD_compressBlock_opt2` (`optLevel` 2): `WEIGHT` becomes `ZSTD_fracWeight`
+  (fractional bit weights, `((stat+1)<<8) >> highbit(stat+1)`), the
+  long-offset handicap is dropped, and the literal relaxation adds the
+  `optLevel >= 1` extra lookahead check (`prevMatch.litlen == 0`,
+  `LL_INCPRICE(1) < 0`, `with1literal < withMoreLiterals &&
+  with1literal < opt[cur+1].price`); the `optLevel == 0` early-abort/skip
+  shortcuts and the match-price early break are disabled at optLevel 2.
+  `huff0_compress` adds `HUF_optimalTableLog`'s `HUF_flags_optimalDepth` search
+  (`buildTableOptimal`: probe every table log from `highbit(cardinality)+1`
+  to the 11-bit cap, stop when the tree depth stops growing, keep the
+  smallest `estimateCompressedSize + description` and rebuild at the winner)
+  for `strategy >= btultra`; `literals_compress.minLiteralsToCompress`
+  already yields 16 at btultra and `minGain` shift 7 (`strategy - 1`) is
+  threaded in both the literals and block layers.
+  `post_split.zig` ports `ZSTD_deriveBlockSplits` /
+  `ZSTD_buildEntropyStatisticsAndEstimateSubBlockSize` /
+  `ZSTD_estimateBlockSize`: recursive bisection while `end-start >= 300` and
+  fewer than 196 split points, derived chunks through literal offsets and
+  sequence slices (trailing literals only on the chunk reaching `nbSeq`), the
+  C's entropy-statistics builders (literal floor 63, Huffman
+  build/description/estimate, FSE mode selection via the cost model,
+  description lengths, symbol-type costs with extra bits) and the strict
+  `first + second < original` test. `block_compress.writeSplitBlock` emits
+  the partitions through `emitSeqStore`: per-partition
+  `ZSTD_seqStore_resolveOffCodes` rewrites a repcode whose raw offset differs
+  between the decompression-side and compression-side histories to its
+  explicit offset (`cRawOffset + 3`), Raw/RLE partitions restore the prior
+  entropy state and reset the decompression history while the compression
+  history keeps advancing, Compressed partitions commit both; the final
+  `state.rep` is the decompression-side history, the frame's first-block RLE
+  suppression and per-block offcode demotion apply per partition, and the
+  checksum folds each partition's source bytes in order. The splitter is
+  gated (`postSplitterEnabled`) on `strategy >= btopt && windowLog >= 17`,
+  which for 13-15 is exactly the <= 256 KiB/<= 128 KiB rows above 64 KiB; the
+  default class stays btlazy2 (no post-split) and the <= 16 KiB class is W14
+  (no post-split). The estimator's norm-cost shortcut (`bitCostFromNorm`)
+  matches the built FSE table bit for bit and is unit-tested; the emitter is
+  byte-pinned by the `words` 65537-B anchors (multiple emitted blocks) and
+  the oracle's levels 13-15 rows (RFC texts, mixed, class boundaries).
 - **Levels 4-10: the greedy/lazy/lazy2/btlazy2 finders.** Level 4 finishes
   the fast/dfast band: dfast in the default (`W21 C18 H18 S1 L5`) and
   <= 128-KiB (`W17 C17 H17 S2 L4`) classes with the widened H18/C18 tables,
@@ -369,9 +428,9 @@ TE11 are resolved and kept as the record of what changed).
   `reduceTable` threshold (and preserves the mark), and `nextToUpdate`
   follows the C's clamp and limited-update rule per block
   (`zstd_compress.c:3292-3300,4631-4633`). The lazy family runs the
-  no-dictionary scan only: levels 4-12 refuse dictionaries before a frame
+  no-dictionary scan only: levels 4-15 refuse dictionaries before a frame
   starts (below).
-- **The sequence cost model and strategy switches (levels 4-12).** Greedy
+- **The sequence cost model and strategy switches (levels 4-15).** Greedy
   still uses the fast heuristic (`ZSTD_selectEncodingType`'s
   `strategy < ZSTD_lazy` branch with `mult = 10 - strategy`, so its
   thresholds are 28 offsets and 56 lengths); lazy and above use the C's
@@ -383,9 +442,10 @@ TE11 are resolved and kept as the record of what changed).
   consults only `valid`, the cost model treats both `check` and `valid` as
   repeatable, a `set_compressed` table is `check`, and the block tail's
   offsets demotion moves `valid` to `check`. Literals thread the strategy:
-  the floor stays 64 through btlazy2 (6 for a dictionary-valid tree),
-  `preferRepeat` is below-lazy only (`greedy` on, `lazy` off), the minGain
-  shift stays 6 through btopt, and `HUF_optimalDepth` is off below btultra.
+  the floor stays 64 through btlazy2, 32 at btopt, and 16 at btultra (6 for a
+  dictionary-valid tree), `preferRepeat` is below-lazy only (`greedy` on,
+  `lazy` off), the minGain shift stays 6 through btopt and becomes 7 at
+  btultra, and `HUF_optimalDepth` is off below btultra.
   The pre-block splitter resolves `splitLevels[strategy]`: fast →
   `fromBorders`, dfast → `byChunks(0)`, greedy and lazy → `byChunks(1)`
   (rate 11, hashLog 9, 2-byte KNUTH hash), lazy2 and btlazy2 →
@@ -456,8 +516,9 @@ TE11 are resolved and kept as the record of what changed).
   compressed block's `cSize + 3` stays under a single-segment frame's
   FCS-sized Block_Maximum_Size. The empty input is one raw 0-size Last_Block
   plus the trailer (13 bytes, the CLI's empty frame).
-- **The literals ladder (EQ4).** Raw below 64 literals (fast strategies; 6 with
-  a reusable tree — `zstd_compress_literals.c:114-127`), when Huffman misses
+- **The literals ladder (EQ4).** Raw below 64 literals through btlazy2 (32 at
+  btopt, 16 at btultra; 6 with a reusable tree —
+  `zstd_compress_literals.c:114-127`), when Huffman misses
   minGain (`:187-191`), or when one of `HUF_compress_internal`'s two early
   bails fires — the block-layer-armed `suspectUncompressible` two-sample check
   and the flat-histogram `largest <= (srcSize >> 7) + 4` check
@@ -465,7 +526,9 @@ TE11 are resolved and kept as the record of what changed).
   Compressed with a tree description — one stream below 256 literals, four
   above, the 3/4/5-byte header by the 1-KiB/16-KiB thresholds (`:140,142`), the
   split at `(Regenerated_Size+3)/4` (`huf_compress.c:1168-1215`); Treeless when
-  the previous tree still validates (`:180-184`, ZE20). The 11-bit depth cap
+  the previous tree still validates (`:180-184`, ZE20). From btultra on the
+  tree's depth is chosen by `HUF_optimalTableLog`'s optimal-depth search
+  (`huf_compress.c:1272-1327`) instead of the FSE heuristic. The 11-bit depth cap
   (`LitHufLog 11`, `zstd_internal.h:101`) is enforced while building the tree
   (`HUF_setMaxHeight`, `huf_compress.c:376-493`), so the serialized weights
   cannot exceed it (ZE14).
@@ -580,8 +643,9 @@ TE11 are resolved and kept as the record of what changed).
   `Options.level` is an enum named by the CLI's scale: `@"1"` the fast
   class, `@"2"` the fast/dfast crossover, `@"3"` dfast, `@"4"` the dfast/
   greedy crossover, `@"5"`..`@"10"` the greedy/lazy/lazy2/btlazy2 classes,
-  and `@"11"`..`@"12"` the lazy2/btlazy2/btopt classes, so an unimplemented
-  level (13 and up) is not representable. The barrel is complete:
+  `@"11"`..`@"12"` the lazy2/btlazy2/btopt classes, and `@"13"`..`@"15"` the
+  btlazy2/btopt/btultra and post-splitter band, so an unimplemented level
+  (16 and up) is not representable. The barrel is complete:
   `{encode, decode, Writer, Reader}`. `Writer.streamAll` and
   `Writer.streamAllAlloc` mirror the Reader's pumps (the caller-buffered pair
   first, then the level's default-window allocation); there is no
@@ -600,17 +664,19 @@ TE11 are resolved and kept as the record of what changed).
   `Buffer(level)` of levels 1-3: the 2026-10-16 re-bisect on aarch64 Linux
   (fast mode, a 600-KiB input, a thread per stack size) crashes at 1.25 MiB
   and passes at 1.5 MiB at level 3, so the README says about 1.5 MiB and
-  2 MiB or more of thread stack. Levels 4-12 exceed the ~2 MiB stack budget
-  (their `Buffer`s are 2.75 MiB to 42.8 MiB), so `compress` returns
+  2 MiB or more of thread stack. Levels 4-15 exceed the ~2 MiB stack budget
+  (their `Buffer`s are 2.75 MiB to 68.4 MiB), so `compress` returns
   `error.BufferRequired` for them; `compressBuffered`/`compressAlloc` keep
   the same ~64 KiB buffered stack figure (the larger tables live in the
-  caller's buffer). `Writer.Buffer(max_level, window_log)` carries the same
-  table capacity plus `history (1<<W) + block + literals + target + seqs`
-  (and the opt state for `.@"11"`/`.@"12"`); its default sizes at the level's
-  default window log are 1.5 MiB (`.@"1"`,19), 2.2 MiB (`.@"2"`,20), 3.7 MiB
-  (`.@"3"`,21), 5.0 MiB (`.@"4"`,21), 6.4 MiB (`.@"5"/.@"6"`,21), 8.9 MiB
-  (`.@"7"/.@"8"`,21), 15.9 MiB (`.@"9"`,22), 25.9 MiB (`.@"10"`,22), 26.1
-  MiB (`.@"11"`,22), and 47.1 MiB (`.@"12"`,22). (The old 805-830 KiB figure was the same box
+  caller's buffer; the post-splitter estimator's tables are ~2 KiB of stack
+  workspace, no allocation). `Writer.Buffer(max_level, window_log)` carries
+  the same table capacity plus `history (1<<W) + block + literals + target +
+  seqs` (and the opt state/HC3 table for `.@"11"`..`.@"15"`); its default
+  sizes at the level's default window log are 1.5 MiB (`.@"1"`,19), 2.2 MiB
+  (`.@"2"`,20), 3.7 MiB (`.@"3"`,21), 5.0 MiB (`.@"4"`,21), 6.4 MiB
+  (`.@"5"/.@"6"`,21), 8.9 MiB (`.@"7"/.@"8"`,21), 15.9 MiB (`.@"9"`,22),
+  25.9 MiB (`.@"10"`,22), 26.1 MiB (`.@"11"`,22), 47.1 MiB (`.@"12"`,22),
+  53.1 MiB (`.@"13"`,22), 53.5 MiB (`.@"14"`,22), and 69.5 MiB (`.@"15"`,22). (The old 805-830 KiB figure was the same box
   and method; only the tables grew.) The bisect (fast mode, 600 KiB and 1.5
   MiB inputs, a thread spawned at a given `stack_size`): `compress` was
   805 KiB on aarch64 macOS, re-measured at 810 KiB on aarch64 Linux after the
@@ -622,11 +688,13 @@ TE11 are resolved and kept as the record of what changed).
   768 KiB: literals 128 KiB + sequences 512 KiB + the long table 128 KiB,
   no small table), `Buffer(.@"2")` is 983,044 bytes (long 256 KiB + small
   64 KiB), and `Buffer(.@"3")` is 1,441,796 bytes (long 512 KiB + small
-  256 KiB). Levels 4-12 keep the same literals+sequences 655,364-byte prefix
-  plus their table region (and the 214,656-byte opt state for 11-12):
+  256 KiB). Levels 4-15 keep the same literals+sequences 655,364-byte prefix
+  plus their table region (and the opt state/HC3 table for 11-15):
   `Buffer(.@"4")` 2,883,588; `.@"5"` and `.@"6"` 4,325,380; `.@"7"` and
   `.@"8"` 6,946,820; `.@"9"` 12,189,700; `.@"10"` 22,675,460; `.@"11"`
-  22,890,116; `.@"12"` 44,910,212 bytes. `Writer.Buffer(.@"1", 19)` is 1,572,872 bytes (about 1.5 MiB):
+  22,890,116; `.@"12"` 44,910,212; `.@"13"` 51,201,668; `.@"14"` 51,660,420;
+  `.@"15"` 68,437,636 bytes (Writer.Buffer at 22 is 55,658,120 / 56,116,872 /
+  72,894,088 for 13-15). `Writer.Buffer(.@"1", 19)` is 1,572,872 bytes (about 1.5 MiB):
   512 KiB history, 128 KiB block, 128 KiB literals, 128 KiB + 3 output, the
   long table 128 KiB (level 1's dictionary-attach width), no small table,
   512 KiB sequences, one byte of padding. `Buffer(.@"2", 20)` is about
@@ -1093,18 +1161,21 @@ the record of what the divergence was.
   a frame's tail so the trailer step runs through `rebase`. The encode
   targets exercise the finder's own assertion that every emitted offset stays
   strictly below the declared Window_Size (`§3.1.1.4`), so a fuzz run checks
-  it on every input. `fuzzEncodeRoundTrip` selects levels 1-12; its levels
-  11-12 iterations are bounded to the <= 16-KiB btopt class and use lazily
-  page-allocated `.@"12"` buffers, so the ~43 MiB workspace does not grow the
-  binary's BSS or the per-iteration working set.
+  it on every input. `fuzzEncodeRoundTrip` selects levels 1-15; its levels
+  11-15 iterations are bounded to the <= 16-KiB class and use lazily
+  page-allocated `.@"15"` buffers, so the ~64 MiB workspace does not grow the
+  binary's BSS and only its small-class tables are touched live.
 - **The encoder.** Landed: the round-trip gates (encoder → reader identity over
-  the corpus shapes and the fixture classes at levels 1-12, sentinel-checked,
+  the corpus shapes and the fixture classes at levels 1-15, sentinel-checked,
   one-shot and streaming), the CLI's own level-1 bytes pinned for eleven inputs
   (`golden.zig`'s `encode_*` group, each rebuilt from the corpus shape
   definitions and compared whole-frame), the CLI's own file-form bytes pinned
-  per level for levels 2-12 (`encode2_*` .. `encode12_*`: the seven size-class
-  points over the text shape plus the rle shape, and the words-shape 4096-B
-  anchors for levels 11-12's btopt parser), `opt_compress`'s price-model unit
+  per level for levels 2-15 (`encode2_*` .. `encode15_*`: the seven size-class
+  points over the text shape plus the rle shape, the words-shape 4096-B
+  anchors for levels 11-15's optimal parser, and the words-shape 65537-B
+  post-splitter anchors for levels 13-15 as base64 fixtures), the FSE
+  norm-cost shortcut test (`bitCostFromNorm` vs the built table), the
+  post-splitter's chunk/estimator tests, `opt_compress`'s price-model unit
   vectors, HC3 search test, and recorded-cparams table test, the CLI's own
   *streaming* bytes pinned for five inputs (`encode_stream_*`, the same shapes
   through a pipe, which `Writer` reproduces byte for byte), the block-form
@@ -1160,13 +1231,17 @@ the record of what the divergence was.
   streaming decoder, our own decode (the streaming `Reader` through the
   harness's `decode-stream` mode, so the lane spawns no `zig build` per row) —
   and the one-shot's file form is byte-compared with `zstd -1` through `-12`
-  up to each level's job size;
+  up to each level's job size; levels 13-15 add a 24-row compact matrix
+  (empty, RFC texts, frozen prose, non-ASCII, `shape_extra_rows`, and the
+  class-boundary texts including the 64 KiB W17 gate), every row a file-form
+  byte-parity row with Writer round-trips, and the dictionary refusal rows
+  extend through 15;
   the level-1 Writer is byte-compared with the `zstd -1` pipe form
   (split-triggering rows excepted). The six level-2 class-boundary rows and
   the level-4..12 boundary/shape rows (text boundaries, random, rle, mixed)
   pin every strategy and table-width switch; the dictionary rows include
   level 2's attach/copy pair and its dfast-dictionary band, plus the
-  levels 4-12 `DictionaryUnsupported` refusals on both encoder forms and
+  levels 4-15 `DictionaryUnsupported` refusals on both encoder forms and
   raw dictionaries. klauspost is the strict Window_Size check
   the C decoder is not (`§3.1.1.4`): it bounds its history by the frame's
   declared window, so an offset past it fails there while the C and our own
@@ -1206,8 +1281,12 @@ std's `XxHash64`. The encoder is a port of the C's `zstd_fast.c`,
 `ZSTD_RowFindBestMatch`, `ZSTD_updateDUBT`/`ZSTD_insertDUBT1`/
 `ZSTD_DUBT_findBestMatch`), `zstd_opt.c` (the optimal parser, price model,
 binary tree, and HC3), `zstd_preSplit.c` (the by-chunks records),
-`fse_compress.c`, and `huf_compress.c` (the algorithm, not the code — the hash
-primes and the FSE rounding table are the C's values), with klauspost's
+`fse_compress.c`, and `huf_compress.c` (the algorithm and `HUF_optimalTableLog`'s optimal-depth
+search, not the code — the hash primes and the FSE rounding table are the C's
+values), `zstd_compress.c`'s post-sequence block splitter and entropy
+estimator (`ZSTD_deriveBlockSplits`, `ZSTD_buildBlockEntropyStats`,
+`ZSTD_estimateBlockSize`, `ZSTD_seqStore_resolveOffCodes`,
+`ZSTD_compressSeqStore_singleBlock`), with klauspost's
 `zstd/enc_fast.go`, `zstd/fse_encoder.go`, and `zstd/blockenc.go` read for the
 divergences the TE rows record. The decoder is written from the RFC and the
 `zstd-notes` research. Attribution is `THIRD_PARTY.md`.
