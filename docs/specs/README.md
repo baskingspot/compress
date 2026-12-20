@@ -17,6 +17,11 @@ the spec. When still in doubt, read the spec again.
 | xz-file-format.txt | https://tukaani.org/xz/xz-file-format.txt | 2026-12-20 |
 | lzma-specification.txt | https://www.7-zip.org/a/lzma-specification.7z (extracted DOC/lzma-specification.txt; https://tukaani.org/xz/lzma-specification.txt returned 404) | 2026-12-20 |
 
+The bzip2 format has no vendored spec and no official specification. The
+reference contract is libbzip2 1.0.8's source (bzip2-1.0.6 permissive
+license); Joe Tsai's format document in dsnet/compress (BSD-3-Clause) is
+descriptive. Tests cite libbzip2 files and lines.
+
 The zstd reference implementation (BSD-3, https://github.com/facebook/zstd)
 supplements RFC 8878 where the frame/block layer leaves behavior unstated;
 klauspost/compress's zstd (BSD-3) is the Go reference for the same gaps. The
