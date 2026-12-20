@@ -273,6 +273,18 @@ kept as the record of the level-1 pre-splitter's port).
   182`): 9 for fast, 8 for dfast, 7 for greedy; the landed level-1/3 port
   hardcoded 9, which the level-2 threading corrects to 8 for dfast rows (the
   frozen level-3 fixtures are outside the affected sequence-count band).
+- **The fast attach scan's position-0 candidate (found landing level 2).**
+  The C's `ZSTD_compressBlock_fast_dictMatchState_generic` starts at position 0
+  when the dictionary is nonempty (`dictAndPrefixLength != 0`), and its frame
+  table entries are virtual (`curr = content_len + 2 + position`), so the
+  frame's position 0 is a valid candidate and zero stays "never written". The
+  level-1 port stored 0-based frame positions with 0 as the sentinel and
+  required `match_index >= 1`, losing a match at position 0; level 2's
+  `minMatch = 4` exposed it on any source repeating its opening 4 bytes. The
+  attach scan now stores frame entries shifted by one (`position + 1`), and
+  the dictionary-candidate branch treats entry 1 like the C's `matchIndex <=
+  prefixStartIndex` boundary (the dictionary wins when both could match).
+  The level-1/3 frozen fixtures are unchanged (none hit the case).
 - **The pre-block splitter, landed as `split_compress.zig`.** The C's
   `ZSTD_optimalBlockSize` (`zstd_compress.c:4550-4583`) resolves
   `splitLevels[strategy]`: fast (1) is 0 → `ZSTD_splitBlock_fromBorders`,
@@ -557,7 +569,7 @@ level 2's fast table (up to `1 << 16` entries, the default-row dictionary
 class) and dfast pair (up to `1 << 14` each, the only band where a level-2
 CDict's file size lands in the dfast class), and level 3's
 `dfast_compress.DictTables` (`ZSTD_fillDoubleHashTableForCDict`'s long+small
-tagged pair). `@sizeOf(Dictionary)` is pinned at 1,341,040 bytes (about
+tagged pair). `@sizeOf(Dictionary)` is pinned at 1,341,048 bytes (about
 1.3 MiB) — the entropy tables are ~13 KiB and the match tables 128 KiB +
 256 KiB + 128 KiB + 768 KiB — and the README's figure says so. The sketch's
 "about 21 KiB" line predated the match-region research and is superseded: the
@@ -859,10 +871,14 @@ the record of what the divergence was.
   and dfast to `ZSTD_splitBlock_byChunks` at level 0. The level-1 port
   originally split at exactly `min(128 KiB, 1 << windowLog)`, the C's
   pre-1.5.7 shape; the level-2 slice ports `fromBorders` for the fast
-  strategy, which closes the level-1 and level-2 fast parity holes on
-  split-triggering inputs (the oracle's mixed-binary and RFC 7932 rows).
-  The frozen level-1 fixtures have no block whose end histograms differ, so
-  their bytes are unchanged.
+  strategy, which closes the level-1 and level-2 one-shot parity holes on
+  split-triggering inputs (the oracle's mixed-binary and RFC 7932 rows are
+  file-form parity rows at all three levels now). The CLI's *pipe* form still
+  differs there: an unknown size enters its multithreaded path, which feeds
+  one job to a single frame chunk and cuts different block boundaries from a
+  chunked `Writer`; those rows stay round-trip-only for the level-1 Writer
+  pin. The frozen level-1 fixtures have no block whose end histograms differ,
+  so their bytes are unchanged.
 - **TE9 — the literals heuristics (resolved: the bails are ported).** The
   divergence was that `literals_compress` carried the C's ladder without
   `HUF_compress_internal`'s two early bails — the `largest <= (srcSize >> 7)
@@ -994,10 +1010,14 @@ the record of what the divergence was.
   ends, the mode census.
 - **`just zstd-oracle`** is the external-oracle lane
   (`scripts/zstd_oracle.py`, the harness in `src/zstd/oracle.zig`): every
-  input is encoded through both public forms and checked all the way around —
-  `zstd -t`, the CLI's decode, klauspost's `DecodeAll` and streaming decoder,
-  our own decode — and byte-compared with `zstd -1` for the one-shot's file
-  form and the Writer's pipe form. klauspost is the strict Window_Size check
+  input is encoded through both public forms at levels 1, 2, and 3 and
+  checked all the way around — `zstd -t`, the CLI's decode, klauspost's
+  `DecodeAll` and streaming decoder, our own decode — and the one-shot's
+  file form is byte-compared with `zstd -1`, `-2`, and `-3` up to each
+  level's job size; the level-1 Writer is byte-compared with the `zstd -1`
+  pipe form (split-triggering rows excepted). The six level-2 class-boundary
+  rows pin the fast/dfast and table-width switches, and the dictionary rows
+  include level 2's attach/copy pair and its dfast-dictionary band. klauspost is the strict Window_Size check
   the C decoder is not (`§3.1.1.4`): it bounds its history by the frame's
   declared window, so an offset past it fails there while the C and our own
   decoder accept it. The input set covers the two blind spots the unit tests

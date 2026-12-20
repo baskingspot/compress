@@ -115,6 +115,9 @@ zstd.Dictionary.ParseError = error{
 // the frame names the dictionary's ID (levels 1-3), and the window and size
 // class cover source + dictionary content, so the dictionary never expires
 // mid-frame.
+zstd.encode.Error = error{ BufferTooSmall, BufferRequired, DictionaryUnsupported }
+zstd.encode.BufferedError = error{ BufferTooSmall, DictionaryUnsupported }
+zstd.encode.AllocError = error{ BufferTooSmall, DictionaryUnsupported, OutOfMemory }
 zstd.encode.compress(source: []const u8, target: []u8, options: Options)
     error{BufferTooSmall, BufferRequired, DictionaryUnsupported}!usize
     // The stack form keeps the level's workspace on the stack only while it
@@ -278,9 +281,9 @@ state — so `encode` exposes only the names above.
   a dictionary at or below the source cutoff takes the dictionary's own hash
   width and match width (the C's `ZSTD_resetCCtx_byAttachingCDict`); a larger
   one copies the dictionary's match table into the frame's own. The cutoff is
-  the strategy's: 8 KiB for fast (levels 1 and 2's fast rows), 16 KiB for
-  dfast (level 3 and level 2's <= 256 KiB source class); a Writer, which
-  cannot know its length, always attaches. A `Writer` cannot know the length
+  the CDict's strategy's — 8 KiB for fast, 16 KiB for dfast; the dictionary's
+  file size decides its class and strategy, not the source's size class. A
+  Writer, which cannot know its length, always attaches. A `Writer` cannot know the length
   when its header goes out, so its frames declare no Frame_Content_Size and
   always carry a `window_log`-sized Window_Descriptor.
 - **Emission.** The ladder follows `zstd -1`: a block that does not shrink by
@@ -313,7 +316,8 @@ state — so `encode` exposes only the names above.
   splitter is ported for both strategies the landed levels use: the fast
   classes resolve to `ZSTD_splitBlock_fromBorders` and the dfast classes to
   `ZSTD_splitBlock_byChunks`, the C's own `splitLevels` rows for them, so
-  split-triggering inputs follow the CLI's block layout.
+  the one-shot's split-triggering inputs follow the CLI's file-form block
+  layout.
 - **Encode streaming.** Nothing reaches `output` until the block region fills,
   you call `w.writer.flush()`, or `finish`; the frame header goes out with the
   first of those, and a `flush` with nothing buffered emits the header alone.
@@ -331,7 +335,11 @@ state — so `encode` exposes only the names above.
   `window_log`. Above 2 MiB the CLI's own pipe output splits its streaming
   jobs (its multi-threaded workers cut different blocks), so the pipe
   comparison stops there; the frames remain valid and every strict decoder
-  accepts them. At level 2 the `Writer` runs the streaming class (windowLog
+  accepts them. On inputs where the pre-block splitter cuts a block, the CLI's
+  unknown-size pipe path runs its multithreaded compressor, which feeds the
+  whole job to one frame chunk and cuts different boundaries from a chunked
+  `Writer`; those frames stay round-trip-only. At level 2 the `Writer` runs the
+  streaming class (windowLog
   20, hashLog 16, minMatch 6 at `level2_default_window_log`), and at level 3
   the class the CLI's pipe form declares (windowLog 21, hashLog 17, chainLog
   16, 5-byte hashing at `level3_default_window_log`). The CLI's pipe form at

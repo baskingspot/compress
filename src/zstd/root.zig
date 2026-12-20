@@ -52,16 +52,16 @@ pub const decode = @import("decode.zig");
 /// `initRaw` takes format-free content. The value is handed to either
 /// direction and borrows the caller's bytes.
 pub const Dictionary = @import("Dictionary.zig");
-/// The one-shot encoder: `compress`, `maxCompressedLength`, and their
-/// options.
+/// The one-shot encoder: `compress`, `compressBuffered`, `compressAlloc`,
+/// `maxCompressedLength`, the level-capacity `Buffer`, and their options.
 pub const encode = @import("encode.zig");
 /// The streaming decoder: an `Io.Reader` that decompresses one Zstandard
 /// frame, the caller-owned window buffer `Reader.Buffer`, and the
 /// `streamFrame` and `streamAll` pumps.
 pub const Reader = @import("Reader.zig");
 /// The streaming encoder: an `Io.Writer` that compresses into one Zstandard
-/// frame, the caller-owned `Writer.Buffer`, and the `streamAll` and
-/// `streamAllAlloc` pumps.
+/// frame, the caller-owned `Writer.Buffer(max_level, window_log)`, and the
+/// `streamAll` and `streamAllAlloc` pumps.
 pub const Writer = @import("Writer.zig");
 
 test {
