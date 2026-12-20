@@ -57,8 +57,16 @@ All notable changes to compress are recorded here. The format follows
 - `bzip2.decode.decompress`, `decompressBuffered`, `decompressCounted`, and the
   streaming `bzip2.Reader`: a bzip2 decoder over caller-owned buffers and the
   3,637,440-byte `decode.Buffer`, reading levels 1 through 9 and randomized
-  blocks, with a 17-name `DecompressError` and no heap allocation. The encoder
-  (`bzip2.encode` and `bzip2.Writer`) is not included.
+  blocks, with a 17-name `DecompressError` and no heap allocation.
+- `bzip2.encode` and `bzip2.Writer`: a bzip2 encoder at `encode.Level` 1-9
+  (default 9), byte-identical to libbzip2 1.0.8's `bzip2 -<level> -c` and
+  Python `bz2.compress` at every level. The one-shot `encode.compress` and
+  `encode.compressBuffered` take `encode.Options`, a 7,518,052-byte
+  `encode.Buffer`, and `encode.maxCompressedLength`; the streaming `Writer`
+  (`Writer.init`, `Writer.writer`, `Writer.finish`, `Writer.streamAll`,
+  `Writer.Buffer = encode.Buffer`) produces the same bytes for fed-once input,
+  with `flush` never cutting a partial block. No heap allocation; the encoder
+  always writes the randomization bit as 0.
 
 ### Changed
 

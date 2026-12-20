@@ -1,8 +1,11 @@
-//! bzip2 encoder and decoder in pure Zig. The decoder lands in layers: the checksum
-//! kernel (`crc32.zig`), the MSB-first bit reader (`bits.zig`), the format
-//! constants (`common.zig`), then the framing and Huffman layers, the block
-//! pipeline, the one-shot `decode`, and the streaming `Reader`. Imports only
-//! `std` and `fastmem`; no heap allocation on any decode path.
+//! bzip2 encoder and decoder in pure Zig. The encoder layers are the
+//! RLE1/BWT/MTF transforms (`encode_bwt.zig`), the Huffman tables and the
+//! MSB-first bit writer (`encode_huffman.zig`), the one-shot `encode`, and
+//! the streaming `Writer`; the decoder layers are the checksum kernel
+//! (`crc32.zig`), the MSB-first bit reader (`bits.zig`), the format constants
+//! (`common.zig`), the framing and Huffman layers, the block pipeline, the
+//! one-shot `decode`, and the streaming `Reader`. Imports only `std` and
+//! `fastmem`; no heap allocation on any path.
 //!
 //! bzip2 has no published specification; the contract is libbzip2 1.0.8's
 //! source (see `docs/specs/README.md`). API: README.md.
@@ -32,6 +35,10 @@ pub const encode = @import("encode.zig");
 /// caller-owned `Reader.Buffer` (the one-shot decoder's workspace), and the
 /// `streamAll` multi-stream walk.
 pub const Reader = @import("Reader.zig");
+/// The streaming encoder: an `Io.Writer` over one bzip2 stream, the
+/// caller-owned `Writer.Buffer` (the one-shot encoder's workspace), `finish`,
+/// and `streamAll`.
+pub const Writer = @import("Writer.zig");
 
 test {
     _ = bits;
@@ -46,6 +53,7 @@ test {
     _ = encode_huffman;
     _ = frame;
     _ = Reader;
+    _ = Writer;
     _ = huffman;
     _ = @import("fuzz.zig");
     _ = @import("golden.zig");

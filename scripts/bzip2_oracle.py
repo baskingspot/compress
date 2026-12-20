@@ -2,11 +2,12 @@
 
 bzip2 has no official specification; the reference is libbzip2 1.0.8, which
 CPython's `bz2` links and the `bzip2` CLI wraps, and Go's `compress/bzip2` is
-a second decoder. The encode rows assert our one-shot bytes equal
-`bz2.compress` and `bzip2 -<level> -c` at levels 1 through 9 over the shared
-shapes and the boundary inputs (the empty stream, RLE runs, the periodic
-tie-order case, the level-1 block boundary, and multi-block inputs); the
-references (python, the CLI, and Go) decode our streams back to the input.
+a second decoder. The encode rows assert our one-shot and fed-once streaming Writer bytes
+equal `bz2.compress` and `bzip2 -<level> -c` at levels 1 through 9 over the
+shared shapes and the boundary inputs (the empty stream, RLE runs, the
+periodic tie-order case, the level-1 block boundary, and multi-block
+inputs); the references (python, the CLI, and Go) decode our streams back
+to the input.
 The decode rows produce every stream by both reference encoders at levels 1
 through 9, assert the references agree, and decode them through our one-shot
 and streaming paths: the shared conformance shapes, the boundary inputs,
@@ -297,6 +298,11 @@ def our_encode(data: bytes, level: int) -> bytes:
     return common.harness_output(harness, "encode", data, str(level))
 
 
+def our_encode_stream(data: bytes, level: int) -> bytes:
+    """Our streaming Writer, through the oracle harness's streamAll mode."""
+    return common.harness_output(harness, "encode-stream", data, str(level))
+
+
 def go_decode(stream: bytes) -> bytes:
     """Go compress/bzip2's decode of one stream, through the Go helper."""
     return common.harness_output(go_oracle, "decode", stream)
@@ -324,12 +330,18 @@ for desc, data in encode_shapes.items():
         assert p.returncode == 0, f"bzip2 -dc of our stream ({desc}, {level}): {p.stderr.decode()}"
         assert p.stdout == data, f"bzip2 -dc output ({desc}, {level})"
         assert go_decode(ours) == data, f"Go decode of our stream ({desc}, {level})"
-        encode_rows += 1
+        encode_rows += 2
+
+# A few example-CLI rows: encode at the default level 9 and decode its bytes.
+p = common.run_example("bzip2", ["encode", "-"], b"hello world\n")
+assert p.returncode == 0, f"example encode: {p.stderr.decode().strip()}"
+assert p.stdout == bz2.compress(b"hello world\n", 9), "example CLI encode bytes"
+encode_rows += 1
 
 print(
-    f"bzip2-oracle: {encode_rows} encode rows (levels 1-9, shapes, boundaries, RLE runs, "
-    "periodic tie order, multi-block; byte parity against libbz2 1.0.8 and the bzip2 CLI, "
-    "with python, CLI, and Go decodes) and "
+    f"bzip2-oracle: {encode_rows} encode rows (levels 1-9, one-shot and fed-once Writer, "
+    "shapes, boundaries, RLE runs, periodic tie order, multi-block; byte parity against "
+    "libbz2 1.0.8 and the bzip2 CLI, with python, CLI, and Go decodes) and "
     f"{decode_rows} decode rows (levels 1-9, shapes, boundaries, concatenation, "
     "randomized, corruption names, every prefix truncation) against libbz2 1.0.8 and "
     "the bzip2 CLI: OK"

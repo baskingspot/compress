@@ -80,7 +80,7 @@ just test
 | [`zstd`](api/#compress.zstd)     | Zstandard, RFC 8878   | encode, decode, streaming, dictionaries      |
 | [`brotli`](api/#compress.brotli) | Brotli, RFC 7932      | encode (qualities 0-9), decode, streaming    |
 | [`xz`](api/#compress.xz)         | xz, LZMA2             | decode, streaming                            |
-| [`bzip2`](api/#compress.bzip2)   | bzip2                 | decode, streaming                            |
+| [`bzip2`](api/#compress.bzip2)   | bzip2                 | encode (levels 1-9), decode, streaming       |
 
 `flate` is the kernel: `gzip` and `zlib` are containers over it, each adding its framing, its checksum, and its own error names. `snappy`, `lz4`, `zstd`, `brotli`, and `xz` are self-contained.
 
@@ -219,4 +219,4 @@ plot` from the recorded run.
 - There is no zstd dictionary trainer. The `zstd` CLI trains, and this package consumes.
 - The zstd encoder implements levels 1, 2, and 3. The CLI's other levels are different encoders, and `Level` cannot represent them.
 - `xz` is a decoder only, for `.xz` Streams whose Blocks use a single LZMA2 filter: the BCJ, ARM64, and Delta filters are refused with `UnsupportedFilter`, the legacy `.lzma` format is out of scope, and reserved Check IDs are refused (`UnsupportedCheck`).
-- bzip2 is decode-only here: `bzip2.encode` and `bzip2.Writer` are not present. The decoder reads levels 1 through 9, including randomized blocks.
+- The bzip2 encoder implements levels 1-9 (byte-identical to libbzip2 1.0.8's `bzip2 -<level> -c` and Python `bz2.compress`, default 9) with the fixed 7,518,052-byte level-9 workspace at every level; it always writes the non-randomized bit. The decoder reads levels 1 through 9, including randomized blocks.

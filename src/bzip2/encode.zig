@@ -427,17 +427,6 @@ fn appendTarget(target: []u8, out_len: *usize, bytes: []const u8) Error!void {
 /// The shared test workspace: 7.5 MiB, too large for a test stack.
 var test_buffer: Buffer = undefined;
 
-/// MSB-first hex decoding at comptime for the embedded reference streams.
-fn hex(comptime text: []const u8) [text.len / 2]u8 {
-    @setEvalBranchQuota(100_000);
-    comptime assert(text.len % 2 == 0);
-    var bytes: [text.len / 2]u8 = undefined;
-    for (&bytes, 0..) |*byte, i| {
-        byte.* = std.fmt.parseInt(u8, text[i * 2 ..][0..2], 16) catch unreachable;
-    }
-    return bytes;
-}
-
 /// Encode `plain` at `level` into a sentinel-filled target with slack and
 /// check the exact stream and that the tail past the returned length is
 /// untouched.
@@ -518,6 +507,7 @@ test "encode: the published reference streams match byte for byte" {
     //   golden.hello_world      = bz2.compress("Hello, world!", 9)
     //   golden.two_block_level1 = bz2.compress("abcdefghij"*12000, 1)
     try expectEncode(.@"9", "hello world\n", &golden.go_hello_world);
+    try expectEncode(.@"1", "hello world\n", &golden.encode_hello_level1);
     try expectEncode(.@"9", "Hello, world!", &golden.hello_world);
     const multi = repeat.repeatString("abcdefghij", 12_000);
     try expectEncode(.@"1", multi, &golden.two_block_level1);
@@ -525,53 +515,24 @@ test "encode: the published reference streams match byte for byte" {
 
 test "encode: RLE1 run boundaries and periodic tie-order pins" {
     // T §2.2.1.1, C:bzlib.c:236-284, C:blocksort.c — libbzip2 1.0.8 streams.
-    // a*4 (count 0), a*255 (count 251), a*256 (split 255+1), a*259 (count
-    // 255 on decode; encoder caps at 255 and splits).
-    const a4 = hex(
-        "425a6831314159265359881233a600000241004000200020002100820b" ++
-            "177245385090881233a6",
-    );
-    try expectEncode(.@"1", "aaaa", &a4);
-    const a259 = hex(
-        "425a68313141592653594bad946c000002c100c00020000008200020aa6d" ++
-            "4198c5478bb9229c284825d6ca3600",
-    );
-    try expectEncode(.@"1", repeat.repeatString("a", 259), &a259);
-    const a255 = hex(
-        "425a68393141592653598685b5180000000100a00000082000210082831" ++
-            "772453850908685b518",
-    );
-    try expectEncode(.@"9", repeat.repeatString("a", 255), &a255);
-    const a256 = hex(
-        "425a6839314159265359efac2e370000008100a00000082000210082931" ++
-            "77245385090efac2e37",
-    );
-    try expectEncode(.@"9", repeat.repeatString("a", 256), &a256);
+    // a*4 (count 0), a*255 (count 251), a*256 (split 255+1), a*259 (encoder
+    // caps at 255 and splits).
+    try expectEncode(.@"1", "aaaa", &golden.encode_a4_level1);
+    try expectEncode(.@"1", repeat.repeatString("a", 259), &golden.encode_a259_level1);
+    try expectEncode(.@"9", repeat.repeatString("a", 255), &golden.encode_a255_level9);
+    try expectEncode(.@"9", repeat.repeatString("a", 256), &golden.encode_a256_level9);
 
     // "abba" * 2501 (nblock 10004, mainSort): libbzip2's origPtr is 3407,
     // not the equal-rotation class end 5001 (T9).
-    const abba = hex(
-        "425a683131415926535982ddad780006a781003000200020a4083485469" ++
-            "0a8d2151a42a38bb9229c2848416ed6bc00",
-    );
-    try expectEncode(.@"1", repeat.repeatString("abba", 2501), &abba);
+    try expectEncode(.@"1", repeat.repeatString("abba", 2501), &golden.encode_abba_level1);
 
     // "ab" * 60000 at levels 1 and 9: level 1 splits into two blocks with a
     // pending-run boundary; level 9 is one block.
     const ab_plain = try testing.allocator.alloc(u8, 120_000);
     defer testing.allocator.free(ab_plain);
     for (ab_plain, 0..) |*byte, i| byte.* = if ((i & 1) == 0) 'a' else 'b';
-    const ab_level1 = hex(
-        "425a6831314159265359f14b8b270061a3010030002000308029194250" ++
-            "5aa1282e6282b24ca6b35b83225400271902006000400041481064a15" ++
-            "1a285471772453850904f568765",
-    );
-    try expectEncode(.@"1", ab_plain, &ab_level1);
-    const ab_level9 = hex(
-        "425a6839314159265359b24c687e00752f8100300020003080291814495" ++
-            "814495c5dc914e14242c931a1f8",
-    );
-    try expectEncode(.@"9", ab_plain, &ab_level9);
+    try expectEncode(.@"1", ab_plain, &golden.encode_ab_level1);
+    try expectEncode(.@"9", ab_plain, &golden.encode_ab_level9);
 }
 
 test "encode: the libbzip2 samples recompress to their reference streams" {

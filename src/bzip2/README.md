@@ -44,7 +44,7 @@ Streaming encode, through the `std.Io` interfaces. The buffer is 7,518,052
 bytes: keep it in static or heap storage. `finish` is required — it writes the
 last block, the stream footer, and the padding:
 
-```text
+```zig
 fn compressTo(gpa: std.mem.Allocator, in: *std.Io.Reader, out: *std.Io.Writer) !void {
     const buffer = try gpa.create(bzip2.Writer.Buffer);
     defer gpa.destroy(buffer);

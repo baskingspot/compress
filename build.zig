@@ -2,8 +2,8 @@ const std = @import("std");
 const Build = std.Build;
 const comptimePrint = std.fmt.comptimePrint;
 
-/// The codecs with an example CLI (examples/<codec>.zig). bzip2's, brotli's,
-/// and xz's are decode-only.
+/// The codecs with an example CLI (examples/<codec>.zig). xz's is
+/// decode-only.
 const example_codecs = [_][]const u8{
     "bzip2", "brotli", "snappy", "lz4", "flate", "gzip", "zlib", "zstd", "xz",
 };

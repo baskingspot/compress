@@ -340,6 +340,58 @@ pub const two_block_level1 = hex(
         "b9229c28483596b39b00",
 );
 
+// Encoder byte pins: libbzip2 1.0.8's output (`bzip2 -<level> -c`, identical
+// to python `bz2.compress`) for the encoder tests. The existing
+// `go_hello_world` (level 9 "hello world\n"), `hello_world` (level 9
+// "Hello, world!"), and `two_block_level1` above are also reference streams.
+
+/// `bzip2 -1` of "hello world\n".
+pub const encode_hello_level1 = hex(
+    "425a68313141592653594eece83600000251800010400006449080200031064c" ++
+        "4101a7a9a580bb9431f8bb9229c28482776741b0",
+);
+
+/// `bzip2 -1` of "aaaa" (RLE1 run of 4, count byte 0).
+pub const encode_a4_level1 = hex(
+    "425a6831314159265359881233a600000241004000200020002100820b177245385090881233a6",
+);
+
+/// `bzip2 -1` of "a" * 259 (RLE1 caps runs at 255, splitting 255 + 4).
+pub const encode_a259_level1 = hex(
+    "425a68313141592653594bad946c000002c100c00020000008200020aa6d4198c5478bb9229c28482" ++
+        "5d6ca3600",
+);
+
+/// `bzip2 -9` of "a" * 255 (the 5-symbol 255-run: four bytes plus count 251).
+pub const encode_a255_level9 = hex(
+    "425a68393141592653598685b5180000000100a00000082000210082831772453850908685b518",
+);
+
+/// `bzip2 -9` of "a" * 256 (255-run then a pending 1-run).
+pub const encode_a256_level9 = hex(
+    "425a6839314159265359efac2e370000008100a0000008200021008293177245385090efac2e37",
+);
+
+/// `bzip2 -1` of "abba" * 2501 (nblock 10004, mainSort): the equal-rotation
+/// tie order places origPtr at row 3407 (T9).
+pub const encode_abba_level1 = hex(
+    "425a683131415926535982ddad780006a781003000200020a40834854690a8d2151a42a38bb9229c28" ++
+        "48416ed6bc00",
+);
+
+/// `bzip2 -1` of "ab" * 60000 (120,000 B): two blocks with the RUNNING-mode
+/// pending-run boundary.
+pub const encode_ab_level1 = hex(
+    "425a6831314159265359f14b8b270061a30100300020003080291942505aa1282e6282b24ca6b35b8322" ++
+        "5400271902006000400041481064a151a285471772453850904f568765",
+);
+
+/// `bzip2 -9` of "ab" * 60000 (120,000 B): one block.
+pub const encode_ab_level9 = hex(
+    "425a6839314159265359b24c687e00752f8100300020003080291814495814495c5dc914e14242c931a" ++
+        "1f8",
+);
+
 /// A level-9 block of 900,000 0xff symbols: 46,620,000 decoded bytes (259 per 5).
 pub const amplification_level9 = hex(
     "425a6839314159265359370899bf00000000008000a00020a0288254a94b1772453850903708" ++

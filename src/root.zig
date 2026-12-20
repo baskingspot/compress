@@ -14,11 +14,12 @@ const testing = std.testing;
 /// Caller-owned buffers, no heap allocation. API: `src/brotli/README.md`.
 /// Format: docs/specs/rfc7932-brotli.txt.
 pub const brotli = @import("brotli/root.zig");
-/// bzip2: one-shot `decode.decompress` and the streaming `Reader` over
-/// caller-owned buffers, no heap allocation. The encoder lands later; the
-/// decoder reads levels 1-9, including randomized blocks. API:
-/// `src/bzip2/README.md`. Format: no vendored spec; libbzip2 1.0.8 is the
-/// contract (`docs/specs/README.md`).
+/// bzip2: one-shot `encode.compress` (levels 1-9, byte-identical to
+/// libbzip2 1.0.8's `bzip2 -<level> -c` and Python `bz2.compress`) and
+/// `decode.decompress`, and the streaming `Reader` and `Writer` over
+/// caller-owned buffers, no heap allocation. The decoder reads levels 1-9,
+/// including randomized blocks. API: `src/bzip2/README.md`. Format: no
+/// vendored spec; libbzip2 1.0.8 is the contract (`docs/specs/README.md`).
 pub const bzip2 = @import("bzip2/root.zig");
 /// Raw DEFLATE (RFC 1951): one-shot `encode.compress` and `decode.decompress`,
 /// and the streaming `Reader` and `Writer`. Caller-owned buffers, no heap
@@ -92,9 +93,16 @@ test {
     _ = gzip.decode.decompress;
     _ = gzip.Reader.streamAll;
     _ = gzip.Writer.streamAll;
+    _ = bzip2.encode.compress;
+    _ = bzip2.encode.Options;
+    _ = bzip2.encode.Level;
+    _ = bzip2.encode.Buffer;
+    _ = bzip2.encode.maxCompressedLength;
     _ = bzip2.decode.decompress;
     _ = bzip2.decode.DecompressError;
     _ = bzip2.Reader.streamAll;
+    _ = bzip2.Writer.streamAll;
+    _ = bzip2.Writer.Buffer;
     _ = lz4.encode.Options;
     _ = lz4.encode.Level;
     _ = lz4.encode.compressBlock;
