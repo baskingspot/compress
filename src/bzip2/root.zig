@@ -19,6 +19,11 @@ const crc32 = @import("crc32.zig");
 const frame = @import("frame.zig");
 const huffman = @import("huffman.zig");
 
+/// The one-shot decoder: `decompress`, `decompressBuffered`,
+/// `decompressCounted`, `DecompressError`, `Buffer`, and the pinned
+/// `max_block_size` and `max_block_expansion` limits.
+pub const decode = @import("decode.zig");
+
 test {
     _ = bits;
     _ = block;
@@ -26,7 +31,9 @@ test {
     _ = bwt;
     _ = common;
     _ = crc32;
+    _ = decode;
     _ = frame;
     _ = huffman;
+    _ = @import("golden.zig");
     testing.refAllDecls(@This());
 }

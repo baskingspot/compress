@@ -20,6 +20,17 @@ const oracle_codecs = [_][]const u8{ "brotli", "flate", "gzip", "snappy", "lz4",
 const Fixture = struct { path: []const u8 };
 
 const fixtures = [_]Fixture{
+    .{ .path = "src/bzip2/testdata/fail-issue5747.bz2.base64" },
+    .{ .path = "src/bzip2/testdata/max-tree-sels.bz2.base64" },
+    .{ .path = "src/bzip2/testdata/pass-random1.bin.base64" },
+    .{ .path = "src/bzip2/testdata/pass-random1.bz2.base64" },
+    .{ .path = "src/bzip2/testdata/pass-random2.bin.base64" },
+    .{ .path = "src/bzip2/testdata/pass-random2.bz2.base64" },
+    .{ .path = "src/bzip2/testdata/pass-sawtooth.bz2.base64" },
+    .{ .path = "src/bzip2/testdata/sample1.bz2.base64" },
+    .{ .path = "src/bzip2/testdata/sample2.bz2.base64" },
+    .{ .path = "src/bzip2/testdata/sample3.bz2.base64" },
+    .{ .path = "src/bzip2/testdata/sample3.ref.base64" },
     .{ .path = "src/brotli/dictionary.bin.base64" },
     .{ .path = "src/brotli/testdata/cli_golden_q9_w16.br.base64" },
     .{ .path = "src/flate/testdata/huffman-null-max.golden.base64" },
