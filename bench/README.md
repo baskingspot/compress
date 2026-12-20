@@ -7,7 +7,7 @@ dedicated boxes, and reports ratios with exact confidence intervals.
 Local `just bench` numbers are for iterating and are not claims. A number that
 gets quoted comes from a run of this harness, recorded under that run's id.
 
-`ec2bench` is the generic fleet driver, pinned to a tag of
+`ec2bench` is the generic fleet driver, pinned to a commit of
 `baskingspot/infra`; it holds no benchmark-specific code. `compress_bench/` is
 the compress adapter: the suite, the cross builds, the result schema, and the
 analysis. The harness contract is `baskingspot/infra/harness/README.md`.
@@ -169,9 +169,9 @@ compression ratio.
 
 The fleet is shared with the other baskingspot projects. The IAM role, the
 launch templates, and the reaper come from `baskingspot/infra`. The IAM policy
-pins `Project=baskingspot-bench`, which is `project.name` in `bench.toml`. The harness finds the launch templates by name and tag and
-reads the key from `~/.ssh/<project>.pem`; no checkout of the infrastructure
-repository is needed.
+pins `Project=baskingspot-bench`, which is `project.name` in `bench.toml`. The harness finds the launch templates by name and tag and reaches each box
+through an SSM session, with a key EC2 Instance Connect pushes for 60 seconds;
+no checkout of the infrastructure repository is needed.
 
 All repos' boxes therefore carry the same tag and the same `Target` names, and
 the harnesses see each other's boxes. `bench ls` lists all of them,
