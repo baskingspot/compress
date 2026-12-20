@@ -199,17 +199,18 @@ Hostile input gets error returns, never assertions: the decoders treat every inp
 
 The chart is one-shot throughput on 64 KiB inputs, in GB/s: the median across
 eight corpus shapes and seven EC2 targets. Encode and decode use the default
-classes: flate, gzip, zlib, and zstd at level 1, brotli at quality 3.
+classes: snappy blocks; lz4, flate, gzip, zlib, zstd, and xz at level 1; brotli
+at quality 3; bzip2 at level 9.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="throughput-dark.svg">
-  <img src="throughput.svg" alt="Bar chart of one-shot throughput on 64 KiB inputs, median across eight corpus shapes and seven EC2 targets: snappy encodes at 18 GB/s and decodes at 9, zstd at 5 and 12, brotli at 0.1 and 10." width="760" height="300">
+  <img src="throughput.svg" alt="Bar chart of one-shot throughput for nine codecs on 64 KiB inputs, median across eight corpus shapes and seven EC2 targets: snappy encodes fastest at 20 GB/s, flate decodes fastest at 12 GB/s, and bzip2 is slowest at 0.01 and 0.07 GB/s." width="760" height="400">
 </picture>
 
-The input's shape matters as much as the codec: each codec slows by 10x or
-more between the run-heavy and the prose shapes. The median encode rate spans
-0.1 GB/s for brotli's q3 to 18 for snappy; decode stays between 1.7 for gzip
-and 12 for zstd.
+The input's shape matters as much as the codec: across the eight shapes each
+codec's median moves by 6x to 300x (the narrowest is lz4 decode, the widest
+flate decode). The median encode rate spans 0.01 GB/s for bzip2's level 9 to 20
+for snappy; decode stays between 0.07 for bzip2 and 12 for flate.
 
 The run is five interleaved rounds with an A/A control on each target, on the
 seven EC2 targets in [`bench/README.md`](https://github.com/baskingspot/compress/blob/main/bench/README.md).

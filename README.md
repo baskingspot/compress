@@ -15,7 +15,7 @@ imports only `std` and [fastmem](https://github.com/baskingspot/fastmem).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/static/throughput-dark.svg">
-  <img src="docs/static/throughput.svg" alt="Bar chart of one-shot throughput on 64 KiB inputs, median across eight corpus shapes and seven EC2 targets: snappy encodes at 18 GB/s and decodes at 9, zstd at 5 and 12, brotli at 0.1 and 10." width="760" height="300">
+  <img src="docs/static/throughput.svg" alt="Bar chart of one-shot throughput for nine codecs on 64 KiB inputs, median across eight corpus shapes and seven EC2 targets: snappy encodes fastest at 20 GB/s, flate decodes fastest at 12 GB/s, and bzip2 is slowest at 0.01 and 0.07 GB/s." width="760" height="400">
 </picture>
 
 ## What is in it
