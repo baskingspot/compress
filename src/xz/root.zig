@@ -1,0 +1,14 @@
+//! xz (`.xz` container, LZMA2 filter, LZMA1 core): the decoder. This is the
+//! `compress.xz` namespace; imports only `std` and `fastmem`, and never
+//! allocates.
+//!
+//! Format: docs/specs/xz-file-format.txt and
+//! docs/specs/lzma-specification.txt. API: README.md.
+
+const std = @import("std");
+const testing = std.testing;
+
+test {
+    _ = @import("crc64.zig");
+    testing.refAllDecls(@This());
+}
