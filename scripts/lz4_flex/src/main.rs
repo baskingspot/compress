@@ -1,12 +1,15 @@
-//! Command lz4-flex-oracle is the raw-block interop oracle behind `just
-//! lz4-oracle`, the third reference implementation beside pierrec/lz4 (Go) and
-//! liblz4 (C). It uses lz4_flex's `block::compress_into` and
-//! `block::decompress_into`, the consumer's interop target.
+//! Command lz4-flex-oracle is the raw-block and frame interop oracle behind
+//! `just lz4-oracle`, the third reference implementation beside pierrec/lz4
+//! (Go) and liblz4 (C). It uses lz4_flex's `block::compress_into`,
+//! `block::decompress_into`, `frame::FrameEncoder`, and `frame::FrameDecoder`,
+//! the consumer's interop target.
 //!
 //! Usage:
 //!
 //!   lz4-flex-oracle encode <input-file> <output-file>
 //!   lz4-flex-oracle decode <block-file> <expected-file>
+//!   lz4-flex-oracle encode-frame <input-file> <output-file>
+//!   lz4-flex-oracle decode-frame <frame-file> <expected-file>
 //!   lz4-flex-oracle verdicts <records-file>
 //!
 //! `decode` holds the block to this repository's decoder contract: the decoded
@@ -23,10 +26,11 @@
 //! Exit 0 on success, 1 on a mismatch or codec error, 2 on a usage error.
 
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::process::ExitCode;
 
 use lz4_flex::block::{compress_into, decompress_into, get_maximum_output_size};
+use lz4_flex::frame::{FrameDecoder, FrameEncoder};
 
 /// The largest decoded length or block a record may declare, so a hostile
 /// records file cannot ask for an unbounded allocation.
@@ -40,6 +44,8 @@ fn fail(message: String) -> ExitCode {
 fn usage() -> ExitCode {
     eprintln!("usage: lz4-flex-oracle encode <input-file> <output-file>");
     eprintln!("       lz4-flex-oracle decode <block-file> <expected-file>");
+    eprintln!("       lz4-flex-oracle encode-frame <input-file> <output-file>");
+    eprintln!("       lz4-flex-oracle decode-frame <frame-file> <expected-file>");
     eprintln!("       lz4-flex-oracle verdicts <records-file>");
     ExitCode::from(2)
 }
@@ -69,6 +75,39 @@ fn decode(block: &[u8], expected: &[u8]) -> ExitCode {
         return fail(format!(
             "decoded bytes differ ({} vs {})",
             written,
+            expected.len()
+        ));
+    }
+    ExitCode::SUCCESS
+}
+
+/// `encode-frame`: write `source` through `FrameEncoder` into the output path.
+fn encode_frame(source: &[u8], out_path: &str) -> ExitCode {
+    let mut encoder = FrameEncoder::new(Vec::new());
+    if let Err(error) = encoder.write_all(source) {
+        return fail(format!("encode-frame: {error}"));
+    }
+    let encoded = match encoder.finish() {
+        Ok(encoded) => encoded,
+        Err(error) => return fail(format!("encode-frame finish: {error}")),
+    };
+    match fs::write(out_path, &encoded) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => fail(format!("write output: {error}")),
+    }
+}
+
+/// `decode-frame`: decode the frame and compare the decoded bytes.
+fn decode_frame(frame: &[u8], expected: &[u8]) -> ExitCode {
+    let mut decoder = FrameDecoder::new(frame);
+    let mut decoded = Vec::new();
+    if let Err(error) = decoder.read_to_end(&mut decoded) {
+        return fail(format!("decode-frame: {error}"));
+    }
+    if decoded != expected {
+        return fail(format!(
+            "decoded bytes differ ({} vs {})",
+            decoded.len(),
             expected.len()
         ));
     }
@@ -145,6 +184,20 @@ fn main() -> ExitCode {
             };
             match fs::read(&args[3]) {
                 Ok(expected) => decode(&block, &expected),
+                Err(error) => fail(format!("read expected: {error}")),
+            }
+        }
+        ("encode-frame", 4) => match fs::read(&args[2]) {
+            Ok(source) => encode_frame(&source, &args[3]),
+            Err(error) => fail(format!("read input: {error}")),
+        },
+        ("decode-frame", 4) => {
+            let frame = match fs::read(&args[2]) {
+                Ok(frame) => frame,
+                Err(error) => return fail(format!("read frame: {error}")),
+            };
+            match fs::read(&args[3]) {
+                Ok(expected) => decode_frame(&frame, &expected),
                 Err(error) => fail(format!("read expected: {error}")),
             }
         }

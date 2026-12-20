@@ -9,6 +9,7 @@
 //! T1).
 
 const std = @import("std");
+const assert = std.debug.assert;
 const testing = std.testing;
 
 const common = @import("common.zig");
@@ -173,9 +174,9 @@ pub const Header = struct {
 /// hold `headerLenFromFlg` bytes for the resulting flags, and return its
 /// length. Asserts the block size ID is 4..7.
 pub fn writeHeader(target: []u8, header: Header) usize {
-    std.debug.assert(header.block_size_id >= min_block_size_id);
-    std.debug.assert(header.block_size_id <= 7);
-    std.debug.assert(blockSizeBytes(header.block_size_id) != null);
+    assert(header.block_size_id >= min_block_size_id);
+    assert(header.block_size_id <= 7);
+    assert(blockSizeBytes(header.block_size_id) != null);
 
     var flg: u8 = flg_version_one;
     if (header.block_independent) flg |= flg_block_independent;
@@ -185,7 +186,7 @@ pub fn writeHeader(target: []u8, header: Header) usize {
     if (header.dict_id != null) flg |= flg_dict_id;
 
     const len = headerLenFromFlg(flg);
-    std.debug.assert(target.len >= len);
+    assert(target.len >= len);
     writeInt(u32, target[0..4], magic);
     target[4] = flg;
     target[5] = @as(u8, header.block_size_id) << bd_block_size_shift;
@@ -285,16 +286,16 @@ pub fn parseBlockHeader(raw: u32) BlockHeader {
 /// (`compressed` or `uncompressed`); `size` is its stored byte count. The
 /// EndMark has its own writer.
 pub fn writeBlockHeader(target: []u8, kind: BlockKind, size: u32) void {
-    std.debug.assert(kind != .end_mark);
-    std.debug.assert(size <= block_size_mask);
-    std.debug.assert(target.len >= 4);
+    assert(kind != .end_mark);
+    assert(size <= block_size_mask);
+    assert(target.len >= 4);
     const raw = size | (if (kind == .uncompressed) block_uncompressed_flag else 0);
     writeInt(u32, target[0..4], raw);
 }
 
 /// Write the 4-byte EndMark (`0x00000000`) into `target`.
 pub fn writeEndMark(target: []u8) void {
-    std.debug.assert(target.len >= 4);
+    assert(target.len >= 4);
     writeInt(u32, target[0..4], end_mark);
 }
 

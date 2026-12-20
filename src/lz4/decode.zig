@@ -16,6 +16,7 @@
 //! docs/specs/lz4-frame-format.md (headings cited at the frame tests).
 
 const std = @import("std");
+const assert = std.debug.assert;
 const math = std.math;
 const testing = std.testing;
 
@@ -83,7 +84,7 @@ fn copyMatchWithHistory(
     match_len: usize,
     history: []const u8,
 ) DecompressError!void {
-    std.debug.assert(out_pos + match_len <= target.len);
+    assert(out_pos + match_len <= target.len);
     const hist = historyTail(history);
     if (offset == 0 or offset > out_pos + hist.len) return error.DecompressionFailed;
 

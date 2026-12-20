@@ -281,7 +281,8 @@ naming every field.
   4-7); maximum match offset 65,535; linked history is exactly the last 64 KiB;
   skippable user data is up to 2^32-1 bytes and is discarded without
   allocation; content size is an informational u64, compared only at the
-  footer and never used to size a buffer.
+  footer and never used to size a buffer. `Reader.Buffer` is 8,454,144 bytes
+  and `Writer.Buffer` is 8,716,296 bytes; `encode.Buffer` is 4,456,456 bytes.
 
 ## Limitations
 
@@ -295,13 +296,13 @@ available. The optimal-parser levels above 9 are not implemented.
 ## Testing and benchmarks
 
 `just test` runs the unit tests, including hand-composed block and frame
-vectors, the corrupt-frame matrix, linked and skippable flows, the streaming
-lifecycle regressions, and sentinel overrun checks on every decode. Pending
-oracle rows cross-check blocks, frames, and HC levels against pierrec/lz4
-v4.1.34, liblz4 v1.10.0, and lz4_flex 0.14.2 in both directions.
-`just lz4-oracle` runs them. `just fuzz 10M` runs the fuzz targets and
-`just bench` the local benchmarks. Local numbers are not claims; a claim
-names the run that produced it.
+vectors, the CLI-generated frame fixtures, the corrupt-frame matrix, linked
+and skippable flows, the streaming lifecycle regressions, and sentinel
+overrun checks on every decode. `just lz4-oracle` cross-checks blocks, HC
+levels 2-9, and frames against pierrec/lz4 v4.1.34, the pinned liblz4 v1.10.0
+C seat and CLI, Python `lz4` 4.4.5, and lz4_flex 0.14.2 in both directions.
+`just fuzz 10M` runs the fuzz targets and `just bench` the local benchmarks.
+Local numbers are not claims; a claim names the run that produced it.
 
 ## License
 

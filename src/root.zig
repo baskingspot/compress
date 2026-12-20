@@ -23,10 +23,12 @@ pub const flate = @import("flate/root.zig");
 /// buffers, no heap allocation. API: `src/gzip/README.md`. Format:
 /// docs/specs/rfc1952-gzip.txt.
 pub const gzip = @import("gzip/root.zig");
-/// LZ4 blocks: `encode.compressBlock` and `decode.decompressBlock` over
-/// caller-owned buffers. The caller supplies the decoded length as the decode
-/// target's length. No heap allocation. API: `src/lz4/README.md`. Format:
-/// docs/specs/lz4-block-format.md.
+/// LZ4: raw blocks (`encode.compressBlock`, `decode.decompressBlock`), the
+/// frame format with XXH32 checksums, linked blocks and skippable frames,
+/// compression levels 1-9 (levels 2-9 byte-identical to liblz4 v1.10.0 on
+/// independent blocks), and streaming `Reader`/`Writer`. Caller-owned buffers,
+/// no heap allocation. API: `src/lz4/README.md`. Formats:
+/// docs/specs/lz4-block-format.md and docs/specs/lz4-frame-format.md.
 pub const lz4 = @import("lz4/root.zig");
 /// Snappy blocks: `encode.compressBlock` and `decode.decompressBlock` over
 /// caller-owned buffers, and a streaming `Reader` and `Writer` over a
@@ -69,8 +71,17 @@ test {
     _ = gzip.decode.decompress;
     _ = gzip.Reader.streamAll;
     _ = gzip.Writer.streamAll;
+    _ = lz4.encode.Options;
+    _ = lz4.encode.Level;
     _ = lz4.encode.compressBlock;
+    _ = lz4.encode.compress;
+    _ = lz4.encode.compressBlockLevel;
     _ = lz4.decode.decompressBlock;
+    _ = lz4.decode.decompress;
+    _ = lz4.decode.decompressBlockBounded;
+    _ = lz4.decode.decompressBlockWithHistory;
+    _ = lz4.Reader.streamAll;
+    _ = lz4.Writer.streamAll;
     _ = snappy.encode.compressBlock;
     _ = snappy.decode.decompressBlock;
     _ = snappy.Reader.streamAll;

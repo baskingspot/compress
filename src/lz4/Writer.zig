@@ -19,6 +19,7 @@
 //! format", "Frame Descriptor", "Data Blocks".
 
 const std = @import("std");
+const print = std.debug.print;
 const Io = std.Io;
 const testing = std.testing;
 
@@ -462,7 +463,7 @@ test "Writer: random write machinery sequences stay correct" {
         }
         try w.finish();
         decodeWritten(out.written(), expect.items) catch |err| {
-            std.debug.print("\nFAIL: iter {d}: {s}\n", .{ iter, @errorName(err) });
+            print("\nFAIL: iter {d}: {s}\n", .{ iter, @errorName(err) });
             return err;
         };
     }

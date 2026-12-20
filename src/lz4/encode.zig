@@ -383,7 +383,7 @@ pub fn compressBlockWithHistory(
 pub fn compressBlock(source: []const u8, target: []u8) error{BufferTooSmall}!usize {
     assert(source.len <= max_block_size);
     var state: block_encode.EncodeState = undefined;
-    return block_encode.compressBlock(source, target, &.{}, .{ .strategy = .fast }, &state);
+    return block_encode.compressBlock(source, target, &.{}, block_encode.paramsForLevel(1), &state);
 }
 
 fn runExpectEncoderBlock(input: []const u8, block: []const u8) void {
@@ -744,6 +744,41 @@ test "encode frame: a short target reports BufferTooSmall without overrun" {
         try testing.expectError(error.BufferTooSmall, compress(source, guarded[0..cap], .{}));
         for (guarded[cap..], cap..) |byte, i| {
             try testing.expectEqual(sentinel.at(i), byte);
+        }
+    }
+}
+
+test "encode frame: maxCompressedLength is the documented bound" {
+    // D8's frame bound: input_len + 8 * ceil(input_len / 65536) + 27,
+    // saturating at usize max.
+    inline for (.{ 0, 1, 65535, 65536, 65537, 131072, 262145, 1_000_000 }) |len| {
+        const blocks = (len + 65535) / 65536;
+        try testing.expectEqual(len + 8 * blocks + 27, maxCompressedLength(len));
+    }
+    try testing.expectEqual(std.math.maxInt(usize), maxCompressedLength(std.math.maxInt(usize)));
+
+    // The bound covers worst-case stored blocks with block checksums at every
+    // block size and level.
+    const gpa = testing.allocator;
+    const source = try gpa.alloc(u8, 65536);
+    defer gpa.free(source);
+    var rng = DefaultPrng.init(0xBEEF);
+    rng.random().bytes(source);
+    const bound = maxCompressedLength(source.len);
+    const out = try gpa.alloc(u8, bound);
+    defer gpa.free(out);
+    const blocks = [_]BlockSize{ .@"64KB", .@"256KB", .@"1MB", .@"4MB" };
+    for (blocks) |block_size| {
+        for (2..10) |lv| {
+            const level: Level = Level.fromInt(@intCast(lv)).?;
+            const n = try compress(source, out, .{
+                .level = level,
+                .block_size = block_size,
+                .block_checksum = true,
+                .store_content_size = true,
+            });
+            try testing.expect(n <= bound);
+            try expectFrameRoundTrip(out[0..n], source);
         }
     }
 }

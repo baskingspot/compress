@@ -12,7 +12,9 @@
 //! Format: docs/specs/lz4-block-format.md, "Compressed block format".
 
 const std = @import("std");
+const assert = std.debug.assert;
 const math = std.math;
+const testing = std.testing;
 
 const fastmem = @import("fastmem");
 
@@ -64,21 +66,21 @@ pub const Strategy = enum { fast, lz4mid, hash_chain };
 /// The parameters for one block encode.
 pub const Params = struct {
     strategy: Strategy,
-    searches: i32 = 0,
-    pattern_analysis: bool = false,
+    searches: i32,
+    pattern_analysis: bool,
 };
 
 /// Map a numeric liblz4 frame/CLI level to its block strategy parameters.
 pub fn paramsForLevel(level: u8) Params {
     return switch (level) {
-        1 => .{ .strategy = .fast },
-        2 => .{ .strategy = .lz4mid },
-        3 => .{ .strategy = .hash_chain, .searches = 4 },
-        4 => .{ .strategy = .hash_chain, .searches = 8 },
-        5 => .{ .strategy = .hash_chain, .searches = 16 },
-        6 => .{ .strategy = .hash_chain, .searches = 32 },
-        7 => .{ .strategy = .hash_chain, .searches = 64 },
-        8 => .{ .strategy = .hash_chain, .searches = 128 },
+        1 => .{ .strategy = .fast, .searches = 0, .pattern_analysis = false },
+        2 => .{ .strategy = .lz4mid, .searches = 0, .pattern_analysis = false },
+        3 => .{ .strategy = .hash_chain, .searches = 4, .pattern_analysis = false },
+        4 => .{ .strategy = .hash_chain, .searches = 8, .pattern_analysis = false },
+        5 => .{ .strategy = .hash_chain, .searches = 16, .pattern_analysis = false },
+        6 => .{ .strategy = .hash_chain, .searches = 32, .pattern_analysis = false },
+        7 => .{ .strategy = .hash_chain, .searches = 64, .pattern_analysis = false },
+        8 => .{ .strategy = .hash_chain, .searches = 128, .pattern_analysis = false },
         9 => .{ .strategy = .hash_chain, .searches = 256, .pattern_analysis = true },
         else => unreachable,
     };
@@ -141,7 +143,7 @@ inline fn extensionSize(length: usize) usize {
 /// Write the extension bytes for a token field of 15. The caller reserves
 /// `extensionSize(length)` bytes.
 fn writeExtendedLength(target: []u8, length: usize) usize {
-    std.debug.assert(length >= 15);
+    assert(length >= 15);
     var remaining = length - 15;
     var written: usize = 0;
     while (remaining >= 255) : (remaining -= 255) {
@@ -160,9 +162,9 @@ fn emitSequence(
     offset: usize,
     match_len: usize,
 ) error{BufferTooSmall}!usize {
-    std.debug.assert(offset > 0);
-    std.debug.assert(offset < window_size);
-    std.debug.assert(match_len >= min_match);
+    assert(offset > 0);
+    assert(offset < window_size);
+    assert(match_len >= min_match);
     const match_code = match_len - min_match;
     const sequence_len = 1 + extensionSize(literals.len) + literals.len + 2 +
         extensionSize(match_code);
@@ -350,7 +352,7 @@ pub fn compressBlock(
     params: Params,
     state: *EncodeState,
 ) error{BufferTooSmall}!usize {
-    std.debug.assert(source.len <= max_block_size);
+    assert(source.len <= max_block_size);
     if (history.len == 0) {
         const direct: DirectView = .{ .source = source };
         return compressWithView(DirectView, direct, target, params, state);
@@ -360,12 +362,12 @@ pub fn compressBlock(
 }
 
 test "block encode: history is capped to the last 64 KiB" {
-    const gpa = std.testing.allocator;
+    const gpa = testing.allocator;
     const history = try gpa.alloc(u8, window_size + 16);
     defer gpa.free(history);
     var i: usize = 0;
     while (i < history.len) : (i += 1) history[i] = @truncate(i);
     const capped = source_view.historyTail(history);
-    try std.testing.expectEqual(window_size, capped.len);
-    try std.testing.expectEqual(history[16], capped[0]);
+    try testing.expectEqual(window_size, capped.len);
+    try testing.expectEqual(history[16], capped[0]);
 }

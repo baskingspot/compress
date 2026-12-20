@@ -21,6 +21,7 @@ const Io = std.Io;
 const testing = std.testing;
 
 const fastmem = @import("fastmem");
+const fixtures = @import("fixtures");
 
 const internal = @import("../internal/root.zig");
 const State = internal.reader.State;
@@ -779,4 +780,27 @@ test "Reader: a fresh 4 MiB block beside unconsumed bytes fails StreamTooLong" {
         try testing.expectEqual(@as(?Error, null), r.err);
         try testing.expectEqual(flen, in.seek);
     }
+}
+
+test "Reader: the CLI multi-member fixture walks both members" {
+    // docs/specs/lz4-frame-format.md, "Frame Concatenation": a flow of
+    // concatenated frames decodes to the concatenation of their contents.
+    const gpa = testing.allocator;
+    const rbuf = try gpa.create(Buffer);
+    defer gpa.destroy(rbuf);
+    var in: Io.Reader = .fixed(fixtures.frame_multi_member_lz4);
+    var out: Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    const n = try streamAll(&in, &out.writer, rbuf);
+    try testing.expectEqual(@as(usize, 13 + 14), n);
+    try testing.expectEqualStrings("first member\nsecond member\n", out.written());
+    try testing.expectEqual(fixtures.frame_multi_member_lz4.len, in.seek);
+
+    // Each CLI fixture also decodes through a Reader to the same bytes as
+    // the one-shot decoder.
+    var empty_in: Io.Reader = .fixed(fixtures.frame_empty_lz4);
+    var empty_out: Io.Writer.Allocating = .init(gpa);
+    defer empty_out.deinit();
+    try testing.expectEqual(@as(usize, 0), try streamAll(&empty_in, &empty_out.writer, rbuf));
+    try testing.expectEqual(fixtures.frame_empty_lz4.len, empty_in.seek);
 }

@@ -154,16 +154,33 @@ headings cited by name; the frame spec has no numbered sections).
   omit the FLG version bits (valid linked is `40 40 c0`, independent
   `60 40 82`), and the compressed literal block's size word is 12 (`0x0c`,
   token + 11 literals), not 11.
-- `just lz4-oracle` runs block rows against pierrec/lz4 v4.1.34, liblz4
-  (through Python `lz4` 4.4.5), and lz4_flex 0.14.2, and extends to frames and
-  HC parity against the pinned C liblz4 1.10.0 seat plus Python/Go/Rust/CLI
-  interop. The C seat is the only way to pin level 2 (Python bundles 1.9.4,
-  whose frame level 2 is fast). `EXPECTED_ROWS` is pinned. The Go
-  destination is always `CompressBlockBound` for block rows.
+- `just lz4-oracle` runs 9,859 rows (`EXPECTED_ROWS` pinned): the original
+  block rows against pierrec/lz4 v4.1.34, Python `lz4` 4.4.5 (liblz4 1.9.4),
+  and lz4_flex 0.14.2; HC levels 2-9 byte parity against the pinned C liblz4
+  1.10.0 seat (`scripts/lz4_c`); independent frame byte parity against
+  `LZ4F_compressFrame`; the frame option matrix decoded through C, Python, Go,
+  and Rust and their frames decoded by ours; the CLI v1.10.0 flag matrix; and
+  concatenation, skippable, trailing, and corrupt-frame rows. The C seat is
+  the only way to pin level 2 (Python bundles 1.9.4, whose frame level 2 is
+  fast). The Go destination is always `CompressBlockBound` for block rows.
+  `scripts/lz4_go` and `scripts/lz4_flex` gained `encode-frame`/`decode-frame`
+  commands over pierrec/lz4's Writer/Reader and lz4_flex's `FrameEncoder`/
+  `FrameDecoder`. `src/lz4/oracle.zig` carries `encode-level`, `encode-frame`,
+  `decode-frame`, and `decode-frame-all`.
 - Fixtures: hand-composed frame vectors live in `golden.zig`; CLI 1.10.0
   generated frames commit as single-line `.base64` under `src/lz4/testdata/`
-  with a `build.zig` fixtures manifest row, provenance recorded here, and no
-  GPL upstream test file vendored (the CLI is used as an external process).
+  with `build.zig` fixtures manifest rows. Provenance: generated with
+  `lz4 v1.10.0 64-bit single-thread` (`lz4 --version`) over the 1,024-byte and
+  72,000-byte `the quick brown fox jumps over the lazy dog. ` phrase shapes
+  (byte `i` is `phrase[i % phrase.len]`) and the two literal member strings
+  `first member\n` and `second member\n`:
+  `frame-empty.lz4` (`lz4 -c empty`), `frame-text-default.lz4` (`lz4 -c
+  text1k`), `frame-text-nocrc.lz4` (`--no-frame-crc`),
+  `frame-text-contentsize.lz4` (`--content-size`),
+  `frame-text-blockcrc.lz4` (`-BX`), `frame-text-hc9.lz4` (`-9`),
+  `frame-text-linked-b4.lz4` (`-BD -B4 text72k`), and
+  `frame-multi-member.lz4` (concatenated `lz4 -c m1` and `lz4 -c m2`). No GPL
+  upstream test file is vendored; the CLI is an external process.
 - Fuzz targets: block decode/round trip (existing); frame decode with
   sentinel overrun; frame round trip and linked/skippable/truncation shapes;
   Reader lifecycle (zero-length poll, sticky errors, over-end peek, rebase,

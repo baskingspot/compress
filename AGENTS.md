@@ -24,12 +24,17 @@ it before you change a kernel or make a performance claim.
   `src/snappy/README.md`); `bench.zig` is the local benchmark;
   `fuzz.zig` ships fuzz targets; `common.zig` (LEB128 varint) is a shared
   helper. One-call pumps: `Writer.streamAll`, `Reader.streamAll`.
-- `src/lz4/`: raw-block LZ4. `encode.zig` follows pierrec/lz4's fast match
-  finder (THIRD_PARTY.md); `decode.zig` accepts any structurally valid block,
-  without the encoder-side end margins; `golden.zig` holds the hand-composed
-  format vectors and offset sweep; `oracle.zig` is the harness behind `just
-  lz4-oracle`; `bench.zig` is the 64-KiB local benchmark; `fuzz.zig` holds the
-  block targets. No frame, legacy, HC, dictionary, or streaming layer.
+- `src/lz4/`: LZ4 blocks and frames. `encode.zig` follows pierrec/lz4's fast
+  match finder (THIRD_PARTY.md) and carries the one-shot frame encoder;
+  `block_encode.zig` + `hc.zig` + `source.zig` are the private block encoders
+  (level 1 fast, levels 2-9 liblz4 v1.10.0 HC); `decode.zig` accepts any
+  structurally valid block, without the encoder-side end margins, and the
+  one-shot frame decoder; `frame.zig` + `xxh32.zig` are the wire primitives and
+  checksum; `Writer.zig` + `Reader.zig` are the streaming `Io` layer with fixed
+  buffers; `golden.zig` holds the hand-composed and CLI frame fixtures and
+  block sweeps; `oracle.zig` is the harness behind `just lz4-oracle`;
+  `bench.zig` is the 64-KiB local benchmark; `fuzz.zig` holds the block, frame,
+  HC, and Reader-lifecycle targets. No legacy frame or dictionary API.
 - `src/flate/`: raw deflate (RFC 1951). `encode.zig` ports the klauspost
   level-1 match-finder (THIRD_PARTY.md); `decode.zig` carries inflate, the
   bit reader, and the canonical Huffman-table construction and §3.2.5 code
@@ -214,13 +219,16 @@ onto a nearly-full disk):
   (wbits 15), both directions (plus the FDICT refusal, the T5 FCHECK=31
   corner, and the exact stream boundary; the layer is
   `scripts/zlib_oracle.py`).
-- `just lz4-oracle`: external-oracle conformance for raw LZ4 blocks against
-  pierrec/lz4 v4.1.34, liblz4 through the Python `lz4` 4.4.5 package, and
-  lz4_flex 0.14.2, both directions, including C's exact-capacity decoder,
-  foreign tails, a verdict-by-verdict sweep over mutated blocks, and corrupt
-  input (`scripts/lz4_oracle.py`, `scripts/lz4_go`, `scripts/lz4_flex`).
-  The C seat runs on a pinned Python 3.14 (`LZ4_ORACLE_PYTHON`) so uv takes
-  the prebuilt lz4 wheel instead of building the sdist on every run; the
+- `just lz4-oracle`: external-oracle conformance for LZ4 blocks, HC levels
+  2-9, and frames against pierrec/lz4 v4.1.34, liblz4 v1.10.0 (the C seat
+  `scripts/lz4_c` and the CLI), Python `lz4` 4.4.5 (liblz4 1.9.4), and
+  lz4_flex 0.14.2, both directions: C's exact-capacity decoder, foreign tails,
+  the block mutation verdict sweep, HC byte parity, the frame option matrix,
+  concatenation, skippable frames, corruption, and the CLI flag matrix
+  (`scripts/lz4_oracle.py`, `scripts/lz4_go`, `scripts/lz4_flex`). The C seat
+  is the level-2 parity pin and links the nixpkgs liblz4 1.10.0. The Python
+  seat runs on a pinned Python 3.14 (`LZ4_ORACLE_PYTHON`) so uv takes the
+  prebuilt lz4 wheel instead of building the sdist on every run; the
   devshell's default 3.15 works, it is just slower. CI runs the recipe on
   every pull request.
 - `just zstd-oracle`: external-oracle conformance for zstd — the reference

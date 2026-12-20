@@ -8,6 +8,7 @@ const print = std.debug.print;
 const testing = std.testing;
 
 const fastmem = @import("fastmem");
+const fixtures = @import("fixtures");
 
 const internal = @import("../internal/root.zig");
 const sentinel = internal.sentinel;
@@ -859,4 +860,52 @@ test "golden frame decode: skippable frames and truncated skippable data" {
     // allocating for the declared size.
     const huge_declared = "\x50\x2a\x4d\x18\xff\xff\xff\xff" ++ "short";
     try frameDecodeErr(huge_declared, 0, error.Truncated);
+}
+
+/// Decode `source` with the one-shot decoder into an exact-size sentinel
+/// buffer and expect `want`.
+fn frameFixtureOk(source: []const u8, want: []const u8) !void {
+    const gpa = testing.allocator;
+    const buffer = try gpa.alloc(u8, want.len + guard_len);
+    defer gpa.free(buffer);
+    sentinel.fill(buffer);
+    const n = try decodeFrame(source, buffer[0..want.len]);
+    try testing.expectEqual(want.len, n);
+    try testing.expectEqualSlices(u8, want, buffer[0..n]);
+    try sentinel.expect(buffer, n);
+}
+
+test "golden frame fixtures: CLI v1.10.0 frames decode exactly" {
+    // docs/specs/lz4-frame-format.md, "General Structure of LZ4 Frame
+    // format", "Frame Descriptor", "Data Blocks", "Skippable Frames". The
+    // fixtures were generated with the pinned CLI 1.10.0 (argv in AGENTS.md):
+    // `lz4 -c FILE`, `--no-frame-crc`, `--content-size`, `-BX`, `-9`, and
+    // `-BD -B4` on the 72,000-byte shape. Every decode is sentinel-checked.
+    const gpa = testing.allocator;
+    const phrase = "the quick brown fox jumps over the lazy dog. ";
+    const text1k = try gpa.alloc(u8, 1024);
+    defer gpa.free(text1k);
+    for (text1k, 0..) |*byte, i| byte.* = phrase[i % phrase.len];
+    const text72k = try gpa.alloc(u8, 72_000);
+    defer gpa.free(text72k);
+    for (text72k, 0..) |*byte, i| byte.* = phrase[i % phrase.len];
+
+    try frameFixtureOk(fixtures.frame_empty_lz4, "");
+    try frameFixtureOk(fixtures.frame_text_default_lz4, text1k);
+    try frameFixtureOk(fixtures.frame_text_nocrc_lz4, text1k);
+    try frameFixtureOk(fixtures.frame_text_contentsize_lz4, text1k);
+    try frameFixtureOk(fixtures.frame_text_blockcrc_lz4, text1k);
+    try frameFixtureOk(fixtures.frame_text_hc9_lz4, text1k);
+    try frameFixtureOk(fixtures.frame_text_linked_b4_lz4, text72k);
+    // One-shot decode reads one standard frame and ignores trailing bytes:
+    // the multi-member fixture starts with `first member\n`.
+    try frameFixtureOk(fixtures.frame_multi_member_lz4, "first member\n");
+
+    const header = try frame.parseHeader(fixtures.frame_text_linked_b4_lz4);
+    try testing.expect(!header.block_independent);
+    try testing.expect(header.content_checksum);
+    try testing.expectEqual(@as(?u64, null), header.content_size);
+    const hc_header = try frame.parseHeader(fixtures.frame_text_hc9_lz4);
+    try testing.expect(hc_header.block_independent);
+    try testing.expect(hc_header.content_checksum);
 }

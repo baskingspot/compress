@@ -9,6 +9,8 @@
 //!   lz4-oracle encode-frame <input-file> <level> <bsid> <linked> <block-crc>
 //!                           <content-crc> <store-size> > frame
 //!   lz4-oracle decode <block-file> <decoded-length> > out
+//!   lz4-oracle decode-frame <frame-file> <decoded-capacity> > out
+//!   lz4-oracle decode-frame-all <frames-file> <decoded-capacity> > out
 //!   lz4-oracle verdicts <records-file> > one 1/0 line per record
 //!
 //! `verdicts` is the mutation sweep's batch entry. A records file is a
@@ -62,7 +64,12 @@ pub fn main(init: std.process.Init) !u8 {
     const args = try init.minimal.args.toSlice(arena);
     if (args.len < 3) {
         print("usage: lz4-oracle encode <input-file> > block\n", .{});
+        print("       lz4-oracle encode-level <input-file> <level> > block\n", .{});
+        print("       lz4-oracle encode-frame <input-file> <level> <bsid> <linked>\n", .{});
+        print("         <block-crc> <content-crc> <store-size> > frame\n", .{});
         print("       lz4-oracle decode <block-file> <decoded-length> > out\n", .{});
+        print("       lz4-oracle decode-frame <frame-file> <decoded-capacity> > out\n", .{});
+        print("       lz4-oracle decode-frame-all <frames-file> <decoded-capacity>\n", .{});
         print("       lz4-oracle verdicts <records-file> > verdicts\n", .{});
         return 1;
     }
@@ -154,6 +161,39 @@ pub fn main(init: std.process.Init) !u8 {
             return 1;
         };
         try stdout_writer.interface.writeAll(target[0..written]);
+        return 0;
+    }
+
+    if (mem.eql(u8, args[1], "decode-frame")) {
+        if (args.len != 4) return 1;
+        const capacity = parseInt(usize, args[3], 10) catch {
+            print("lz4-oracle: capacity must be a byte count\n", .{});
+            return 1;
+        };
+        const target = try arena.alloc(u8, capacity);
+        const written = lz4.decode.decompress(source, target) catch |err| {
+            print("lz4-oracle: {s}\n", .{@errorName(err)});
+            return 1;
+        };
+        try stdout_writer.interface.writeAll(target[0..written]);
+        return 0;
+    }
+
+    if (mem.eql(u8, args[1], "decode-frame-all")) {
+        if (args.len != 4) return 1;
+        const capacity = parseInt(usize, args[3], 10) catch {
+            print("lz4-oracle: capacity must be a byte count\n", .{});
+            return 1;
+        };
+        const target = try arena.alloc(u8, capacity);
+        const buffer = try arena.create(lz4.Reader.Buffer);
+        var input: Io.Reader = .fixed(source);
+        var output: Io.Writer = .fixed(target);
+        _ = lz4.Reader.streamAll(&input, &output, buffer) catch |err| {
+            print("lz4-oracle: {s}\n", .{@errorName(err)});
+            return 1;
+        };
+        try stdout_writer.interface.writeAll(target[0..output.end]);
         return 0;
     }
 
