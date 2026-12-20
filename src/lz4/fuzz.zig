@@ -38,9 +38,9 @@ fn rangeAtMost(smith: *Smith, at_least: usize, at_most: usize) usize {
 
 fn blockRoundTrip(bytes: []const u8) !void {
     assert(bytes.len <= block_max);
-    var compressed: [encode.maxCompressedLength(block_max)]u8 = undefined;
+    var compressed: [encode.maxCompressedBlockLength(block_max)]u8 = undefined;
     const compressed_len = try encode.compressBlock(bytes, &compressed);
-    try testing.expect(compressed_len <= encode.maxCompressedLength(bytes.len));
+    try testing.expect(compressed_len <= encode.maxCompressedBlockLength(bytes.len));
     try golden.expectEncoderBlock(bytes, compressed[0..compressed_len]);
 
     var window: [block_max + guard_len]u8 = undefined;

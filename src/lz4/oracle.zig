@@ -78,7 +78,7 @@ pub fn main(init: std.process.Init) !u8 {
 
     if (mem.eql(u8, args[1], "encode")) {
         if (args.len != 3) return 1;
-        const target = try arena.alloc(u8, lz4.encode.maxCompressedLength(source.len));
+        const target = try arena.alloc(u8, lz4.encode.maxCompressedBlockLength(source.len));
         const written = lz4.encode.compressBlock(source, target) catch |err| {
             print("lz4-oracle: {s}\n", .{@errorName(err)});
             return 1;

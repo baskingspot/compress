@@ -29,7 +29,7 @@ test "the encoders size their own targets" {
     const block_len = try snappy.encode.compressBlock(data, &block);
     try std.testing.expect(block_len <= block.len);
 
-    var lz4_block: [lz4.encode.maxCompressedLength(data.len)]u8 = undefined;
+    var lz4_block: [lz4.encode.maxCompressedBlockLength(data.len)]u8 = undefined;
     const lz4_block_len = try lz4.encode.compressBlock(data, &lz4_block);
     try std.testing.expect(lz4_block_len <= lz4_block.len);
 }
@@ -47,7 +47,7 @@ test "block decoded lengths come from the header or the caller" {
         try snappy.decode.decompressedBlockLength(block[0..block_len]),
     );
 
-    var lz4_block: [lz4.encode.maxCompressedLength(data.len)]u8 = undefined;
+    var lz4_block: [lz4.encode.maxCompressedBlockLength(data.len)]u8 = undefined;
     const lz4_block_len = try lz4.encode.compressBlock(data, &lz4_block);
     var lz4_plain: [data.len]u8 = undefined;
     const lz4_plain_len = try lz4.decode.decompressBlock(

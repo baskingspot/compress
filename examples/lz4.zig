@@ -16,7 +16,7 @@ const cli = @import("cli");
 const lz4 = @import("compress").lz4;
 
 const max_record_len = 64 * 1024;
-const max_compressed_len = lz4.encode.maxCompressedLength(max_record_len);
+const max_compressed_len = lz4.encode.maxCompressedBlockLength(max_record_len);
 const header_len = 8;
 
 const codec: cli.Codec = .{
@@ -57,7 +57,9 @@ fn decode(arena: Allocator, in: *Io.Reader, out: *Io.Writer) !void {
         const decoded_len = readInt(u32, header[0..4], .little);
         const compressed_len = readInt(u32, header[4..8], .little);
         if (decoded_len > max_record_len) return error.InvalidStream;
-        if (compressed_len == 0 or compressed_len > lz4.encode.maxCompressedLength(decoded_len)) {
+        if (compressed_len == 0 or
+            compressed_len > lz4.encode.maxCompressedBlockLength(decoded_len))
+        {
             return error.InvalidStream;
         }
         try in.readSliceAll(source[0..compressed_len]);
