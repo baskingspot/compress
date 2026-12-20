@@ -25,7 +25,15 @@ streaming `Writer`'s streams are valid streams, not byte-pinned ones; they are
 decoded by all three at every implemented quality and window class. The
 branch matrix covers the small-window hashers (8 KiB and 65,520-byte files),
 64-KiB prose and words, the 390-KiB RFC text, the ≥1-MiB size-hint hashers
-(H54/H68/H6), random and empty inputs, and the 22-size boundary ladder.
+(H54/H68/H6), random and empty inputs, and the 22-size boundary ladder. The
+optimal-parse qualities (`q10`, `q11`) have a smaller but class-complete
+matrix for runtime: 8 KiB text, 64 KiB prose and words, the 65,520-byte
+small-window file, the RFC text, random and rle, a ≥1-MiB prose file, and a
+≥1.2-MiB mixed file (NPOSTFIX/NDIRECT, clustered context maps, full
+dictionary transforms), each byte-identical to the CLI's file form and
+decoded by all three; a reduced Writer suite at windows 10/16/22/24 and a
+small file-form decode lane cover their decode side. The boundary ladder
+stays q0-q9-only for the optimal qualities.
 
 Run it with `just brotli-oracle`; brotli comes from the flake (whatever
 nixpkgs ships, 1.2.x, which the version check below admits from 1.2.0 up) and
@@ -561,12 +569,119 @@ for quality in implemented_qualities:
 for quality in implemented_qualities:
     assert our_encode(text, quality) == our_encode(text, quality), f"determinism q{quality}"
 
-# The API's refusal of an unimplemented quality: the harness exits 1 and
+# The API's refusal above the implemented range: the harness exits 1 and
 # names it, rather than silently substituting a class.
-for refused in ("10", "11"):
+for refused in ("12",):
     result = common.run_harness(harness, "encode", b"A", refused)
     assert result.returncode != 0, f"quality {refused} must be refused"
     assert b"UnsupportedQuality" in result.stderr, f"quality {refused} refusal text"
+
+
+# 9a'. The optimal-parse qualities (q10/q11): a smaller class-complete
+#      matrix keeps the lane bounded while covering H10, the zopfli DP, the
+#      HQ splitter/clustering, NPOSTFIX/NDIRECT (the mixed row), and the full
+#      static dictionary. Every row is byte-identical to the CLI's file form
+#      and decodes through all three decoders.
+def gen_mixed(n: int = 1_200_000) -> bytes:
+    """The >=1.2-MiB mixed shape: RFC + notes + corpus-like text and rle."""
+    chunk = (
+        (root / "docs/specs/rfc7932-brotli.txt").read_bytes()
+        + (root / "docs/slop/research/brotli-notes.md").read_bytes()
+        + common.SHAPES["text"]
+        + gen_prose(32768)
+        + gen_words(32768)
+        + common.SHAPES["rle"][:8192]
+    )
+    reps = (n + len(chunk) - 1) // len(chunk)
+    return (chunk * reps)[:n]
+
+
+optimal_qualities = ("10", "11")
+mixed_1m = gen_mixed()
+optimal_encode_inputs = [
+    ("empty", b""),
+    ("1-byte file", b"A"),
+    ("12-byte file", b"hello world\n"),
+    ("8 KiB text file", text),
+    ("random file", common.SHAPES["random"]),
+    ("133 KiB rle file", common.SHAPES["rle"]),
+    ("64 KiB prose file", gen_prose(65536)),
+    ("64 KiB words file", gen_words(65536)),
+    ("65,520-byte max-W16 file", gen_prose(65520)),
+    ("390 KiB RFC file", (root / "docs/specs/rfc7932-brotli.txt").read_bytes()),
+    (">=1 MiB prose file", gen_prose(1048577)),
+    (">=1.2 MiB mixed file", mixed_1m),
+]
+optimal_encode_rows = 0
+optimal_encode_windows: set[int] = set()
+for quality in optimal_qualities:
+    for desc, data in optimal_encode_inputs:
+        stream = our_encode(data, quality)
+        want = cli_encode_file(data, quality)
+        assert stream == want, (
+            f"encode parity q{quality} ({desc}): ours {len(stream)} bytes, CLI {len(want)}"
+        )
+        assert cli_decode(stream) == data, f"the CLI's decode q{quality} ({desc})"
+        go_decode(stream, data)
+        assert our_decode(stream, len(data)) == data, f"our decode q{quality} ({desc})"
+        optimal_encode_windows.add(wbits(stream))
+        optimal_encode_rows += 1
+
+for quality in optimal_qualities:
+    assert our_encode(b"", quality) == b"\xa1\x01", f"q{quality} empty is WBITS 10 + empty last"
+    assert our_encode(b"A", quality) == b"\x21\x00\x00\x04\x41\x03", f"q{quality} one-byte pin"
+    assert wbits(our_encode(b"A", quality)) == 10, f"q{quality} tiny file window"
+    assert wbits(our_encode(bytes(1008), quality)) == 10, f"q{quality} 1008 window"
+    assert wbits(our_encode(bytes(1009), quality)) == 11, "1009 needs 11"
+    assert wbits(our_encode(bytes(2048), quality)) == 12, "2048 needs 12"
+
+# The optimal qualities' Writer rows: valid streams at four windows over a
+# bounded input set plus one >=1-MiB row at window 22.
+optimal_stream_rows = 0
+optimal_writer_inputs = [
+    ("empty", b""),
+    ("8 KiB text", text),
+    ("64 KiB prose file", gen_prose(65536)),
+    ("390 KiB RFC file", (root / "docs/specs/rfc7932-brotli.txt").read_bytes()),
+]
+for quality in optimal_qualities:
+    for desc, data in optimal_writer_inputs:
+        for w in ("10", "16", "22", "24"):
+            stream = our_encode_stream(data, int(w), quality)
+            label = f"{desc}, q{quality} Writer w{w}"
+            assert cli_decode(stream) == data, f"the CLI's decode ({label})"
+            go_decode(stream, data)
+            assert our_decode(stream, len(data)) == data, f"our decode ({label})"
+            optimal_stream_rows += 1
+    stream = our_encode_stream(gen_prose(1048577), 22, quality)
+    label = f">=1 MiB prose file, q{quality} Writer w22"
+    assert cli_decode(stream) == gen_prose(1048577), f"the CLI's decode ({label})"
+    go_decode(stream, gen_prose(1048577))
+    assert our_decode(stream, len(gen_prose(1048577))) == gen_prose(1048577), (
+        f"our decode ({label})"
+    )
+    optimal_stream_rows += 1
+
+# The optimal qualities' file-form decode lane (CLI streams through both
+# decoders); the encode rows above already pin the same bytes.
+optimal_file_inputs = [
+    ("empty file", b""),
+    ("1-byte file", b"A"),
+    ("8 KiB text file", text),
+    ("64 KiB prose file", gen_prose(65536)),
+    ("390 KiB RFC file", (root / "docs/specs/rfc7932-brotli.txt").read_bytes()),
+]
+optimal_file_rows = 0
+for quality in optimal_qualities:
+    for desc, data in optimal_file_inputs:
+        stream = cli_encode_file(data, quality)
+        label = f"{desc}, q{quality}"
+        window = wbits(stream)
+        assert 10 <= window <= 24, f"the sniffer lost the header ({label})"
+        assert our_decode(stream, len(data)) == data, f"our decode ({label})"
+        go_decode(stream, data)
+        optimal_file_rows += 1
+assert wbits(cli_encode_file(b"A", "11")) == 10, "a 1-byte file is WBITS 10 (q11)"
 
 # 9b. The streaming encoder: its streams are valid streams, not byte-pinned
 #     ones, so each row is decoded by the CLI, the Go reference, and ours, at
@@ -634,8 +749,11 @@ rows = (
     + encode_rows
     + stream_encode_rows
     + file_rows
+    + optimal_encode_rows
+    + optimal_stream_rows
+    + optimal_file_rows
 )
-EXPECTED_ROWS = 1090
+EXPECTED_ROWS = 1158
 assert rows == EXPECTED_ROWS, f"brotli-oracle: {rows} rows, expected {EXPECTED_ROWS}"
 
 print(
@@ -644,6 +762,10 @@ print(
     f"+ {encode_rows} encode rows (q0..q9 byte-identical to the CLI's file form, "
     f"WBITS {min(encode_windows)}..{max(encode_windows)}), "
     f"+ {stream_encode_rows} Writer rows (q0..q9 x windows, decoded by both references), "
+    f"+ {optimal_encode_rows} q10/q11 encode rows (byte-identical, WBITS "
+    f"{min(optimal_encode_windows)}..{max(optimal_encode_windows)}), "
+    f"+ {optimal_stream_rows} q10/q11 Writer rows, "
+    f"+ {optimal_file_rows} q10/q11 file rows, "
     f"{swept} CLI streams over {len(sweep_inputs)} inputs x {len(qualities)} qualities, "
     f"+ {streamed} of them through the streaming reader (doubled, too), "
     f"+ {ring_rows} ring rows (Buffer(10..24)), "

@@ -16,11 +16,13 @@ const Allocator = std.mem.Allocator;
 const fastmem = @import("fastmem");
 
 const command = @import("command.zig");
+const context_mod = @import("context.zig");
 const bits_mod = @import("encode_bits.zig");
 const BitWriter = bits_mod.BitWriter;
 const EmitError = bits_mod.EmitError;
 const blocks = @import("encode_blocks.zig");
 const hasher = @import("encode_hasher.zig");
+const hq = @import("encode_hq_blocks.zig");
 const huffman = @import("encode_huffman.zig");
 const match = @import("encode_match.zig");
 const math = @import("encode_math.zig");
@@ -93,6 +95,60 @@ pub const StoreScratch = struct {
     }
 
     pub fn deinit(self: *StoreScratch, allocator: Allocator) void {
+        if (self.tree.len != 0) allocator.free(self.tree);
+        if (self.literal_depths.len != 0) allocator.free(self.literal_depths);
+        if (self.literal_bits.len != 0) allocator.free(self.literal_bits);
+        if (self.command_depths.len != 0) allocator.free(self.command_depths);
+        if (self.command_bits.len != 0) allocator.free(self.command_bits);
+        if (self.distance_depths.len != 0) allocator.free(self.distance_depths);
+        if (self.distance_bits.len != 0) allocator.free(self.distance_bits);
+        if (self.rle_symbols.len != 0) allocator.free(self.rle_symbols);
+        self.* = undefined;
+    }
+};
+
+/// The q10/q11 emission scratch: the same tree pool and context-map arena as
+/// the q4-q9 `StoreScratch`, with per-cluster tables sized for the clustered
+/// literal/command/distance histograms (up to 256 trees per category and the
+/// general distance alphabet up to 544 symbols). Allocated only at q10/q11.
+pub const HqStoreScratch = struct {
+    tree: []huffman.Node,
+    emit: huffman.EmitScratch = undefined,
+    literal_depths: []u8,
+    literal_bits: []u16,
+    command_depths: []u8,
+    command_bits: []u16,
+    distance_depths: []u8,
+    distance_bits: []u16,
+    rle_symbols: []u32,
+    context_histogram: [max_context_map_symbols]u32 = undefined,
+    context_depths: [max_context_map_symbols]u8 = undefined,
+    context_bits: [max_context_map_symbols]u16 = undefined,
+
+    pub fn init(allocator: Allocator) error{OutOfMemory}!HqStoreScratch {
+        var self: HqStoreScratch = .{
+            .tree = &.{},
+            .literal_depths = &.{},
+            .literal_bits = &.{},
+            .command_depths = &.{},
+            .command_bits = &.{},
+            .distance_depths = &.{},
+            .distance_bits = &.{},
+            .rle_symbols = &.{},
+        };
+        errdefer self.deinit(allocator);
+        self.tree = try allocator.alloc(huffman.Node, 2 * 704 + 1);
+        self.literal_depths = try allocator.alloc(u8, 260 * 256);
+        self.literal_bits = try allocator.alloc(u16, 260 * 256);
+        self.command_depths = try allocator.alloc(u8, 257 * 704);
+        self.command_bits = try allocator.alloc(u16, 257 * 704);
+        self.distance_depths = try allocator.alloc(u8, 260 * 544);
+        self.distance_bits = try allocator.alloc(u16, 260 * 544);
+        self.rle_symbols = try allocator.alloc(u32, 256 * 64);
+        return self;
+    }
+
+    pub fn deinit(self: *HqStoreScratch, allocator: Allocator) void {
         if (self.tree.len != 0) allocator.free(self.tree);
         if (self.literal_depths.len != 0) allocator.free(self.literal_depths);
         if (self.literal_bits.len != 0) allocator.free(self.literal_bits);
@@ -192,11 +248,12 @@ fn storeBlockSwitch(
 /// and, when there is more than one type, the type and length trees and the
 /// first block's length.
 fn buildAndStoreBlockSplitCode(
+    comptime Scratch: type,
     types: []const u8,
     lengths: []const u32,
     num_blocks: usize,
     num_types: usize,
-    scratch: *StoreScratch,
+    scratch: *Scratch,
     code: *BlockSplitCode,
     w: *BitWriter,
 ) EmitError!void {
@@ -272,10 +329,12 @@ const BlockEncoder = struct {
 
     fn buildAndStoreBlockSwitchEntropyCodes(
         self: *BlockEncoder,
-        scratch: *StoreScratch,
+        comptime Scratch: type,
+        scratch: *Scratch,
         w: *BitWriter,
     ) EmitError!void {
         try buildAndStoreBlockSplitCode(
+            Scratch,
             self.block_types,
             self.block_lengths,
             self.num_blocks,
@@ -371,9 +430,10 @@ const BlockEncoder = struct {
 /// The reference's `EncodeContextMap`: `StoreVarLenUint8(num_clusters - 1)`,
 /// then the MTF + zero-run RLE map under its own prefix code.
 fn encodeContextMap(
+    comptime Scratch: type,
     context_map: []const u32,
     num_clusters: usize,
-    scratch: *StoreScratch,
+    scratch: *Scratch,
     w: *BitWriter,
 ) EmitError!void {
     try storeVarLenUint8(num_clusters - 1, w);
@@ -484,9 +544,10 @@ fn encodeContextMap(
 /// The reference's `StoreTrivialContextMap`: a map where each context maps
 /// to its own block type's histogram, encoded with a fixed RLEMAX.
 fn storeTrivialContextMap(
+    comptime Scratch: type,
     num_types: usize,
     context_bits: usize,
-    scratch: *StoreScratch,
+    scratch: *Scratch,
     w: *BitWriter,
 ) EmitError!void {
     try storeVarLenUint8(num_types - 1, w);
@@ -588,9 +649,9 @@ pub fn storeMetaBlock(
         split.distance_split.lengths,
         split.distance_split.num_blocks,
     );
-    try literal_enc.buildAndStoreBlockSwitchEntropyCodes(scratch, w);
-    try command_enc.buildAndStoreBlockSwitchEntropyCodes(scratch, w);
-    try distance_enc.buildAndStoreBlockSwitchEntropyCodes(scratch, w);
+    try literal_enc.buildAndStoreBlockSwitchEntropyCodes(StoreScratch, scratch, w);
+    try command_enc.buildAndStoreBlockSwitchEntropyCodes(StoreScratch, scratch, w);
+    try distance_enc.buildAndStoreBlockSwitchEntropyCodes(StoreScratch, scratch, w);
     // NPOSTFIX 0 and NDIRECT 0 at q4-q9.
     try w.writeBits(0, 2);
     try w.writeBits(0, 4);
@@ -598,11 +659,29 @@ pub fn storeMetaBlock(
         try w.writeBits(literal_context_mode, 2);
     }
     if (split.literal_context_map.len == 0) {
-        try storeTrivialContextMap(split.literal_histograms_size, literal_context_bits, scratch, w);
+        try storeTrivialContextMap(
+            StoreScratch,
+            split.literal_histograms_size,
+            literal_context_bits,
+            scratch,
+            w,
+        );
     } else {
-        try encodeContextMap(split.literal_context_map, split.literal_histograms_size, scratch, w);
+        try encodeContextMap(
+            StoreScratch,
+            split.literal_context_map,
+            split.literal_histograms_size,
+            scratch,
+            w,
+        );
     }
-    try storeTrivialContextMap(split.distance_histograms_size, distance_context_bits, scratch, w);
+    try storeTrivialContextMap(
+        StoreScratch,
+        split.distance_histograms_size,
+        distance_context_bits,
+        scratch,
+        w,
+    );
     try literal_enc.buildAndStoreEntropyCodes(
         split.literal_histograms,
         split.literal_histograms_size,
@@ -668,6 +747,212 @@ pub fn storeMetaBlock(
                 const distnumextra = cmd.dist_prefix >> 10;
                 const distextra = cmd.dist_extra;
                 try distance_enc.storeSymbol(dist_code, w);
+                try w.writeBits(distextra, @intCast(distnumextra));
+            }
+        }
+    }
+    if (is_last) try w.byteAlign();
+}
+
+/// The reference's `BrotliStoreMetaBlock` for the q10/q11 clustered
+/// meta-block: the chosen `NPOSTFIX`/`NDIRECT`, one context mode per literal
+/// block type, both clustered context maps, the clustered per-tree entropy
+/// codes (with the general distance alphabet), and the context-selected
+/// data loop (§6, §7.2, §7.3, §10).
+pub fn storeMetaBlockHq(
+    window: hasher.Window,
+    start_pos: usize,
+    bytes: usize,
+    prev_byte: u8,
+    prev_byte2: u8,
+    is_last: bool,
+    literal_context_mode: u2,
+    commands: []const match.Command,
+    split: hq.MetaBlockSplitHq,
+    scratch: *HqStoreScratch,
+    w: *BitWriter,
+) EmitError!void {
+    const dist = split.dist_params;
+    const num_distance_symbols: usize = dist.alphabet_size_max;
+    const num_effective: usize = dist.alphabet_size_limit;
+    const ctx_mode: context_mod.Mode = if (literal_context_mode == 3) .signed else .utf8;
+
+    try storeCompressedHeader(w, is_last, bytes);
+    var literal_enc: BlockEncoder = .init(
+        256,
+        split.literal_split.num_types,
+        split.literal_split.types,
+        split.literal_split.lengths,
+        split.literal_split.num_blocks,
+    );
+    var command_enc: BlockEncoder = .init(
+        704,
+        split.command_split.num_types,
+        split.command_split.types,
+        split.command_split.lengths,
+        split.command_split.num_blocks,
+    );
+    var distance_enc: BlockEncoder = .init(
+        num_effective,
+        split.distance_split.num_types,
+        split.distance_split.types,
+        split.distance_split.lengths,
+        split.distance_split.num_blocks,
+    );
+    try literal_enc.buildAndStoreBlockSwitchEntropyCodes(HqStoreScratch, scratch, w);
+    try command_enc.buildAndStoreBlockSwitchEntropyCodes(HqStoreScratch, scratch, w);
+    try distance_enc.buildAndStoreBlockSwitchEntropyCodes(HqStoreScratch, scratch, w);
+
+    try w.writeBits(dist.distance_postfix_bits, 2);
+    const ndirect_msb: u32 = @as(u32, dist.num_direct_distance_codes) >>
+        dist.distance_postfix_bits;
+    try w.writeBits(ndirect_msb, 4);
+    for (0..split.literal_split.num_types) |_| {
+        try w.writeBits(literal_context_mode, 2);
+    }
+    if (split.literal_context_map.len == 0) {
+        try storeTrivialContextMap(
+            HqStoreScratch,
+            split.literal_histograms_size,
+            literal_context_bits,
+            scratch,
+            w,
+        );
+    } else {
+        try encodeContextMap(
+            HqStoreScratch,
+            split.literal_context_map,
+            split.literal_histograms_size,
+            scratch,
+            w,
+        );
+    }
+    if (split.distance_context_map.len == 0) {
+        try storeTrivialContextMap(
+            HqStoreScratch,
+            split.distance_histograms_size,
+            distance_context_bits,
+            scratch,
+            w,
+        );
+    } else {
+        try encodeContextMap(
+            HqStoreScratch,
+            split.distance_context_map,
+            split.distance_histograms_size,
+            scratch,
+            w,
+        );
+    }
+
+    // Per-tree entropy codes.
+    {
+        const count = split.literal_histograms_size * 256;
+        assert(count <= scratch.literal_depths.len);
+        for (0..split.literal_histograms_size) |i| {
+            const ix = i * 256;
+            try huffman.buildAndStoreHuffmanTree(
+                BitWriter,
+                w,
+                split.literal_histograms[i].data[0..256],
+                256,
+                scratch.tree,
+                scratch.literal_depths[ix..][0..256],
+                scratch.literal_bits[ix..][0..256],
+                &scratch.emit,
+            );
+        }
+        literal_enc.depths = scratch.literal_depths[0..count];
+        literal_enc.bits = scratch.literal_bits[0..count];
+    }
+    {
+        const count = split.command_histograms_size * 704;
+        assert(count <= scratch.command_depths.len);
+        for (0..split.command_histograms_size) |i| {
+            const ix = i * 704;
+            try huffman.buildAndStoreHuffmanTree(
+                BitWriter,
+                w,
+                split.command_histograms[i].data[0..704],
+                704,
+                scratch.tree,
+                scratch.command_depths[ix..][0..704],
+                scratch.command_bits[ix..][0..704],
+                &scratch.emit,
+            );
+        }
+        command_enc.depths = scratch.command_depths[0..count];
+        command_enc.bits = scratch.command_bits[0..count];
+    }
+    {
+        const count = split.distance_histograms_size * num_effective;
+        assert(count <= scratch.distance_depths.len);
+        for (0..split.distance_histograms_size) |i| {
+            const ix = i * num_effective;
+            try huffman.buildAndStoreHuffmanTree(
+                BitWriter,
+                w,
+                split.distance_histograms[i].data[0..num_effective],
+                @intCast(num_distance_symbols),
+                scratch.tree,
+                scratch.distance_depths[ix..][0..num_effective],
+                scratch.distance_bits[ix..][0..num_effective],
+                &scratch.emit,
+            );
+        }
+        distance_enc.depths = scratch.distance_depths[0..count];
+        distance_enc.bits = scratch.distance_bits[0..count];
+    }
+
+    var pos = start_pos;
+    var p1 = prev_byte;
+    var p2 = prev_byte2;
+    for (commands) |cmd| {
+        try command_enc.storeSymbol(cmd.cmd_prefix, w);
+        try storeCommandExtra(w, cmd);
+        if (split.literal_context_map.len == 0) {
+            var remaining = cmd.insert_len;
+            while (remaining != 0) : (remaining -= 1) {
+                try literal_enc.storeSymbol(window.get(pos), w);
+                pos += 1;
+            }
+        } else {
+            var remaining = cmd.insert_len;
+            while (remaining != 0) : (remaining -= 1) {
+                const ctx: usize = command.literalContext(ctx_mode, p1, p2);
+                const literal = window.get(pos);
+                try literal_enc.storeSymbolWithContext(
+                    literal,
+                    ctx,
+                    split.literal_context_map,
+                    literal_context_bits,
+                    w,
+                );
+                p2 = p1;
+                p1 = literal;
+                pos += 1;
+            }
+        }
+        pos += cmd.copy_len;
+        if (cmd.copy_len != 0) {
+            p2 = window.get(pos - 2);
+            p1 = window.get(pos - 1);
+            if (cmd.cmd_prefix >= 128) {
+                const dist_code = cmd.dist_prefix & 0x3FF;
+                const distnumextra = cmd.dist_prefix >> 10;
+                const distextra = cmd.dist_extra;
+                if (split.distance_context_map.len == 0) {
+                    try distance_enc.storeSymbol(dist_code, w);
+                } else {
+                    const ctx: usize = match.commandDistanceContext(cmd);
+                    try distance_enc.storeSymbolWithContext(
+                        dist_code,
+                        ctx,
+                        split.distance_context_map,
+                        distance_context_bits,
+                        w,
+                    );
+                }
                 try w.writeBits(distextra, @intCast(distnumextra));
             }
         }

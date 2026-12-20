@@ -169,9 +169,10 @@ brotli.encode.maxCompressedLength(input_len: usize) usize
 // commands, the tree-build scratch, and the I/O windows for q0..q3 (the
 // fragment classes reuse those regions for their own scratch). At q4..q11 the
 // encoder state is allocated from `Options.allocator` at `init` (q10/q11 also
-// allocate per-meta-block working buffers as they encode); the `Buffer`
-// supplies the input staging and output window. An allocation failure inside
-// an Io.Writer call surfaces as WriteFailed and poisons the writer.
+// allocate per-input-block and per-meta-block working buffers as they
+// encode); the `Buffer` supplies the input staging and output window. An
+// allocation failure inside an Io.Writer call surfaces as WriteFailed and
+// poisons the writer.
 brotli.Writer.Buffer(comptime window_wbits: usize) type
     // { ring: [(1 << (lgwin + 1)) + 16384]u8 — the reference's ring (twice
     //   the window, so a match at the window bound is resident) plus a
@@ -292,9 +293,10 @@ The pin is the CLI, and the CLI's file form is not always the reference
   at the 16-MiB maximum meta-block), and the clustered histograms and context
   maps for emission. All of it comes from `Options.allocator` (no hidden
   allocator), with `compress` freeing it before returning and a `Writer`
-  freeing it in `finish` or `deinit`; a `Writer`'s meta-block working buffers
-  are allocated as each meta-block is emitted and are reused up to the largest
-  block seen. The `Writer.Buffer` regions at `q4`-`q11` supply only the
+  freeing it in `finish` or `deinit`; the per-input-block zopfli arrays and
+  per-meta-block splitter/clustering arrays are allocated as each block is
+  encoded and freed before the next. The `Writer.Buffer` regions at
+  `q4`-`q11` supply only the
   16-KiB staging block and the 64-KiB output window; the streaming state also
   allocates the history ring
   (`1 << (1 + max(lgwin, lgblock))` bytes: 8 MiB at the default window, 32 MiB

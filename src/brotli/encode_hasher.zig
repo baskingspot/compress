@@ -19,6 +19,7 @@ const fastmem = @import("fastmem");
 
 const common = @import("common.zig");
 const dict = @import("encode_dict.zig");
+const dict_lut = @import("encode_dict_lut.zig");
 const math = @import("encode_math.zig");
 const params = @import("encode_params.zig");
 
@@ -69,7 +70,7 @@ pub const Window = struct {
 
     /// A little-endian 32-bit load at `position`; all four bytes are inside
     /// the current block.
-    fn load32(self: Window, position: usize) u32 {
+    pub fn load32(self: Window, position: usize) u32 {
         const offset = position & self.mask;
         if (offset + 4 <= self.bytes.len) {
             return common.readInt(u32, self.bytes[offset..][0..4]);
@@ -112,6 +113,39 @@ pub fn findMatchLength(window: Window, source: usize, target: usize, limit: usiz
     }
     return matched;
 }
+
+/// One candidate match of the optimal-parse hasher: the reference's
+/// `BackwardMatch`. `length_and_code` packs the produced length in the high
+/// 27 bits and the copy-code length's low 5 bits (zero when the length code
+/// equals the produced length, as for window matches).
+pub const BackwardMatch = struct {
+    distance: u32,
+    length_and_code: u32,
+
+    pub fn length(self: BackwardMatch) usize {
+        return self.length_and_code >> 5;
+    }
+
+    pub fn lengthCode(self: BackwardMatch) usize {
+        const code = self.length_and_code & 31;
+        return if (code != 0) code else self.length();
+    }
+
+    pub fn initWindow(distance: usize, len: usize) BackwardMatch {
+        return .{
+            .distance = @truncate(distance),
+            .length_and_code = @truncate(len << 5),
+        };
+    }
+
+    pub fn initDictionary(distance: usize, len: usize, len_code: usize) BackwardMatch {
+        return .{
+            .distance = @truncate(distance),
+            .length_and_code = @truncate((len << 5) |
+                (if (len == len_code) @as(usize, 0) else len_code)),
+        };
+    }
+};
 
 /// `GetMatchingTagMask` in its scalar little-endian 64-bit form (the
 /// reference CLI on aarch64 has no SSE2): bit j is set when `tag_bucket[j]`
@@ -181,14 +215,25 @@ pub const Hasher = struct {
     free_slot_idx: []u16 = &.{},
     bank_bits: u6 = 0,
     max_hops: usize = 0,
+    /// H10 binary-tree hasher: the window's `2^lgwin` forest over the same
+    /// `buckets` table, keyed by `pos & window_mask`.
+    forest: []u32 = &.{},
+    window_mask: usize = 0,
+    invalid_pos: u32 = 0,
+    lgwin: u6 = 0,
     dict_counters: dict.Counters = .zero,
 
     /// Allocate the hasher's tables and prepare them for a fresh stream.
-    /// The caller's allocator owns the memory until `deinit`.
+    /// The caller's allocator owns the memory until `deinit`. `one_shot_input`
+    /// is the reference's `HasherSetup` `one_shot` input size: for H10 it
+    /// shrinks the forest to `2 * min(1 << lgwin, input_size)` nodes; null
+    /// allocates the full `2 * (1 << lgwin)` forest.
     pub fn init(
         allocator: Allocator,
         spec: params.HasherSpec,
         quality: u4,
+        lgwin: u6,
+        one_shot_input: ?usize,
     ) error{OutOfMemory}!Hasher {
         var self: Hasher = .{ .allocator = allocator, .spec = spec };
         errdefer self.deinit();
@@ -211,6 +256,20 @@ pub const Hasher = struct {
                 }
                 self.buckets = try allocator.alloc(u32, bucket_size * block_size);
                 fastmem.set(u32, self.buckets, 0);
+            },
+            .h10 => {
+                self.lgwin = lgwin;
+                const bucket_size: usize = @as(usize, 1) << 17;
+                self.window_mask = (@as(usize, 1) << lgwin) - 1;
+                self.invalid_pos = @truncate(0 -% self.window_mask);
+                self.buckets = try allocator.alloc(u32, bucket_size);
+                fastmem.set(u32, self.buckets, self.invalid_pos);
+                var num_nodes: usize = @as(usize, 1) << lgwin;
+                if (one_shot_input) |n| {
+                    if (n < num_nodes) num_nodes = n;
+                }
+                if (num_nodes == 0) num_nodes = 1;
+                self.forest = try allocator.alloc(u32, 2 * num_nodes);
             },
             .h40, .h41, .h42 => {
                 const bucket_size: usize = 1 << 15;
@@ -244,6 +303,7 @@ pub const Hasher = struct {
         if (self.tiny_hash.len != 0) allocator.free(self.tiny_hash);
         if (self.banks.len != 0) allocator.free(self.banks);
         if (self.free_slot_idx.len != 0) allocator.free(self.free_slot_idx);
+        if (self.forest.len != 0) allocator.free(self.forest);
         self.buckets = &.{};
         self.num = &.{};
         self.tags = &.{};
@@ -252,6 +312,7 @@ pub const Hasher = struct {
         self.tiny_hash = &.{};
         self.banks = &.{};
         self.free_slot_idx = &.{};
+        self.forest = &.{};
         self.* = undefined;
     }
 
@@ -260,14 +321,17 @@ pub const Hasher = struct {
     pub fn hashTypeLength(self: *const Hasher) usize {
         return switch (self.spec.kind) {
             .h4, .h54 => 8,
-            .h5, .h40, .h41, .h42, .h58 => 4,
+            .h5, .h40, .h41, .h42, .h58, .h10 => 4,
             .h6, .h68 => 8,
         };
     }
 
     /// The reference's `StoreLookahead`: how many bytes a store reads.
     pub fn storeLookahead(self: *const Hasher) usize {
-        return self.hashTypeLength();
+        return switch (self.spec.kind) {
+            .h10 => 128,
+            else => self.hashTypeLength(),
+        };
     }
 
     /// The reference's `PrepareDistanceCache`: fill entries 4..16 with the
@@ -293,9 +357,14 @@ pub const Hasher = struct {
         }
     }
 
-    /// The reference's `StitchToPreviousBlock`: the three bytes before the
-    /// new block can only be hashed now that their lookahead exists.
+    /// The reference's `StitchToPreviousBlock`: the bytes before the new
+    /// block can only be hashed now that their lookahead exists (three at
+    /// q4-q9, 127 at H10).
     pub fn stitch(self: *Hasher, window: Window, position: usize, num_bytes: usize) void {
+        if (self.spec.kind == .h10) {
+            self.stitchH10(window, position, num_bytes);
+            return;
+        }
         if (num_bytes >= self.hashTypeLength() - 1 and position >= 3) {
             self.store(window, position - 3);
             self.store(window, position - 2);
@@ -303,10 +372,39 @@ pub const Hasher = struct {
         }
     }
 
+    fn stitchH10(self: *Hasher, window: Window, position: usize, num_bytes: usize) void {
+        if (num_bytes >= 3 and position >= 128) {
+            // Store the last 127 positions, which need both blocks' bytes.
+            const i_start = position - 127;
+            const i_end = @min(position, i_start + num_bytes);
+            var i = i_start;
+            while (i < i_end) : (i += 1) {
+                const max_backward = self.window_mask - @max(15, position - i);
+                _ = self.storeAndFindMatches(window, i, 128, max_backward, null, null);
+            }
+        }
+    }
+
     /// The reference's `StoreRange`.
     pub fn storeRange(self: *Hasher, window: Window, start: usize, end: usize) void {
+        if (self.spec.kind == .h10) {
+            self.storeRangeH10(window, start, end);
+            return;
+        }
         var i = start;
         while (i < end) : (i += 1) self.store(window, i);
+    }
+
+    /// H10's `StoreRange`: full stores for the last 63 positions, and every
+    /// eighth position before that once the range reaches 512.
+    fn storeRangeH10(self: *Hasher, window: Window, ix_start: usize, ix_end: usize) void {
+        var i = ix_start;
+        var j = ix_start;
+        if (ix_start + 63 <= ix_end) i = ix_end - 63;
+        if (ix_start + 512 <= i) {
+            while (j < i) : (j += 8) self.store(window, j);
+        }
+        while (i < ix_end) : (i += 1) self.store(window, i);
     }
 
     /// The reference's `Store` for the resolved hasher.
@@ -354,6 +452,16 @@ pub const Hasher = struct {
                 self.storeTagged(key, tag, position);
             },
             .h40, .h41, .h42 => self.storeForgetful(window, position),
+            .h10 => {
+                _ = self.storeAndFindMatches(
+                    window,
+                    position,
+                    128,
+                    self.window_mask - 15,
+                    null,
+                    null,
+                );
+            },
         }
     }
 
@@ -382,6 +490,160 @@ pub const Hasher = struct {
         slot.next = self.head[key];
         self.addr[key] = @truncate(position);
         self.head[key] = @truncate(slot_index);
+    }
+
+    /// The reference's H10 `StoreAndFindMatches`: hash four bytes, walk the
+    /// bucket's binary tree (at most 64 nodes), record strictly increasing
+    /// match lengths, and re-root the tree at `cur_ix` when a full 128-byte
+    /// sequence is available. Returns the number of matches written into
+    /// `matches` (which starts at the first free slot).
+    fn storeAndFindMatches(
+        self: *Hasher,
+        window: Window,
+        cur_ix: usize,
+        max_length: usize,
+        max_backward: usize,
+        best_len: ?*usize,
+        matches: ?[]BackwardMatch,
+    ) usize {
+        assert(self.spec.kind == .h10);
+        const forest = self.forest;
+        const window_mask = self.window_mask;
+        const invalid = self.invalid_pos;
+        const max_comp_len = @min(max_length, 128);
+        const should_reroot_tree = max_length >= 128;
+        const hash = window.load32(cur_ix) *% hash_mul32;
+        const key: usize = hash >> (32 - 17);
+        var prev_ix: usize = self.buckets[key];
+        var node_left: usize = 2 * (cur_ix & window_mask);
+        var node_right: usize = 2 * (cur_ix & window_mask) + 1;
+        var best_len_left: usize = 0;
+        var best_len_right: usize = 0;
+        var depth_remaining: usize = 64;
+        var count: usize = 0;
+        if (should_reroot_tree) self.buckets[key] = @truncate(cur_ix);
+        while (true) {
+            const backward = cur_ix -% prev_ix;
+            if (backward == 0 or backward > max_backward or depth_remaining == 0) {
+                if (should_reroot_tree) {
+                    forest[node_left] = invalid;
+                    forest[node_right] = invalid;
+                }
+                break;
+            }
+            const cur_len = @min(best_len_left, best_len_right);
+            const extension = findMatchLength(
+                window,
+                prev_ix + cur_len,
+                cur_ix + cur_len,
+                max_length - cur_len,
+            );
+            const len = cur_len + extension;
+            if (matches) |m| {
+                if (len > best_len.?.*) {
+                    best_len.?.* = len;
+                    m[count] = BackwardMatch.initWindow(backward, len);
+                    count += 1;
+                }
+            }
+            if (len >= max_comp_len) {
+                if (should_reroot_tree) {
+                    forest[node_left] = forest[2 * (prev_ix & window_mask)];
+                    forest[node_right] = forest[2 * (prev_ix & window_mask) + 1];
+                }
+                break;
+            }
+            if (window.get(cur_ix + len) > window.get(prev_ix + len)) {
+                best_len_left = len;
+                if (should_reroot_tree) forest[node_left] = @truncate(prev_ix);
+                node_left = 2 * (prev_ix & window_mask) + 1;
+                prev_ix = forest[node_left];
+            } else {
+                best_len_right = len;
+                if (should_reroot_tree) forest[node_right] = @truncate(prev_ix);
+                node_right = 2 * (prev_ix & window_mask);
+                prev_ix = forest[node_right];
+            }
+            depth_remaining -= 1;
+        }
+        return count;
+    }
+
+    /// The reference's H10 `FindAllMatches`: the short two-byte scan, the
+    /// binary-tree walk, then the full static-dictionary LUT. Returns the
+    /// number of matches written into `matches` (sorted by strictly
+    /// increasing length and non-strictly increasing distance).
+    pub fn findAllMatches(
+        self: *Hasher,
+        window: Window,
+        cur_ix: usize,
+        max_length: usize,
+        max_backward: usize,
+        dictionary_distance: usize,
+        max_distance: usize,
+        quality: u4,
+        matches: []BackwardMatch,
+    ) usize {
+        assert(matches.len >= 128);
+        const short_match_max_backward: usize = if (quality != 11) 16 else 64;
+        var best_len: usize = 1;
+        const stop: usize = if (cur_ix < short_match_max_backward)
+            0
+        else
+            cur_ix - short_match_max_backward;
+        var n: usize = 0;
+        if (cur_ix != 0) {
+            var i = cur_ix - 1;
+            while (i > stop and best_len <= 2) : (i -= 1) {
+                const backward = cur_ix - i;
+                if (backward > max_backward) break;
+                if (window.get(cur_ix) != window.get(i) or
+                    window.get(cur_ix + 1) != window.get(i + 1)) continue;
+                const len = findMatchLength(window, i, cur_ix, max_length);
+                if (len > best_len) {
+                    best_len = len;
+                    matches[n] = BackwardMatch.initWindow(backward, len);
+                    n += 1;
+                }
+            }
+        }
+        if (best_len < max_length) {
+            n += self.storeAndFindMatches(
+                window,
+                cur_ix,
+                max_length,
+                max_backward,
+                &best_len,
+                matches[n..],
+            );
+        }
+        var dict_matches: [dict_lut.max_match_len + 1]u32 = @splat(dict_lut.invalid_match);
+        const minlen = @max(4, best_len + 1);
+        if (dict_lut.findAllStaticDictionaryMatches(
+            window,
+            cur_ix,
+            minlen,
+            max_length,
+            &dict_matches,
+        )) {
+            const maxlen = @min(dict_lut.max_match_len, max_length);
+            var l = minlen;
+            while (l <= maxlen) : (l += 1) {
+                const dict_id = dict_matches[l];
+                if (dict_id < dict_lut.invalid_match) {
+                    const distance = dictionary_distance + (dict_id >> 5) + 1;
+                    if (distance <= max_distance) {
+                        matches[n] = BackwardMatch.initDictionary(
+                            distance,
+                            l,
+                            dict_id & 31,
+                        );
+                        n += 1;
+                    }
+                }
+            }
+        }
+        return n;
     }
 
     /// The reference's `FindLongestMatch` for the resolved hasher. Updates
@@ -480,6 +742,7 @@ pub const Hasher = struct {
                 max_distance,
                 out,
             ),
+            .h10 => unreachable,
         }
     }
 
@@ -857,7 +1120,7 @@ test "the q4 hasher finds a copy and leaves the distance at the match" {
         .bucket_bits = 17,
         .block_bits = 0,
         .num_last_distances = 0,
-    }, 4);
+    }, 4, 16, null);
     defer hasher.deinit();
     const window: Window = .{
         .bytes = text,

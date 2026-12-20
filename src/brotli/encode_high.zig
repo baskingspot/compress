@@ -28,9 +28,15 @@ const dict = @import("encode_dict.zig");
 const hasher_mod = @import("encode_hasher.zig");
 const Hasher = hasher_mod.Hasher;
 const Window = hasher_mod.Window;
+const hq_blocks = @import("encode_hq_blocks.zig");
 const match = @import("encode_match.zig");
 const math = @import("encode_math.zig");
 const params = @import("encode_params.zig");
+const zopfli = @import("encode_zopfli.zig");
+
+/// The high-quality driver's errors: the emission's names plus the q10/q11
+/// working-allocation failure.
+pub const HighError = EmitError || error{OutOfMemory};
 
 /// The reference's `BROTLI_MAX_DISTANCE` at NPOSTFIX 0, NDIRECT 0.
 const max_dictionary_distance = 0x3FFFFFC;
@@ -53,6 +59,7 @@ pub const HighState = struct {
     commands: match.Commands,
     split_buffers: blocks.Buffers,
     store_scratch: bitstream.StoreScratch,
+    hq_scratch: ?bitstream.HqStoreScratch,
     writer: BitWriter,
     dist_cache: [16]i32,
     saved_dist_cache: [4]i32,
@@ -93,6 +100,7 @@ pub const HighState = struct {
             .commands = undefined,
             .split_buffers = undefined,
             .store_scratch = undefined,
+            .hq_scratch = null,
             .writer = writer,
             .dist_cache = @splat(0),
             .saved_dist_cache = .{ 4, 11, 15, 16 },
@@ -112,15 +120,23 @@ pub const HighState = struct {
         var has_commands = false;
         var has_buffers = false;
         var has_scratch = false;
+        var has_hq = false;
         errdefer {
+            if (has_hq) {
+                if (self.hq_scratch) |*s| s.deinit(allocator);
+            }
             if (has_scratch) self.store_scratch.deinit(allocator);
             if (has_buffers) self.split_buffers.deinit(allocator);
             if (has_commands) allocator.free(self.commands_buf);
             if (has_hasher) self.hasher.deinit();
             if (self.ring.len != 0) allocator.free(self.ring);
         }
+        const one_shot_input: ?usize = switch (mode) {
+            .flat => |source| if (source.len <= input_block) source.len else null,
+            .ring => null,
+        };
         const spec = params.chooseHasher(quality, lgwin, size_hint);
-        self.hasher = try Hasher.init(allocator, spec, quality);
+        self.hasher = try Hasher.init(allocator, spec, quality, lgwin, one_shot_input);
         has_hasher = true;
         self.commands_buf = try allocator.alloc(match.Command, max_commands);
         has_commands = true;
@@ -129,6 +145,10 @@ pub const HighState = struct {
         has_buffers = true;
         self.store_scratch = try bitstream.StoreScratch.init(allocator);
         has_scratch = true;
+        if (quality >= 10) {
+            self.hq_scratch = try bitstream.HqStoreScratch.init(allocator);
+            has_hq = true;
+        }
         switch (mode) {
             .flat => |source| {
                 self.window = .{
@@ -156,6 +176,7 @@ pub const HighState = struct {
     /// Release every allocation.
     pub fn deinit(self: *HighState) void {
         const allocator = self.allocator;
+        if (self.hq_scratch) |*s| s.deinit(allocator);
         self.store_scratch.deinit(allocator);
         self.split_buffers.deinit(allocator);
         allocator.free(self.commands_buf);
@@ -186,7 +207,7 @@ pub const HighState = struct {
     /// Feed `len` bytes now visible at `input_pos` and run `EncodeData` when
     /// a full input block arrived, the caller forced a flush, or this is the
     /// stream end.
-    pub fn feed(self: *HighState, len: usize, is_last: bool, force_flush: bool) EmitError!void {
+    pub fn feed(self: *HighState, len: usize, is_last: bool, force_flush: bool) HighError!void {
         self.input_pos += len;
         self.window.block_end = self.input_pos;
         if (is_last or force_flush or self.remainingInputBlock() == 0) {
@@ -196,7 +217,7 @@ pub const HighState = struct {
 
     /// The one-shot's CLI-file-form chunk walk (the 512-KiB read loop's EOF
     /// corner, like the q0-q3 driver).
-    pub fn run(self: *HighState, total: usize) EmitError!void {
+    pub fn run(self: *HighState, total: usize) HighError!void {
         const cli_read_buffer = 1 << 19;
         const final_chunk_is_last = total == 0 or total % cli_read_buffer != 0;
         var pos: usize = 0;
@@ -212,7 +233,7 @@ pub const HighState = struct {
     }
 
     /// The reference's `EncodeData`.
-    fn encodeData(self: *HighState, is_last: bool, force_flush: bool) EmitError!void {
+    fn encodeData(self: *HighState, is_last: bool, force_flush: bool) HighError!void {
         const bytes = self.input_pos - self.last_processed_pos;
         if (bytes == 0 and self.input_pos == 0) {
             if (is_last) try self.emitEmpty();
@@ -225,7 +246,11 @@ pub const HighState = struct {
             if (self.commands.len != 0 and self.commands.last_insert_len == 0) {
                 self.extendLastCommand(&remaining, &position);
             }
-            self.findReferences(position, remaining);
+            if (self.quality >= 10) {
+                try self.findOptimalReferences(position, remaining);
+            } else {
+                self.findReferences(position, remaining);
+            }
         }
         const max_length = self.max_metablock_size;
         const max_literals = max_length / 8;
@@ -461,6 +486,46 @@ pub const HighState = struct {
         self.commands.last_insert_len = insert_length;
     }
 
+    /// The reference's `BrotliCreateZopfliBackwardReferences` (q10) and
+    /// `BrotliCreateHqZopfliBackwardReferences` (q11): the optimal-parse
+    /// pass over this input block, appending its commands.
+    fn findOptimalReferences(
+        self: *HighState,
+        position: usize,
+        num_bytes: usize,
+    ) error{OutOfMemory}!void {
+        const commands_remaining = self.commands.buffer[self.commands.len..];
+        const count = if (self.quality == 10)
+            try zopfli.createZopfliBackwardReferences(
+                self.allocator,
+                num_bytes,
+                position,
+                self.window,
+                self.quality,
+                self.lgwin,
+                &self.dist_cache,
+                &self.hasher,
+                commands_remaining,
+                &self.commands.last_insert_len,
+                &self.commands.literals,
+            )
+        else
+            try zopfli.createHqZopfliBackwardReferences(
+                self.allocator,
+                num_bytes,
+                position,
+                self.window,
+                self.quality,
+                self.lgwin,
+                &self.dist_cache,
+                &self.hasher,
+                commands_remaining,
+                &self.commands.last_insert_len,
+                &self.commands.literals,
+            );
+        self.commands.len += count;
+    }
+
     /// The reference's `ShouldCompress`.
     fn shouldCompress(self: *HighState, bytes: usize) bool {
         if (bytes <= 2) return false;
@@ -488,7 +553,7 @@ pub const HighState = struct {
     /// The reference's `WriteMetaBlockInternal` at q4-q9: the stored form
     /// when it does not pay, otherwise the greedy split, histogram
     /// optimization, and `BrotliStoreMetaBlock`, sized before it is written.
-    fn writeMetaBlock(self: *HighState, bytes: usize, is_last: bool) EmitError!void {
+    fn writeMetaBlock(self: *HighState, bytes: usize, is_last: bool) HighError!void {
         if (bytes == 0) {
             try self.writer.writeBits(3, 2);
             try self.writer.byteAlign();
@@ -497,6 +562,10 @@ pub const HighState = struct {
         if (!self.shouldCompress(bytes)) {
             self.dist_cache[0..4].* = self.saved_dist_cache;
             try self.emitChecked(bytes, is_last, storeUncompressed);
+            return;
+        }
+        if (self.quality >= 10) {
+            try self.writeCompressedHq(bytes, is_last);
             return;
         }
         const decision = context.decideOverLiteralContextModeling(
@@ -533,6 +602,69 @@ pub const HighState = struct {
             if (compressed_bytes > room) return error.BufferTooSmall;
         }
         try self.storeCompressed(split, bytes, is_last);
+    }
+
+    /// The reference's q10/q11 `WriteMetaBlockInternal` compressed branch:
+    /// build the HQ split/clusters, optimize the histograms, size the
+    /// emission, and roll back to the uncompressed form when it does not pay.
+    fn writeCompressedHq(self: *HighState, bytes: usize, is_last: bool) HighError!void {
+        const allocator = self.allocator;
+        const ctx_mode = context.chooseContextMode(
+            self.quality,
+            self.window,
+            self.last_flush_pos,
+            bytes,
+        );
+        var mb = try hq_blocks.buildMetaBlock(
+            allocator,
+            self.window,
+            self.last_flush_pos,
+            self.prev_byte,
+            self.prev_byte2,
+            self.commands.buffer[0..self.commands.len],
+            ctx_mode,
+            params.default_distance_params,
+            self.quality,
+        );
+        defer mb.deinit(allocator);
+        const mark = self.writer.mark();
+        const sink = self.writer.sink;
+        self.writer.sink = .{ .count = {} };
+        try self.storeCompressedHq(mb, bytes, is_last);
+        const compressed_bits = self.writer.bit_pos - mark.bit_pos;
+        self.writer.restore(mark);
+        self.writer.sink = sink;
+        const compressed_bytes = (mark.bit_pos % 8 + compressed_bits) / 8;
+        if (bytes + 4 < compressed_bytes) {
+            self.dist_cache[0..4].* = self.saved_dist_cache;
+            try self.emitChecked(bytes, is_last, storeUncompressed);
+            return;
+        }
+        if (sink.room(mark.written)) |room| {
+            if (compressed_bytes > room) return error.BufferTooSmall;
+        }
+        try self.storeCompressedHq(mb, bytes, is_last);
+    }
+
+    fn storeCompressedHq(
+        self: *HighState,
+        mb: hq_blocks.MetaBlockSplitHq,
+        bytes: usize,
+        is_last: bool,
+    ) EmitError!void {
+        try bitstream.storeMetaBlockHq(
+            self.window,
+            self.last_flush_pos,
+            bytes,
+            self.prev_byte,
+            self.prev_byte2,
+            is_last,
+            mb.literal_context_mode,
+            self.commands.buffer[0..self.commands.len],
+            mb,
+            &self.hq_scratch.?,
+            &self.writer,
+        );
     }
 
     /// Emit one form only when the target has room: count, then write.

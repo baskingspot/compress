@@ -5,10 +5,10 @@
 //! command stream (`command.zig`), and the static dictionary with its word
 //! transforms (`dictionary.zig`) — with `decode.zig` completing the one-shot
 //! `decompress` and `Reader.zig` the streaming form over `std.Io`; and the
-//! encoder at the reference's `q0` through `q9` classes (`encode*.zig` and
+//! encoder at the reference's `q0` through `q11` classes (`encode*.zig` and
 //! `Writer.zig`). Imports only `std` and `fastmem`; the decoder and the
-//! `q0`-`q3` encoders allocate nothing, and the `q4`-`q9` encoders allocate
-//! their setup state from `encode.Options.allocator`.
+//! `q0`-`q3` encoders allocate nothing, and the `q4`-`q11` encoders allocate
+//! their working state from `encode.Options.allocator`.
 //!
 //! Format: docs/specs/rfc7932-brotli.txt. API: README.md.
 
@@ -27,12 +27,12 @@ const huffman = @import("huffman.zig");
 /// `DecompressError`.
 pub const decode = @import("decode.zig");
 /// One-shot compression: `compress`, `maxCompressedLength`, the encoder's
-/// `Options` and `Level` (qualities 0..9).
+/// `Options` and `Level` (qualities 0..11).
 pub const encode = @import("encode.zig");
 /// Streaming decompression: `Reader`, its `Buffer`, and `streamAll`.
 pub const Reader = @import("Reader.zig");
 /// Streaming compression: `Writer`, its `Buffer`, and `streamAll` — the
-/// encoder's qualities 0..9 over an `Io.Writer`.
+/// encoder's qualities 0..11 over an `Io.Writer`.
 pub const Writer = @import("Writer.zig");
 
 test {
@@ -46,8 +46,11 @@ test {
     _ = @import("encode_blocks.zig");
     _ = @import("encode_context.zig");
     _ = @import("encode_dict.zig");
+    _ = @import("encode_dict_lut.zig");
     _ = @import("encode_hasher.zig");
     _ = @import("encode_high.zig");
+    _ = @import("encode_hq_blocks.zig");
+    _ = @import("encode_zopfli.zig");
     _ = @import("encode_fragment.zig");
     _ = @import("encode_fragment_common.zig");
     _ = @import("encode_fragment_two_pass.zig");

@@ -176,7 +176,7 @@ pub fn init(
     const mode: match.Mode = switch (options.level) {
         .@"0", .@"1" => .q3,
         .@"2" => .q2,
-        .@"3", .@"4", .@"5", .@"6", .@"7", .@"8", .@"9" => .q3,
+        .@"3", .@"4", .@"5", .@"6", .@"7", .@"8", .@"9", .@"10", .@"11" => .q3,
     };
     const arena: *fragment_common.FragmentArena = @ptrCast(@alignCast(&buffer.scratch));
     const command_bytes: [*]u8 = @ptrCast(&buffer.commands);
@@ -321,14 +321,14 @@ fn process(self: *Writer, len: usize, is_last: bool, force_flush: bool) Io.Write
             return self.processFragment(self.staging[0..len], is_last);
         },
         .@"2", .@"3" => {},
-        .@"4", .@"5", .@"6", .@"7", .@"8", .@"9" => {
+        .@"4", .@"5", .@"6", .@"7", .@"8", .@"9", .@"10", .@"11" => {
             const high = self.high.?;
             if (!self.started) {
                 encode.storeWindowBits(&high.writer, self.lgwin) catch |err| return emitError(err);
                 self.started = true;
             }
             if (len != 0) high.copyChunk(self.staging[0..len]);
-            high.feed(len, is_last, force_flush) catch |err| return emitError(err);
+            high.feed(len, is_last, force_flush) catch |err| return highError(err);
             high.writer.sink.stream.flush() catch |err| return emitError(err);
             return;
         },
@@ -415,6 +415,17 @@ fn emitError(err: encode.EmitError) Io.Writer.Error {
     };
 }
 
+/// The high-quality driver's errors at the `Io.Writer` surface: the stream
+/// sink cannot cap, and an allocation failure has no name in the writer's
+/// error set, so it fails the writer the same way an output error does.
+fn highError(err: encode_high.HighError) Io.Writer.Error {
+    return switch (err) {
+        error.WriteFailed => error.WriteFailed,
+        error.BufferTooSmall => unreachable,
+        error.OutOfMemory => error.WriteFailed,
+    };
+}
+
 /// Copy at most the staging block's remaining space from the front of
 /// `bytes`, returning the bytes taken.
 fn accept(w: *Io.Writer, bytes: []const u8) usize {
@@ -491,8 +502,9 @@ test "round trip: the README's shapes through a Writer" {
 test "round trip: every implemented level through a Writer" {
     const text = repeat.repeatString("the quick brown fox jumps over the lazy dog. ", 200);
     const levels = [_]encode.Level{
-        .@"0", .@"1", .@"2", .@"3", .@"4",
-        .@"5", .@"6", .@"7", .@"8", .@"9",
+        .@"0",  .@"1",  .@"2", .@"3", .@"4",
+        .@"5",  .@"6",  .@"7", .@"8", .@"9",
+        .@"10", .@"11",
     };
     for (levels) |level| {
         try roundTripLevel(22, "", level);
@@ -503,27 +515,56 @@ test "round trip: every implemented level through a Writer" {
     }
 }
 
-test "q4 Writer.init allocation failures return OutOfMemory and free everything" {
+test "q4-q11 Writer.init allocation failures return OutOfMemory and free everything" {
     const gpa = testing.allocator;
     const buffer = try gpa.create(Buffer(16));
     defer gpa.destroy(buffer);
     var sink: Io.Writer.Allocating = .init(gpa);
     defer sink.deinit();
-    for (0..40) |fail_index| {
+    for ([_]encode.Level{ .@"5", .@"10", .@"11" }) |level| {
+        for (0..48) |fail_index| {
+            var failing: testing.FailingAllocator = .init(
+                gpa,
+                .{ .fail_index = fail_index },
+            );
+            const result = Writer.init(16, &sink.writer, buffer, .{
+                .level = level,
+                .allocator = failing.allocator(),
+            });
+            if (result) |w| {
+                var writer = w;
+                writer.deinit();
+            } else |err| {
+                try testing.expectEqual(error.OutOfMemory, err);
+            }
+            try testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
+        }
+    }
+    // A working-buffer allocation failure during a q11 write surfaces as
+    // WriteFailed (the Io.Writer error set has no OOM) and leaves no leak.
+    for (0..80) |fail_index| {
         var failing: testing.FailingAllocator = .init(
             gpa,
             .{ .fail_index = fail_index },
         );
-        const result = Writer.init(16, &sink.writer, buffer, .{
-            .level = .@"5",
+        var w: Writer = Writer.init(16, &sink.writer, buffer, .{
+            .level = .@"11",
             .allocator = failing.allocator(),
-        });
-        if (result) |w| {
-            var writer = w;
-            writer.deinit();
-        } else |err| {
+        }) catch |err| {
             try testing.expectEqual(error.OutOfMemory, err);
+            try testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
+            continue;
+        };
+        const text = repeat.repeatString("the quick brown fox jumps over the lazy dog. ", 200);
+        const outcome = w.writer.writeAll(text);
+        if (outcome) |_| {
+            w.finish() catch |err| {
+                try testing.expectEqual(error.WriteFailed, err);
+            };
+        } else |err| {
+            try testing.expectEqual(error.WriteFailed, err);
         }
+        w.deinit();
         try testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
     }
 }
@@ -533,7 +574,7 @@ test "q4-q9 Writer.init needs an allocator and deinit frees an abandoned writer"
     defer gpa.destroy(buffer);
     var sink: Io.Writer.Allocating = .init(gpa);
     defer sink.deinit();
-    for ([_]encode.Level{ .@"4", .@"5", .@"6", .@"7", .@"8", .@"9" }) |level| {
+    for ([_]encode.Level{ .@"4", .@"5", .@"6", .@"7", .@"8", .@"9", .@"10", .@"11" }) |level| {
         try testing.expectError(
             error.AllocatorRequired,
             Writer.init(16, &sink.writer, buffer, .{ .level = level }),
