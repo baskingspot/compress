@@ -62,7 +62,10 @@ comptime {
 /// The reference's `Hash14`: the top 14 bits of the little-endian four-byte
 /// prefix times `kHashMul32`.
 fn hash14(bytes: []const u8, mask: usize, position: usize) u32 {
-    const word = common.readInt(u32, bytes[position & mask ..][0..4]);
+    const word = @as(u32, bytes[position & mask]) |
+        (@as(u32, bytes[(position + 1) & mask]) << 8) |
+        (@as(u32, bytes[(position + 2) & mask]) << 16) |
+        (@as(u32, bytes[(position + 3) & mask]) << 24);
     return (word *% 0x1E35A7BD) >> (32 - 14);
 }
 
@@ -117,11 +120,12 @@ const dictionary_offsets: [25]u32 = blk: {
     break :blk offsets;
 };
 
-/// The reference's `SearchInStaticDictionary` in its shallow form (one
-/// bucket per `Hash14`, the `len >= 8` bucket), called by `H2` when no
-/// window match improved the score. Updates `out` and the throttle counters
-/// exactly as the reference does.
-pub fn searchShallow(
+/// The reference's `SearchInStaticDictionary`: `shallow` selects the
+/// quickly hashers' one-bucket lookup (`H2`/`H4`), `false` the chain
+/// hashers' two-bucket lookup (`H5`/`H6`/`H58`/`H68`/`H40`/`H41`/`H42`).
+/// Updates `out` and the throttle counters exactly as the reference does.
+pub fn search(
+    shallow: bool,
     bytes: []const u8,
     mask: usize,
     position: usize,
@@ -132,25 +136,42 @@ pub fn searchShallow(
     out: *SearchResult,
 ) void {
     if (counters.matches < (counters.lookups >> 7)) return;
-    const key = hash14(bytes, mask, position) << 1;
-    counters.lookups += 1;
-    const key_index: usize = key;
-    const len = table_blob[generated.lengths_offset + key_index];
-    if (len == 0) return;
-    const word_off = generated.words_offset + key_index * 2;
-    const word_idx = common.readInt(u16, table_blob[word_off..][0..2]);
-    const matched = testStaticDictionaryItem(
-        len,
-        word_idx,
-        bytes,
-        mask,
-        position,
-        max_length,
-        max_backward,
-        max_distance,
-        out,
-    );
-    if (matched) counters.matches += 1;
+    var key: usize = @intCast(hash14(bytes, mask, position) << 1);
+    const bucket_count: usize = if (shallow) 1 else 2;
+    for (0..bucket_count) |_| {
+        counters.lookups += 1;
+        const len = table_blob[generated.lengths_offset + key];
+        if (len != 0) {
+            const word_off = generated.words_offset + key * 2;
+            const word_idx = common.readInt(u16, table_blob[word_off..][0..2]);
+            if (testStaticDictionaryItem(
+                len,
+                word_idx,
+                bytes,
+                mask,
+                position,
+                max_length,
+                max_backward,
+                max_distance,
+                out,
+            )) counters.matches += 1;
+        }
+        key += 1;
+    }
+}
+
+/// The shallow call, kept for the q2 hasher.
+pub fn searchShallow(
+    bytes: []const u8,
+    mask: usize,
+    position: usize,
+    max_length: usize,
+    max_backward: usize,
+    max_distance: usize,
+    counters: *Counters,
+    out: *SearchResult,
+) void {
+    search(true, bytes, mask, position, max_length, max_backward, max_distance, counters, out);
 }
 
 // ---------------------------------------------------------------------------

@@ -891,6 +891,140 @@ pub const cli_golden_q3: Stream = .{
     .plain = encodeGoldenPlain(),
 };
 
+pub const cli_golden_q4: Stream = .{
+    .bytes = fixtures.cli_golden_q4_br,
+    .plain = encodeGoldenPlain(),
+};
+
+pub const cli_golden_q5: Stream = .{
+    .bytes = fixtures.cli_golden_q5_br,
+    .plain = encodeGoldenPlain(),
+};
+
+pub const cli_golden_q6: Stream = .{
+    .bytes = fixtures.cli_golden_q6_br,
+    .plain = encodeGoldenPlain(),
+};
+
+pub const cli_golden_q7: Stream = .{
+    .bytes = fixtures.cli_golden_q7_br,
+    .plain = encodeGoldenPlain(),
+};
+
+pub const cli_golden_q8: Stream = .{
+    .bytes = fixtures.cli_golden_q8_br,
+    .plain = encodeGoldenPlain(),
+};
+
+pub const cli_golden_q9: Stream = .{
+    .bytes = fixtures.cli_golden_q9_br,
+    .plain = encodeGoldenPlain(),
+};
+
+/// The 65,536-byte mixed-text anchor over `testdata/cli_golden_anchor64k.in`
+/// (prose, records, lowercase lists, and JSON-ish lines): the splitter and
+/// context-map classes at q4, q5, and q9.
+pub const cli_golden_anchor_plain = @embedFile("testdata/cli_golden_anchor64k.in");
+
+pub const cli_golden_q4_anchor: Stream = .{
+    .bytes = fixtures.cli_golden_q4_anchor_br,
+    .plain = cli_golden_anchor_plain,
+};
+
+pub const cli_golden_q5_anchor: Stream = .{
+    .bytes = fixtures.cli_golden_q5_anchor_br,
+    .plain = cli_golden_anchor_plain,
+};
+
+pub const cli_golden_q9_anchor: Stream = .{
+    .bytes = fixtures.cli_golden_q9_anchor_br,
+    .plain = cli_golden_anchor_plain,
+};
+
+/// The ≥1-MiB generated-prose shape's length (1 MiB + 1, so the size-hint
+/// gate and the large-file hasher branches select at q4-q9).
+pub const big_prose_len = 1_048_577;
+
+/// Fill `buf[0..big_prose_len]` with the deterministic generated prose whose
+/// CLI file-form streams the SHA-256 pins below freeze. The generator is an
+/// LCG over a 20-word vocabulary (the same bytes in `scripts/brotli_oracle.py`
+/// if the oracle adds the row).
+pub fn fillBigProse(buf: []u8) void {
+    assert(buf.len >= big_prose_len);
+    const vocab = [_][]const u8{
+        "the",   "quick", "brown", "fox",     "jumps",  "over",   "lazy",
+        "dog",   "and",   "runs",  "through", "forest", "with",   "bright",
+        "smile", "today", "river", "stone",   "light",  "window",
+    };
+    var x: u32 = 0x9E37_79B9;
+    var pos: usize = 0;
+    while (pos < big_prose_len) {
+        x = x *% 1_664_525 +% 1_013_904_223;
+        const nwords: usize = 5 + @as(usize, (x >> 24) % 8);
+        var j: usize = 0;
+        while (j < nwords) : (j += 1) {
+            x = x *% 1_664_525 +% 1_013_904_223;
+            const word = vocab[(x >> 16) % vocab.len];
+            const take = @min(word.len, big_prose_len - pos);
+            fastmem.copy(u8, buf[pos..][0..take], word[0..take]);
+            pos += take;
+            if (pos >= big_prose_len) break;
+            if (j + 1 < nwords) {
+                buf[pos] = ' ';
+                pos += 1;
+                if (pos >= big_prose_len) break;
+            }
+        }
+        if (pos >= big_prose_len) break;
+        buf[pos] = '.';
+        pos += 1;
+        if (pos >= big_prose_len) break;
+        buf[pos] = '\n';
+        pos += 1;
+    }
+}
+
+/// The pinned CLI file-form stream lengths and SHA-256 digests over the
+/// generated ≥1-MiB prose at q4-q9 (the H54/H68/H6 branches).
+pub const BigProsePin = struct {
+    level: u8,
+    stream_len: usize,
+    sha256_hex: *const [64]u8,
+};
+
+pub const big_prose_pins = [_]BigProsePin{
+    .{
+        .level = 4,
+        .stream_len = 218145,
+        .sha256_hex = "a878d648bf19786c07208f5e9ebb7856f59183d5a0fa23f8f3749f72468a4651",
+    },
+    .{
+        .level = 5,
+        .stream_len = 217151,
+        .sha256_hex = "7d82dbd50fcee5ae09d9f40f6b9732b06fbeb23dff86e9856811af55d06b4723",
+    },
+    .{
+        .level = 6,
+        .stream_len = 204594,
+        .sha256_hex = "ca109064841278e0bf5eaf8466c8bb5bcb7a703b4659f36f5a6e73a6388e7537",
+    },
+    .{
+        .level = 7,
+        .stream_len = 195260,
+        .sha256_hex = "8bafe7d5217241416dce1a91455a5fe27e4dd85f64cbfa2f8ea346f417304d8b",
+    },
+    .{
+        .level = 8,
+        .stream_len = 190009,
+        .sha256_hex = "ac38fd318af79317ef43de1badaf78779eb98442ea873571cb61603dfc4d9d09",
+    },
+    .{
+        .level = 9,
+        .stream_len = 185245,
+        .sha256_hex = "f9adb6df63dbd79cdd555623689e91b39a9d1cf14ce3febed2ba794240854801",
+    },
+};
+
 /// The q2 >128-command (fresh fast-tree) anchor: the CLI's file-form output
 /// over `testdata/cli_golden_records.in` (200 `id=NNNN,name=userNN` lines,
 /// 4,000 bytes).

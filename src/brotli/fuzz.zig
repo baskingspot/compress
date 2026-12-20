@@ -1290,23 +1290,47 @@ fn expectEncodeRoundTrip(input: []const u8, stream: []const u8) !void {
     try sentinel.expect(&plain, decoded);
 }
 
+/// A Smith-chosen implemented encoder level: q0-q9. The setup allocator is
+/// `testing.allocator` for q4-q9, so a leak or double free in the setup
+/// state fails the run; the input stays within one input block, so the
+/// setup memory is bounded (at most the small-window hasher tables).
+fn pickLevel(smith: *Smith) encode.Level {
+    return switch (rangeAtMost(smith, 0, 9)) {
+        0 => .@"0",
+        1 => .@"1",
+        2 => .@"2",
+        3 => .@"3",
+        4 => .@"4",
+        5 => .@"5",
+        6 => .@"6",
+        7 => .@"7",
+        8 => .@"8",
+        else => .@"9",
+    };
+}
+
 /// The one-shot encoder's round trip.
 ///
-/// The property: `encode.compress` at the default quality writes a stream
-/// that decodes back to exactly its input, whatever the input — the validity
-/// a conformant encoder owes the format — with the guard past the decoded
-/// length untouched, the target's tail past the returned length untouched,
-/// and the result inside `maxCompressedLength`'s bound. The parity half (the
-/// pinned CLI's bytes) is the oracle lane's, not a fuzz property.
+/// The property: `encode.compress` at every implemented quality writes a
+/// stream that decodes back to exactly its input, whatever the input — the
+/// validity a conformant encoder owes the format — with the guard past the
+/// decoded length untouched, the target's tail past the returned length
+/// untouched, and the result inside `maxCompressedLength`'s bound. The
+/// parity half (the pinned CLI's bytes) is the oracle lane's, not a fuzz
+/// property.
 fn fuzzEncode(_: void, smith: *Smith) anyerror!void {
     var source: [encode_source_max]u8 = undefined;
     const input = buildEncodeSource(smith, &source);
+    const level = pickLevel(smith);
 
     var target: [encode_out_max + guard_len]u8 = undefined;
     sentinel.fill(&target);
     const cap = encode.maxCompressedLength(input.len);
     try testing.expect(cap <= encode_out_max);
-    const written = try encode.compress(input, target[0..cap], .{});
+    const written = try encode.compress(input, target[0..cap], .{
+        .level = level,
+        .allocator = if (@backingInt(level) >= 4) testing.allocator else null,
+    });
     try testing.expect(written <= cap);
     try sentinel.expect(&target, written);
     try expectEncodeRoundTrip(input, target[0..written]);
@@ -1322,15 +1346,30 @@ fn fuzzEncode(_: void, smith: *Smith) anyerror!void {
 fn fuzzEncodeStream(storage: *EncodeStorage, smith: *Smith) anyerror!void {
     var source: [encode_source_max]u8 = undefined;
     const input = buildEncodeSource(smith, &source);
+    const level = pickLevel(smith);
+    const high = @backingInt(level) >= 4;
+    const options: encode.Options = .{
+        .level = level,
+        .allocator = if (high) testing.allocator else null,
+    };
 
     var compressed: [encode_out_max + guard_len]u8 = undefined;
     sentinel.fill(&compressed);
     var in: Io.Reader = .fixed(input);
     var out: Io.Writer = .fixed(&compressed);
     switch (rangeAtMost(smith, 0, 2)) {
-        0 => _ = try Writer.streamAll(10, &in, &out, &storage.writer10, .{}),
-        1 => _ = try Writer.streamAll(16, &in, &out, &storage.writer16, .{}),
-        else => _ = try Writer.streamAll(22, &in, &out, &storage.writer22, .{}),
+        0 => _ = try Writer.streamAll(10, &in, &out, &storage.writer10, options),
+        1 => _ = try Writer.streamAll(16, &in, &out, &storage.writer16, options),
+        // q4-q9 at window 22 would allocate the 8-32 MiB chain tables for
+        // every fuzz iteration; the small-window classes cover the same
+        // streaming machinery with bounded setup memory.
+        else => {
+            if (high) {
+                _ = try Writer.streamAll(16, &in, &out, &storage.writer16, options);
+            } else {
+                _ = try Writer.streamAll(22, &in, &out, &storage.writer22, options);
+            }
+        },
     }
     try expectEncodeRoundTrip(input, out.buffered());
 }

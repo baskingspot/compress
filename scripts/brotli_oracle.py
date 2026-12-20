@@ -17,12 +17,15 @@ lane (`stream <file> <wbits>`) pumps the same streams through
 `brotli.Reader.streamAll`, so the ring, the window cap, and the input seams are
 checked against the same references.
 
-Encode: our one-shot at every implemented quality (`q0`..`q3`) is
+Encode: our one-shot at every implemented quality (`q0`..`q9`) is
 byte-identical to the CLI's *file* form (`brotli -q N -c FILE`, the window
 sized to the input, q0/q1's 18-bit floor included), and every stream it
 writes decodes through the CLI, the Go reference, and our own decoder. The
 streaming `Writer`'s streams are valid streams, not byte-pinned ones; they are
-decoded by all three at every implemented quality and window class.
+decoded by all three at every implemented quality and window class. The
+branch matrix covers the small-window hashers (8 KiB and 65,520-byte files),
+64-KiB prose and words, the 390-KiB RFC text, the ≥1-MiB size-hint hashers
+(H54/H68/H6), random and empty inputs, and the 22-size boundary ladder.
 
 Run it with `just brotli-oracle`; brotli comes from the flake (whatever
 nixpkgs ships, 1.2.x, which the version check below admits from 1.2.0 up) and
@@ -42,9 +45,9 @@ root = common.ROOT
 harness = root / "zig-out/bin/brotli-oracle"
 go_oracle = root / "zig-out/bin/brotli-go"
 
-# The qualities this package implements; q4..q11 are refused by the API's
+# The qualities this package implements; q10 and q11 are refused by the API's
 # Level enum and remain decode-only coverage.
-implemented_qualities = ("0", "1", "2", "3")
+implemented_qualities = ("0", "1", "2", "3", "4", "5", "6", "7", "8", "9")
 
 
 def cli(args: list[str], data: bytes) -> subprocess.CompletedProcess[bytes]:
@@ -396,12 +399,49 @@ for desc, data in sweep_inputs:
         assert cli_decode(stream) == data, f"the CLI's decode ({label})"
         go_streams += 1
 
+
+def gen_prose(n: int) -> bytes:
+    """The deterministic generated prose (same LCG as the Zig golden test's
+    >=1 MiB filler; the branch matrix's size-hint inputs)."""
+    vocab = (
+        b"the quick brown fox jumps over lazy dog and runs through forest with "
+        b"bright smile today river stone light window"
+    ).split()
+    x = 0x9E3779B9
+    out = bytearray()
+    while len(out) < n:
+        x = (x * 1664525 + 1013904223) & 0xFFFFFFFF
+        nwords = 5 + ((x >> 24) % 8)
+        for j in range(nwords):
+            x = (x * 1664525 + 1013904223) & 0xFFFFFFFF
+            out += vocab[(x >> 16) % len(vocab)]
+            if j + 1 < nwords:
+                out += b" "
+        out += b".\n"
+    return bytes(out[:n])
+
+
+def gen_words(n: int) -> bytes:
+    """The deterministic generated word list for the 64-KiB word shape."""
+    vocab = (
+        b"alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu "
+        b"nu xi omicron pi rho sigma tau upsilon"
+    ).split()
+    x = 0x12345678
+    out = bytearray()
+    while len(out) < n:
+        x = (x * 1103515245 + 12345) & 0xFFFFFFFF
+        out += vocab[(x >> 16) % len(vocab)]
+        out += b" "
+    return bytes(out[:n])
+
+
 # 9a. The encode direction: the one-shot at every implemented quality is
 #     byte-identical to the CLI's file form — the window sized to the input —
 #     and its stream decodes through the CLI, the Go reference, and our own
 #     decoder. The empty input, the one-byte input, and the window floor are
 #     the pin's own corners: q0/q1 force the header window to at least 18
-#     (`33` empty, `03 00 80 41 03` one byte), q2/q3 keep the automatic window
+#     (`33` empty, `03 00 80 41 03` one byte), q2-q9 keep the automatic window
 #     (`a1 01` empty).
 encode_rows = 0
 encode_windows: set[int] = set()
@@ -410,6 +450,10 @@ encode_inputs = sweep_inputs + [
     ("12-byte file", b"hello world\n"),
     ("8 KiB text file", text),
     ("133 KiB rle file", common.SHAPES["rle"]),
+    ("64 KiB prose file", gen_prose(65536)),
+    ("64 KiB words file", gen_words(65536)),
+    ("65,520-byte max-W16 file", gen_prose(65520)),
+    (">=1 MiB prose file", gen_prose(1048577)),
 ]
 for quality in implemented_qualities:
     for desc, data in encode_inputs:
@@ -426,24 +470,29 @@ for quality in implemented_qualities:
 
 assert our_encode(b"", "0") == b"\x33", "q0 empty is WBITS 18 + empty last"
 assert our_encode(b"", "1") == b"\x33", "q1 empty is WBITS 18 + empty last"
-assert our_encode(b"", "2") == b"\xa1\x01", "q2 empty is WBITS 10 + empty last"
-assert our_encode(b"", "3") == b"\xa1\x01", "q3 empty is WBITS 10 + empty last"
+for quality in implemented_qualities:
+    if quality in ("0", "1"):
+        continue
+    assert our_encode(b"", quality) == b"\xa1\x01", f"q{quality} empty is WBITS 10 + empty last"
 assert our_encode(b"A", "0") == b"\x03\x00\x80\x41\x03", "q0 one-byte pin"
 assert our_encode(b"A", "1") == b"\x03\x00\x80\x41\x03", "q1 one-byte pin"
-assert our_encode(b"A", "2") == b"\x21\x00\x00\x04\x41\x03", "q2 one-byte pin"
-assert our_encode(b"A", "3") == b"\x21\x00\x00\x04\x41\x03", "q3 one-byte pin"
-# The window-by-size mapping is the pin's other half: q2/q3 follow the file
-# form's WBITS ladder; q0/q1 floor it at 18.
 for quality in implemented_qualities:
-    floor = 18 if quality in ("0", "1") else 10
-    assert wbits(our_encode(b"A", quality)) == floor, f"q{quality} tiny file window"
-    assert wbits(our_encode(bytes(1008), quality)) == floor, f"q{quality} 1008 window"
-    if quality in ("2", "3"):
-        assert wbits(our_encode(bytes(1009), quality)) == 11, "1009 needs 11"
-        assert wbits(our_encode(bytes(2048), quality)) == 12, "2048 needs 12"
-    else:
+    if quality in ("0", "1"):
+        continue
+    assert our_encode(b"A", quality) == b"\x21\x00\x00\x04\x41\x03", f"q{quality} one-byte pin"
+# The window-by-size mapping is the pin's other half: every class above q1
+# follows the file form's WBITS ladder; q0/q1 floor it at 18.
+for quality in implemented_qualities:
+    if quality in ("0", "1"):
+        assert wbits(our_encode(b"A", quality)) == 18, f"q{quality} tiny file window"
+        assert wbits(our_encode(bytes(1008), quality)) == 18, f"q{quality} 1008 window"
         assert wbits(our_encode(bytes(1009), quality)) == 18, "q0/q1 floor stays 18"
         assert wbits(our_encode(bytes(262145), quality)) == 19, "q0/q1 auto window rises"
+    else:
+        assert wbits(our_encode(b"A", quality)) == 10, f"q{quality} tiny file window"
+        assert wbits(our_encode(bytes(1008), quality)) == 10, f"q{quality} 1008 window"
+        assert wbits(our_encode(bytes(1009), quality)) == 11, "1009 needs 11"
+        assert wbits(our_encode(bytes(2048), quality)) == 12, "2048 needs 12"
 
 
 def boundary_shape(n: int) -> bytes:
@@ -514,7 +563,7 @@ for quality in implemented_qualities:
 
 # The API's refusal of an unimplemented quality: the harness exits 1 and
 # names it, rather than silently substituting a class.
-for refused in ("4", "11"):
+for refused in ("10", "11"):
     result = common.run_harness(harness, "encode", b"A", refused)
     assert result.returncode != 0, f"quality {refused} must be refused"
     assert b"UnsupportedQuality" in result.stderr, f"quality {refused} refusal text"
@@ -543,10 +592,14 @@ file_ladder = (
     ("1-byte file", b"A"),
     ("12-byte file", b"hello world\n"),
     ("8 KiB text file", text),
+    ("64 KiB prose file", gen_prose(65536)),
+    ("64 KiB words file", gen_words(65536)),
+    ("65,520-byte max-W16 file", gen_prose(65520)),
     ("133 KiB rle file", common.SHAPES["rle"]),
     ("390 KiB RFC file", (root / "docs/specs/rfc7932-brotli.txt").read_bytes()),
+    (">=1 MiB prose file", gen_prose(1048577)),
 )
-file_qualities = ("0", "1", "2", "3", "5", "11")
+file_qualities = implemented_qualities
 file_rows = 0
 file_windows: set[int] = set()
 for desc, data in file_ladder:
@@ -582,15 +635,15 @@ rows = (
     + stream_encode_rows
     + file_rows
 )
-EXPECTED_ROWS = 590
+EXPECTED_ROWS = 1090
 assert rows == EXPECTED_ROWS, f"brotli-oracle: {rows} rows, expected {EXPECTED_ROWS}"
 
 print(
     "brotli-oracle: "
     f"{rows} rows: "
-    f"+ {encode_rows} encode rows (q0..q3 byte-identical to the CLI's file form, "
+    f"+ {encode_rows} encode rows (q0..q9 byte-identical to the CLI's file form, "
     f"WBITS {min(encode_windows)}..{max(encode_windows)}), "
-    f"+ {stream_encode_rows} Writer rows (q0..q3 x windows, decoded by both references), "
+    f"+ {stream_encode_rows} Writer rows (q0..q9 x windows, decoded by both references), "
     f"{swept} CLI streams over {len(sweep_inputs)} inputs x {len(qualities)} qualities, "
     f"+ {streamed} of them through the streaming reader (doubled, too), "
     f"+ {ring_rows} ring rows (Buffer(10..24)), "

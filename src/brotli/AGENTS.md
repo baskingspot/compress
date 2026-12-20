@@ -1,7 +1,7 @@
 # Agent notes: brotli
 
 The brotli codec (RFC 7932): the decoder, and the encoder at the reference's
-`q3` class. `README.md` is the user-facing contract; this
+`q0` through `q9` classes. `README.md` is the user-facing contract; this
 file keeps the decisions, errata, and oracle notes behind it. The research is
 `docs/slop/research/brotli-notes.md` (`brotli-notes.md` below): its `BR1`-`BR41`
 requirement matrix, `T1`-`T9` divergence rows, and `OQ1`-`OQ8` design questions
@@ -649,7 +649,7 @@ one-shot's exact bytes (a test pins that); a caller that flushes mid-stream or
 writes in pieces gets a valid stream with the encoder's own meta-block
 boundaries, which is the README's contract and the zstd precedent.
 
-**`maxCompressedLength` is the q0-q3 classes' shared bound, not §11.1's.**
+**`maxCompressedLength` is the q0-q9 classes' shared bound, not §11.1's.**
 The research's `EQ6` recorded `input_len + 3 * (input_len >> 16) + 5` —
 §11.1's bound for the *trivial* compressor's 64-KiB blocks. The q2/q3 class
 emits 16-KiB-granular meta-blocks and a tree per meta-block, and the q0/q1
@@ -760,6 +760,104 @@ reference's own fast-path rule.
   generated, the 22-size boundary ladder, file-form decode at every
   quality, and `Writer` rows at windows 10/16/22/24) lives in
   `just brotli-oracle` and is pinned by its `EXPECTED_ROWS`.
+
+## The quality ladder (q4-q9)
+
+The `q4`-`q9` slice extends the encoder from the trivial/fast classes to the
+reference's greedy block-splitting architecture, byte-pinned to the CLI's
+file form at every rung. The design decisions:
+
+- **Allocator contract.** `encode.Options` gains
+  `allocator: ?std.mem.Allocator = null`; `q0`-`q3` never allocate and ignore
+  it. `q4`-`q9` allocate all setup state from it at `compress`/`Writer.init`
+  time — the hasher table, the greedy splitter's histogram and block arrays,
+  the per-meta-block emission scratch, and the delayed-command buffer — and
+  free every allocation before returning (`compress`), in `finish` on every
+  return path, or in `Writer.deinit` for a writer abandoned before finish.
+  `encode.compress` and `Writer.init` return
+  `error{ BufferTooSmall, AllocatorRequired, OutOfMemory }` (the writer's
+  `init` and `streamAll` map the two setup errors). `Writer.deinit` is a
+  no-op after `finish` and for `q0`-`q3`; callers must call it when a writer
+  is dropped without finishing. `Writer.Buffer(window_wbits)` keeps its byte
+  layout (q0-q3 unchanged, README figures intact); at `q4`-`q9` it supplies
+  the 16-KiB input staging and the 64-KiB output window, with the ring and
+  tables in the heap setup state. The setup size is dominated by the hasher
+  (`H4` 0.5 MiB, `H54` 4 MiB, `H40`/`H41` 0.5 MiB, `H42` 1.25 MiB, `H58`/`H5`
+  1.3-32 MiB, `H68`/`H6` 2.6-32 MiB, each with its tags where present), the
+  splitter buffers (at most 260 literal histograms x 1 KiB + 257 command
+  histograms x 2.75 KiB + 257 distance histograms x 256 B, about 1.1 MiB),
+  and the command buffer (20 bytes per `maxMetaBlockSize / 8` commands plus a
+  block's worth; about 1.1 MiB on a 64-KiB input, 14.4 MiB on 1.1 MiB at q9,
+  up to about 24 MiB at window 22 and 48 MiB at window 24 for q9). A `Writer`
+  adds its ring (`1 << (1 + max(lgwin, lgblock))` bytes: 8 MiB at the default
+  window, 32 MiB at window 24).
+- **Parameters (`encode_params.zig`).** `q4`-`q9` use the reference's
+  `ComputeLgBlock` (`16` default; at `q9`, when `lgwin > 16`,
+  `min(18, lgwin)`), `MaxMetablockSize = 1 << min(1 + max(lgwin, lgblock), 24)`,
+  and `InputBlockSize = 1 << lgblock`; the one-shot feeds `InputBlockSize`
+  chunks with the CLI's 512-KiB EOF corner and `SIZE_HINT = min(len, 1<<30)`,
+  the `Writer` sets no size hint (valid-stream-only). `ChooseHasher` follows
+  quality.h at v1.2.1 with `BROTLI_MAX_SIMD_QUALITY = 6` (GCC/Clang
+  aarch64/x86_64): q4 `H4`, or `H54` when `size_hint >= 1 MiB`; q5/q6 `H40`
+  for `lgwin <= 16`, else `H68` when `size_hint >= 1 MiB` and `lgwin >= 19`,
+  else `H58`; q7/q8 `H41` / `H6` / `H5`; q9 `H42` / `H6` / `H5`. The hasher
+  is resolved and allocated once at setup; its Q6/q7/q8/q9 chain shape
+  (`block_bits = quality - 1`, `num_last_distances_to_check` 4/10/16) and
+  `LiteralSpreeLengthForSparseSearch` (64 below q9, 512 at q9) are part of
+  the wire.
+- **The greedy path (`encode_high.zig`, `encode_hasher.zig`,
+  `encode_blocks.zig`, `encode_bitstream.zig`).** The matcher loop ports
+  `backward_references_inc.h`: the lazy one-step lookahead (`sr2.len` is
+  `min(sr.len - 1, max_length)` below q5 and `0` at q5+),
+  `PrepareDistanceCache` extended to 16 entries with
+  `BackwardReferencePenaltyUsingLastDistance`, the `H4`/`H54`/`H5`/`H6`/
+  `H40`/`H41`/`H42`/`H58`/`H68` hashers verbatim (including H68's 8-bit tag
+  filter and H58/H68's unwinding uint16 counters, and the chain hashers'
+  `dictionary_start` deep two-bucket dictionary search through
+  `SearchInStaticDictionary` with `shallow = false`), and the sparse-search
+  skip heuristic. The greedy splitter ports `metablock_inc.h` and
+  `ContextBlockSplitter` with the reference's min block sizes and thresholds
+  (literal 512/400.0, command 1024/500.0, distance 512/100.0), its
+  merge-with-last/second-last rules, and `MapStaticContexts`; the emission
+  ports `BrotliStoreMetaBlock` with the block-type calculators, block-length
+  prefix code (`_kBrotliPrefixCodeRanges`), `StoreSymbol`/
+  `StoreSymbolWithContext`, `StoreTrivialContextMap`, `EncodeContextMap`
+  (MTF + zero runs + IMTF), and `BrotliOptimizeHistograms`
+  (`BrotliOptimizeHuffmanCountsForRle` before tree construction). The
+  meta-block merge rule drops the `0x2FFF` symbol budget at q4+: a meta-block
+  flushes only on `max_literals`/`max_commands` (`maxMetaBlockSize / 8`), the
+  next input block not fitting, `is_last`, or a forced flush. The
+  `q4` context mode is UTF8 written as 2 bits per literal block type;
+  context modeling (the static 1/2/3/13-context decision) starts at q5, with
+  the q7 gate enabling the 3-context candidate; `q4`-`q9` never choose SIGNED.
+- **Floating-point order (R1).** Every new double expression keeps the C
+  evaluation order (no fused multiply-add): `ShouldCompress`'s
+  `(bytes * 7.92) * (1.0 / 13.0)`, `EstimateEntropy`,
+  `ChooseContextMap`/`ShouldUseComplexStaticContextMap` thresholds, the
+  splitter's `diff[j] > threshold` comparisons and `diff[1] < diff[0] - 20.0`,
+  and `OptimizeHuffmanCountsForRle`'s 24.8 fixed-point integer arithmetic in
+  C's `size_t`/`uint32_t` widths.
+- **The log2 table quirk.** google/brotli v1.2.1's `fast_log.c` writes its
+  `kBrotliLog2Table` literals with an `f` suffix, so the values compiled into
+  the reference CLI are single-precision logarithms widened to `double`; the
+  port must use those exact widened values (the table in `encode_math.zig`
+  is pinned to them). The earlier exact-double transcription did not flip
+  any q0-q3 oracle row, but the q4+ splitter and context-map entropy
+  comparisons are dense enough that the difference is wire-visible.
+- **C quirks followed.** The `H58`/`H68` tag scan ports the scalar
+  `GetMatchingTagMask` (the reference CLI on aarch64 has no SSE2) with its
+  rotate-by-head and unused-slot mask; `H40`/`H41`/`H42` follow the
+  forgetful-chain `0xCCCCCCCC` address sentinel, capped 16-bit deltas, and
+  shared bank slots; `H5`/`H6` follow the uint16 `num` wrap behavior;
+  `q9`'s 512-byte spree and `lgblock = min(18, lgwin)` are conditional on
+  the same `lgwin`/`quality` checks as `quality.h`.
+- **Fixtures and oracle.** Per-rung compact base64 goldens pin the
+  small-window (`H40`/`H41`/`H42`), 64-KiB (block splitter + context map),
+  and RFC rows, with SHA-256 pins for ≥1-MiB size-hint rows; `just
+  brotli-oracle` adds encode-parity, file-decode, and `Writer` rows for q4-q9
+  over the branch matrix and keeps `EXPECTED_ROWS` pinned. The fuzz targets
+  extend the encode round-trip to every implemented quality with the same
+  sentinel rule.
 
 ## Encoder register findings
 
@@ -957,7 +1055,7 @@ reference's own fast-path rule.
   one-shot against the streaming `Reader` (`fuzzDifferential`: same verdict,
   same named class through `sharedName`, same bytes, `§9.1`'s window cap, and
   T4's exact boundary). The encode side's self-round-trip is `fuzzEncode` and
-  `fuzzEncodeStream`; `just brotli-oracle` is the external half (q0-q3 byte
+  `fuzzEncodeStream`; `just brotli-oracle` is the external half (q0-q9 byte
   parity for the one-shot). The targets:
   `fuzzGoldenCorpus` (every vector at the exact cap, with slack, and one byte
   short, the refusal classes pinned), `fuzzTruncation` (`§10`'s prefix rule,
@@ -1069,7 +1167,7 @@ lane (`-K` as the CLI's opt-in), the metadata lane (`-C`), the window lane
 (`-w 10..24` plus the auto-lgwin measurement), and the dictionary counter (the
 instrumented refuse-mode build).
 
-**Landed (slice 5).** `just brotli-oracle` = `src/brotli/oracle.zig` (the
+**Landed (slice 5; extended through q4-q9).** `just brotli-oracle` = `src/brotli/oracle.zig` (the
 harness: `decode <stream-file> <cap-bytes>` for the one-shot and, since slice
 6, `stream <stream-file> <window-wbits>` for `Reader.streamAll`),
 `scripts/brotli_go/` (the Go reference: `decode <stream-file>`,
@@ -1107,13 +1205,15 @@ harness: `decode <stream-file> <cap-bytes>` for the one-shot and, since slice
 
 **The quality ladder's extension.** The lane now pins `encode` parity for
 every implemented quality q0..q3 over the conformance inputs, the extra seed
-files, the 22-size boundary ladder, and the file-form decode lane (q0-q3 plus
-q5/q11 decode anchors); the Writer rows cover q0..q3 × windows 10/16/22/24
-and the stream contract (decoded by the CLI, Go, and ours). The fixed row
-total is `EXPECTED_ROWS = 590`; the truncation and corruption batteries scale
-with the input files and stream lengths and are reported separately. The
-oracle harness takes the numeric quality on `encode`/`encode-stream` and
-refuses q4..q11 with `UnsupportedQuality`.
+the 22-size boundary ladder, the small-window (≤65,520-byte) and ≥1-MiB
+size-hint inputs, and the file-form decode lane at every implemented quality;
+the Writer rows cover q0..q9 × windows 10/16/22/24 and the stream contract
+(decoded by the CLI, Go, and ours). The fixed row total is
+`EXPECTED_ROWS = 1090`; the truncation and corruption batteries scale with
+the input files and stream lengths and are reported separately. The oracle
+harness takes the numeric quality on `encode`/`encode-stream` and refuses
+q10 and q11 with `UnsupportedQuality`. The brotli harness is built safe so
+the q4-q9 setup allocations do not dominate the lane's runtime.
 
 The corpus row (the 45 reference vectors) is deferred per F8. `just test`
 keeps the committed golden vectors (the CLI-verified ones) in the unit suite,

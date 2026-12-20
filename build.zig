@@ -42,6 +42,15 @@ const fixtures = [_]Fixture{
     .{ .path = "src/brotli/testdata/cli_golden_q2.br.base64" },
     .{ .path = "src/brotli/testdata/cli_golden_q2_records.br.base64" },
     .{ .path = "src/brotli/testdata/cli_golden_q3.br.base64" },
+    .{ .path = "src/brotli/testdata/cli_golden_q4.br.base64" },
+    .{ .path = "src/brotli/testdata/cli_golden_q5.br.base64" },
+    .{ .path = "src/brotli/testdata/cli_golden_q6.br.base64" },
+    .{ .path = "src/brotli/testdata/cli_golden_q7.br.base64" },
+    .{ .path = "src/brotli/testdata/cli_golden_q8.br.base64" },
+    .{ .path = "src/brotli/testdata/cli_golden_q9.br.base64" },
+    .{ .path = "src/brotli/testdata/cli_golden_q4_anchor.br.base64" },
+    .{ .path = "src/brotli/testdata/cli_golden_q5_anchor.br.base64" },
+    .{ .path = "src/brotli/testdata/cli_golden_q9_anchor.br.base64" },
     .{ .path = "src/brotli/testdata/cli_golden_q9_w16.br.base64" },
     .{ .path = "src/flate/testdata/huffman-null-max.golden.base64" },
     .{ .path = "src/flate/testdata/huffman-null-max.in.base64" },
@@ -293,10 +302,14 @@ pub fn build(b: *Build) void {
     }
 
     inline for (oracle_codecs) |name| {
+        // The brotli lane encodes the q4-q9 matrix, whose setup tables reach
+        // 32 MiB; building its harness safe keeps the lane's runtime bounded.
+        const oracle_optimize: std.builtin.OptimizeMode =
+            if (std.mem.eql(u8, name, "brotli")) .safe else optimize;
         const mod = b.createModule(.{
             .root_source_file = b.path(comptimePrint("src/{s}/oracle.zig", .{name})),
             .target = target,
-            .optimize = optimize,
+            .optimize = oracle_optimize,
             .imports = &.{
                 .{ .name = "compress", .module = compress_mod },
             },
