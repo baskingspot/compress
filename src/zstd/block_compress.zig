@@ -73,10 +73,23 @@ pub const hash_table_max = 1 << 15;
 /// 5-11, H23 for level 12), and the lazy chain/btlazy2/btopt binary-tree
 /// widths (level 4's C18, level 12's <= 256-KiB btlazy2 C19; the
 /// <= 16-KiB btopt C15 fits inside).
+///
+/// Levels 16 and up switch the buffer to one shared table pool (a frame runs
+/// one strategy, so no level needs the long and small tables at their
+/// independent maxima at once): `pool_words` is the largest live
+/// `long + small` (or `long + tag` bytes) any runtime level <= `max_level`
+/// touches. Level 15's 64 MiB of tables stays the worst single-level sum
+/// through level 18; level 19's default row (`H22` + `C24` = 80 MiB) is the
+/// first to exceed it. The `long_entries`/`small_entries`/`tag_entries`
+/// maxima still hold per table, and `pool_words` is 0 for the separate-field
+/// layout below level 16.
 pub const TableCapacity = struct {
     long_entries: usize,
     small_entries: usize,
     tag_entries: usize,
+    /// The shared table pool's word count for the pooled layout from level
+    /// 16 on; zero for the separate-field layout below level 16.
+    pool_words: usize,
 };
 
 /// The finder-table capacity for a level capacity (the highest level a
@@ -85,27 +98,94 @@ pub const TableCapacity = struct {
 /// the cumulative maxima: levels 13-15 keep level 12's H23/T23 (row lazy2)
 /// and add their own btlazy2 chain widths (C22, C22, C23), while level 13's
 /// own btopt runs at H19 max and levels 14-15 reach L3 only at W14 (level 13)
-/// or W17/18 (levels 14-15).
+/// or W17/18 (levels 14-15). Levels 16-18 add no live table beyond level
+/// 15's (their btopt/btultra rows top out at H22/C23 and the HC3 table is
+/// separate); level 19's default row adds the 1<<24-entry chain table, and
+/// its pool carries level 15's 1<<24-word sum and level 19's 1<<22 + 1<<24
+/// sum, whichever is larger.
 pub fn tableCapacity(comptime max_level: u8) TableCapacity {
     comptime assert(max_level >= 1);
-    comptime assert(max_level <= 15);
+    comptime assert(max_level <= 19);
     return switch (max_level) {
-        1 => .{ .long_entries = 1 << 15, .small_entries = 0, .tag_entries = 0 },
-        2 => .{ .long_entries = 1 << 16, .small_entries = 1 << 14, .tag_entries = 0 },
+        1 => .{ .long_entries = 1 << 15, .small_entries = 0, .tag_entries = 0, .pool_words = 0 },
+        2 => .{
+            .long_entries = 1 << 16,
+            .small_entries = 1 << 14,
+            .tag_entries = 0,
+            .pool_words = 0,
+        },
         3 => .{
             .long_entries = dfast_compress.long_table_entries_max,
             .small_entries = dfast_compress.small_table_entries_max,
             .tag_entries = 0,
+            .pool_words = 0,
         },
-        4 => .{ .long_entries = 1 << 18, .small_entries = 1 << 18, .tag_entries = 1 << 17 },
-        5, 6 => .{ .long_entries = 1 << 19, .small_entries = 1 << 18, .tag_entries = 1 << 19 },
-        7, 8 => .{ .long_entries = 1 << 20, .small_entries = 1 << 18, .tag_entries = 1 << 20 },
-        9 => .{ .long_entries = 1 << 21, .small_entries = 1 << 18, .tag_entries = 1 << 21 },
-        10, 11 => .{ .long_entries = 1 << 22, .small_entries = 1 << 18, .tag_entries = 1 << 22 },
-        12 => .{ .long_entries = 1 << 23, .small_entries = 1 << 19, .tag_entries = 1 << 23 },
-        13 => .{ .long_entries = 1 << 23, .small_entries = 1 << 22, .tag_entries = 1 << 23 },
-        14 => .{ .long_entries = 1 << 23, .small_entries = 1 << 22, .tag_entries = 1 << 23 },
-        15 => .{ .long_entries = 1 << 23, .small_entries = 1 << 23, .tag_entries = 1 << 23 },
+        4 => .{
+            .long_entries = 1 << 18,
+            .small_entries = 1 << 18,
+            .tag_entries = 1 << 17,
+            .pool_words = 0,
+        },
+        5, 6 => .{
+            .long_entries = 1 << 19,
+            .small_entries = 1 << 18,
+            .tag_entries = 1 << 19,
+            .pool_words = 0,
+        },
+        7, 8 => .{
+            .long_entries = 1 << 20,
+            .small_entries = 1 << 18,
+            .tag_entries = 1 << 20,
+            .pool_words = 0,
+        },
+        9 => .{
+            .long_entries = 1 << 21,
+            .small_entries = 1 << 18,
+            .tag_entries = 1 << 21,
+            .pool_words = 0,
+        },
+        10, 11 => .{
+            .long_entries = 1 << 22,
+            .small_entries = 1 << 18,
+            .tag_entries = 1 << 22,
+            .pool_words = 0,
+        },
+        12 => .{
+            .long_entries = 1 << 23,
+            .small_entries = 1 << 19,
+            .tag_entries = 1 << 23,
+            .pool_words = 0,
+        },
+        13 => .{
+            .long_entries = 1 << 23,
+            .small_entries = 1 << 22,
+            .tag_entries = 1 << 23,
+            .pool_words = 0,
+        },
+        14 => .{
+            .long_entries = 1 << 23,
+            .small_entries = 1 << 22,
+            .tag_entries = 1 << 23,
+            .pool_words = 0,
+        },
+        15 => .{
+            .long_entries = 1 << 23,
+            .small_entries = 1 << 23,
+            .tag_entries = 1 << 23,
+            .pool_words = 0,
+        },
+        16, 17, 18 => .{
+            .long_entries = 1 << 23,
+            .small_entries = 1 << 23,
+            .tag_entries = 1 << 23,
+            .pool_words = 1 << 24,
+        },
+        19 => .{
+            .long_entries = 1 << 23,
+            .small_entries = 1 << 24,
+            .tag_entries = 1 << 23,
+            .pool_words = 5 << 22,
+        },
         else => unreachable,
     };
 }
@@ -116,7 +196,7 @@ pub fn tableCapacity(comptime max_level: u8) TableCapacity {
 /// (whose btopt rows use minMatch 3 at windowLog 17/18).
 pub fn hash3Capacity(comptime max_level: u8) usize {
     comptime assert(max_level >= 1);
-    comptime assert(max_level <= 15);
+    comptime assert(max_level <= 19);
     if (max_level >= 14) return 1 << 17;
     if (max_level >= 11) return 1 << 14;
     return 0;
@@ -145,8 +225,11 @@ pub fn tableLengths(params: match_compress.Params) TableLengths {
             .{ .long = hash_entries, .small = 0, .tag = hash_entries }
         else
             .{ .long = hash_entries, .small = chain_entries, .tag = 0 },
-        .btlazy2, .btopt, .btultra => .{ .long = hash_entries, .small = chain_entries, .tag = 0 },
-        else => unreachable,
+        .btlazy2, .btopt, .btultra, .btultra2 => .{
+            .long = hash_entries,
+            .small = chain_entries,
+            .tag = 0,
+        },
     };
 }
 
@@ -261,12 +344,13 @@ pub fn rebaseFrame(
             rebaseVirtual(tables.small, slide, true);
             state.finder.rebase(slide);
         },
-        .btopt, .btultra => {
+        .btopt, .btultra, .btultra2 => {
             rebaseVirtual(tables.long, slide, false);
             rebaseVirtual(tables.small, slide, false);
-            if (state.opt) |opt| opt.rebase(state.opt_hash3, slide);
+            if (state.opt) |opt| {
+                opt.rebase(state.opt_hash3, slide, state.opt_base_shift);
+            }
         },
-        else => unreachable,
     }
 }
 
@@ -299,6 +383,11 @@ pub const State = struct {
     /// The HC3 storage the parser's buffer lent it (`hash3Capacity` entries);
     /// empty for levels that never run the optimal parser.
     opt_hash3: []u32,
+    /// `btultra2`'s `ZSTD_initStats_ultra` window-base shift (`base -=
+    /// srcSize` on the first block): the persistent offset between slice
+    /// positions and the C's virtual indices. Held here rather than in
+    /// `opt_compress.State` so the level-capacity buffer sizes stay pinned.
+    opt_base_shift: u32,
 
     /// A frame's encoding state before its first block: empty entropy tables,
     /// the §3.1.1.5 repcode seed, and the first-block rule armed.
@@ -311,6 +400,7 @@ pub const State = struct {
         .finder = lazy_compress.State.init,
         .opt = null,
         .opt_hash3 = &.{},
+        .opt_base_shift = 0,
     };
 
     /// Fold one Compressed or RLE block's decoded bytes — the block's source
@@ -470,8 +560,8 @@ fn scanBlock(
                 store,
             );
         },
-        .btopt, .btultra => {
-            // Levels 11-15's optimal-parser classes run no dictionary: the
+        .btopt, .btultra, .btultra2 => {
+            // Levels 11-19's optimal-parser classes run no dictionary: the
             // refusal is in `encode`/`Writer` before a frame starts.
             assert(dict.content.len == 0);
             assert(state.opt != null);
@@ -484,11 +574,11 @@ fn scanBlock(
                 tables.small,
                 state.opt_hash3,
                 state.opt.?,
+                &state.opt_base_shift,
                 &state.rep,
                 store,
             );
         },
-        else => unreachable,
     }
 }
 

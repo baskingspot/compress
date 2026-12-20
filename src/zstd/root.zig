@@ -1,4 +1,4 @@
-//! zstd (RFC 8878): an encoder (levels 1-15) and a complete decoder in pure
+//! zstd (RFC 8878): an encoder (levels 1-19) and a complete decoder in pure
 //! Zig.
 //! `zstd.encode` and `zstd.decode` are the one-shots; `zstd.Reader` is a
 //! decompressing `std.Io.Reader` and `zstd.Writer` a compressing
@@ -16,7 +16,8 @@
 //! - `match_compress.zig`: the encoder's fast and dfast parameter ladder.
 //! - `dfast_compress.zig`: the double-fast match finder.
 //! - `lazy_compress.zig`: the greedy, lazy, lazy2, and btlazy2 match finders.
-//! - `opt_compress.zig`: the btopt/btultra optimal parser and its price model.
+//! - `opt_compress.zig`: the btopt/btultra/btultra2 optimal parser and its
+//!   price model.
 //! - `post_split.zig`: the post-sequence block splitter and entropy estimator.
 //! - `block.zig` and `block_compress.zig`: the block header, the per-block
 //!   decode, and the encoder's block emission ladder.

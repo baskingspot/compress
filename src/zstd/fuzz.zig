@@ -28,8 +28,8 @@
 //! (`source_max`, `encode_max`, `out_max`) so a budget run finishes. The
 //! codec paths allocate nothing: every buffer is a stack local, one of the
 //! round-trip target's two BSS finder-table buffers for levels 4-10, or a
-//! lazily page-allocated `.@"15"` pair for levels 11-15 (bounded to the
-//! <= 16-KiB btultra/btopt class so the ~64 MiB workspace never bloats BSS
+//! lazily page-allocated `.@"19"` pair for levels 11-19 (bounded to the
+//! <= 16-KiB optimal-parser class so the ~85 MiB workspace never bloats BSS
 //! and only its small-class tables are touched live).
 //!
 //! Spec: docs/specs/rfc8878-zstd.txt (§3.1 frames, §3.1.1 the frame
@@ -2573,26 +2573,26 @@ const writer_out_max: usize = encode_bound + 3 * (flush_budget + 4) + 8;
 /// `encode.Buffer(.@"10")` is about 21.6 MiB and `Writer.Buffer(.@"10", 19)`
 /// about 22 MiB, too large for a stack local, so the fuzz target keeps one of
 /// each in the binary's BSS (the fuzzer's target functions run sequentially).
-/// The levels-11-15 arms use a lazily page-allocated `.@"15"` pair instead,
-/// so the binary's BSS does not grow by the ~140 MiB those buffers need; the
+/// The levels-11-19 arms use a lazily page-allocated `.@"19"` pair instead,
+/// so the binary's BSS does not grow by the ~180 MiB those buffers need; the
 /// round-trip target bounds their source to the <= 16-KiB class, where the
 /// optimal parser's live tables are small.
 var lazy_encode_buffer: encode.Buffer(.@"10") = undefined;
 var lazy_writer_buffer: Writer.Buffer(.@"10", Writer.default_window_log) = undefined;
-var opt_encode_buffer: ?*encode.Buffer(.@"15") = null;
-var opt_writer_buffer: ?*Writer.Buffer(.@"15", Writer.default_window_log) = null;
+var opt_encode_buffer: ?*encode.Buffer(.@"19") = null;
+var opt_writer_buffer: ?*Writer.Buffer(.@"19", Writer.default_window_log) = null;
 
-fn optEncodeBuffer() !*encode.Buffer(.@"15") {
+fn optEncodeBuffer() !*encode.Buffer(.@"19") {
     if (opt_encode_buffer) |buffer| return buffer;
-    const buffer = try std.heap.page_allocator.create(encode.Buffer(.@"15"));
+    const buffer = try std.heap.page_allocator.create(encode.Buffer(.@"19"));
     opt_encode_buffer = buffer;
     return buffer;
 }
 
-fn optWriterBuffer() !*Writer.Buffer(.@"15", Writer.default_window_log) {
+fn optWriterBuffer() !*Writer.Buffer(.@"19", Writer.default_window_log) {
     if (opt_writer_buffer) |buffer| return buffer;
     const buffer = try std.heap.page_allocator.create(
-        Writer.Buffer(.@"15", Writer.default_window_log),
+        Writer.Buffer(.@"19", Writer.default_window_log),
     );
     opt_writer_buffer = buffer;
     return buffer;
@@ -2784,9 +2784,10 @@ fn fuzzEncodeRoundTrip(_: void, smith: *Smith) anyerror!void {
     const content = smith.value(u64);
     const mode = rangeAtMost(smith, 0, 3);
     // The implemented levels: 1 fast, 2 the size-class crossover, 3 dfast,
-    // 4-10 the greedy/lazy/lazy2/btlazy2 classes, and 11-15 the btopt/
-    // btultra optimal-parser band. All round-trip; only the bytes differ.
-    const level: encode.Level = switch (smith.value(u8) % 15) {
+    // 4-10 the greedy/lazy/lazy2/btlazy2 classes, 11-15 the btopt/btultra
+    // optimal-parser band, and 16-19 the btultra2 band. All round-trip;
+    // only the bytes differ.
+    const level: encode.Level = switch (smith.value(u8) % 19) {
         0 => .@"2",
         1 => .@"3",
         2 => .@"1",
@@ -2801,10 +2802,14 @@ fn fuzzEncodeRoundTrip(_: void, smith: *Smith) anyerror!void {
         11 => .@"12",
         12 => .@"13",
         13 => .@"14",
-        else => .@"15",
+        14 => .@"15",
+        15 => .@"16",
+        16 => .@"17",
+        17 => .@"18",
+        else => .@"19",
     };
-    // Bound levels 11-15 to the <= 16-KiB class: its tables are small, so the
-    // ~64 MiB level-15 workspace is not zeroed live, and the lower levels
+    // Bound levels 11-19 to the <= 16-KiB class: its tables are small, so the
+    // ~85 MiB level-19 workspace is not zeroed live, and the lower levels
     // already cover the large classes.
     if (@backingInt(level) >= 11) size = @min(size, 16384);
     // Single-byte writes only where the loop stays cheap.
@@ -2818,12 +2823,12 @@ fn fuzzEncodeRoundTrip(_: void, smith: *Smith) anyerror!void {
 }
 
 /// The one-shot for a fuzz level: the stack form for levels 1-3, the shared
-/// max-level buffer for levels 4-10, and the lazily allocated `.@"15"` buffer
-/// for levels 11-15 (their workspaces exceed the ~2 MiB stack budget and
+/// max-level buffer for levels 4-10, and the lazily allocated `.@"19"` buffer
+/// for levels 11-19 (their workspaces exceed the ~2 MiB stack budget and
 /// return `error.BufferRequired` from `compress`).
 fn fuzzOneShot(source: []const u8, target: []u8, level: encode.Level) !usize {
     if (@backingInt(level) >= 11) {
-        return encode.compressBuffered(.@"15", source, target, try optEncodeBuffer(), .{
+        return encode.compressBuffered(.@"19", source, target, try optEncodeBuffer(), .{
             .level = level,
         });
     }
@@ -2836,7 +2841,7 @@ fn fuzzOneShot(source: []const u8, target: []u8, level: encode.Level) !usize {
 }
 
 /// The Writer for a fuzz level: the `.@"10"` BSS buffer for levels <= 10 and
-/// the `.*Alloc`-free lazily allocated `.@"15"` buffer for 11-15.
+/// the `.*Alloc`-free lazily allocated `.@"19"` buffer for 11-19.
 fn fuzzWriter(comptime max_level: encode.Level, out: *Io.Writer, level: encode.Level) !Writer {
     if (comptime @backingInt(max_level) >= 11) {
         return Writer.init(max_level, Writer.default_window_log, out, try optWriterBuffer(), .{
@@ -2909,7 +2914,7 @@ fn expectWriterEncodeRoundTrip(
         var empty: [32]u8 = undefined;
         var efw: Io.Writer = .fixed(&empty);
         var ew: Writer = if (@backingInt(level) >= 11)
-            try fuzzWriter(.@"15", &efw, level)
+            try fuzzWriter(.@"19", &efw, level)
         else
             try fuzzWriter(.@"10", &efw, level);
         try ew.finish();
@@ -2922,7 +2927,7 @@ fn expectWriterEncodeRoundTrip(
     }
 
     var w: Writer = if (@backingInt(level) >= 11)
-        try fuzzWriter(.@"15", &fw, level)
+        try fuzzWriter(.@"19", &fw, level)
     else
         try fuzzWriter(.@"10", &fw, level);
     var pos: usize = 0;
