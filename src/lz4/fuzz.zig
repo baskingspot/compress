@@ -21,10 +21,14 @@ const Smith = testing.Smith;
 const fastmem = @import("fastmem");
 
 const internal = @import("../internal/root.zig");
+const State = internal.reader.State;
 const sentinel = internal.sentinel;
+const common = @import("common.zig");
 const decode = @import("decode.zig");
 const encode = @import("encode.zig");
+const frame = @import("frame.zig");
 const golden = @import("golden.zig");
+const Reader = @import("Reader.zig");
 
 const source_max: usize = 8 * 1024;
 const block_max: usize = 128 * 1024;
@@ -38,9 +42,9 @@ fn rangeAtMost(smith: *Smith, at_least: usize, at_most: usize) usize {
 
 fn blockRoundTrip(bytes: []const u8) !void {
     assert(bytes.len <= block_max);
-    var compressed: [encode.maxCompressedLength(block_max)]u8 = undefined;
+    var compressed: [encode.maxCompressedBlockLength(block_max)]u8 = undefined;
     const compressed_len = try encode.compressBlock(bytes, &compressed);
-    try testing.expect(compressed_len <= encode.maxCompressedLength(bytes.len));
+    try testing.expect(compressed_len <= encode.maxCompressedBlockLength(bytes.len));
     try golden.expectEncoderBlock(bytes, compressed[0..compressed_len]);
 
     var window: [block_max + guard_len]u8 = undefined;
@@ -122,4 +126,248 @@ fn fuzzBlockRoundTrip(_: void, smith: *Smith) anyerror!void {
 
 test "lz4 fuzz: block round trip" {
     try testing.fuzz({}, fuzzBlockRoundTrip, .{});
+}
+
+// ---------------------------------------------------------------------------
+// Frame and streaming targets. These exercise the frame decoder, the
+// round-trip options (linked/skippable/truncation shapes), the HC block
+// levels, and the Reader lifecycle. Spec: docs/specs/lz4-frame-format.md.
+// ---------------------------------------------------------------------------
+const Io = std.Io;
+
+/// A shared 8.1 MiB decode buffer: a fuzz target must not put a
+/// `Reader.Buffer` on the stack.
+var fuzz_reader_buffer: Reader.Buffer = undefined;
+
+/// Arbitrary bytes into the one-shot frame decoder. Every outcome leaves the
+/// bytes past the decoded length (or past the caller's target on an error)
+/// untouched.
+fn fuzzFrameDecode(_: void, smith: *Smith) anyerror!void {
+    var source_buf: [8 * 1024]u8 = undefined;
+    const source = source_buf[0..smith.slice(&source_buf)];
+    const target_len = rangeAtMost(smith, 0, 32 * 1024);
+    var window: [32 * 1024 + guard_len]u8 = undefined;
+    sentinel.fill(window[0 .. target_len + guard_len]);
+    if (decode.decompress(source, window[0..target_len])) |decoded_len| {
+        try testing.expect(decoded_len <= target_len);
+        try sentinel.expect(window[0 .. target_len + guard_len], decoded_len);
+    } else |_| {
+        for (window[target_len .. target_len + guard_len], target_len..) |byte, i| {
+            try testing.expectEqual(sentinel.at(i), byte);
+        }
+    }
+}
+
+test "lz4 fuzz: frame decode" {
+    try testing.fuzz({}, fuzzFrameDecode, .{});
+}
+
+/// Structured frame round trips across levels, block sizes, linked blocks,
+/// checksum flags, content size, a leading skippable frame, and a strict
+/// truncation that must fail.
+fn fuzzFrameRoundTrip(_: void, smith: *Smith) anyerror!void {
+    var source_buf: [8 * 1024]u8 = undefined;
+    const source = source_buf[0..buildShape(smith, &source_buf)];
+    const level_number = rangeAtMost(smith, 0, 2);
+    const level: encode.Level = switch (level_number) {
+        0 => .@"1",
+        1 => .@"2",
+        else => .@"3",
+    };
+    const block_size: encode.BlockSize = switch (rangeAtMost(smith, 0, 3)) {
+        0 => .@"64KB",
+        1 => .@"256KB",
+        2 => .@"1MB",
+        else => .@"4MB",
+    };
+    const options: encode.Options = .{
+        .level = level,
+        .block_size = block_size,
+        .linked_blocks = smith.boolWeighted(1, 1),
+        .block_checksum = smith.boolWeighted(1, 1),
+        .content_checksum = smith.boolWeighted(3, 1),
+        .store_content_size = smith.boolWeighted(3, 1),
+    };
+    var frame_buf: [encode.maxCompressedLength(8 * 1024)]u8 = undefined;
+    const flen = try encode.compress(source, &frame_buf, options);
+
+    var wrapped: [frame_buf.len + 16]u8 = undefined;
+    var input: []const u8 = frame_buf[0..flen];
+    if (smith.boolWeighted(1, 1)) {
+        const user_len = rangeAtMost(smith, 0, 8);
+        const magic_value: u32 = frame.skippable_magic_base +
+            @as(u32, @intCast(rangeAtMost(smith, 0, 15)));
+        common.writeInt(u32, wrapped[0..4], magic_value);
+        common.writeInt(u32, wrapped[4..8], @intCast(user_len));
+        smith.bytes(wrapped[8..][0..user_len]);
+        fastmem.copy(u8, wrapped[8 + user_len ..][0..flen], frame_buf[0..flen]);
+        input = wrapped[0 .. 8 + user_len + flen];
+    }
+
+    var window: [8 * 1024 + guard_len]u8 = undefined;
+    sentinel.fill(&window);
+    const n = try decode.decompress(input, window[0..source.len]);
+    try testing.expectEqual(source.len, n);
+    try testing.expectEqualSlices(u8, source, window[0..n]);
+    try sentinel.expect(&window, n);
+
+    // A strict prefix of the frame itself always fails closed.
+    if (flen > 0) {
+        const cut = rangeAtMost(smith, 0, flen - 1);
+        sentinel.fill(&window);
+        if (decode.decompress(frame_buf[0..cut], window[0..source.len])) |_| {
+            return error.TestUnexpectedResult;
+        } else |_| {}
+        for (window[source.len..], source.len..) |byte, i| {
+            try testing.expectEqual(sentinel.at(i), byte);
+        }
+    }
+}
+
+test "lz4 fuzz: frame round trip" {
+    try testing.fuzz({}, fuzzFrameRoundTrip, .{});
+}
+
+/// HC levels 2-12 on small structured inputs: block encode/decode round trips,
+/// the encoder tail rules, and the linked-history form.
+fn fuzzHcRoundTrip(_: void, smith: *Smith) anyerror!void {
+    var source_buf: [512]u8 = undefined;
+    const source = source_buf[0..buildShape(smith, &source_buf)];
+    const level_number = rangeAtMost(smith, 2, 12);
+    const level = encode.Level.fromInt(@intCast(level_number)).?;
+    var compressed: [encode.maxCompressedBlockLength(512)]u8 = undefined;
+    const cn = try encode.compressBlockLevel(source, &compressed, level);
+    try golden.expectEncoderBlock(source, compressed[0..cn]);
+
+    var window: [512 + guard_len]u8 = undefined;
+    sentinel.fill(window[0 .. source.len + guard_len]);
+    const dn = try decode.decompressBlock(compressed[0..cn], window[0..source.len]);
+    try testing.expectEqual(source.len, dn);
+    try testing.expectEqualSlices(u8, source, window[0..dn]);
+    try sentinel.expect(window[0 .. source.len + guard_len], dn);
+
+    var next_buf: [256]u8 = undefined;
+    const next = next_buf[0..smith.slice(&next_buf)];
+    const linked_len = try encode.compressBlockWithHistory(next, &compressed, source, level);
+    var linked_window: [256 + guard_len]u8 = undefined;
+    sentinel.fill(linked_window[0 .. next.len + guard_len]);
+    const linked_out = try decode.decompressBlockWithHistory(
+        compressed[0..linked_len],
+        linked_window[0..next.len],
+        source,
+    );
+    try testing.expectEqual(next.len, linked_out);
+    try testing.expectEqualSlices(u8, next, linked_window[0..linked_out]);
+    try sentinel.expect(linked_window[0 .. next.len + guard_len], linked_out);
+}
+
+test "lz4 fuzz: HC round trip" {
+    try testing.fuzz({}, fuzzHcRoundTrip, .{});
+}
+
+fn checkReaderState(comptime T: type, r: *const Reader, outcome: anyerror!T) !void {
+    if (outcome) |_| {
+        try testing.expectEqual(State.streaming, r.state);
+        try testing.expectEqual(@as(?Reader.Error, null), r.err);
+    } else |err| switch (err) {
+        error.EndOfStream => {
+            try testing.expectEqual(State.done, r.state);
+            try testing.expectEqual(@as(?Reader.Error, null), r.err);
+        },
+        error.ReadFailed => {
+            try testing.expectEqual(State.failed, r.state);
+            try testing.expect(r.err != null);
+        },
+        error.WriteFailed => {},
+        else => return err,
+    }
+}
+
+/// Drive a Reader over a generated frame (occasionally skippable-wrapped or
+/// corrupted) with a small chunked input buffer and random consumer
+/// operations, checking the sticky lifecycle after every call and at the end.
+fn fuzzReaderLifecycle(_: void, smith: *Smith) anyerror!void {
+    var source_buf: [1024]u8 = undefined;
+    const source = source_buf[0..buildShape(smith, &source_buf)];
+    const level: encode.Level = if (smith.boolWeighted(1, 3)) .@"2" else .@"1";
+    var frame_buf: [encode.maxCompressedLength(1024)]u8 = undefined;
+    const flen = try encode.compress(source, &frame_buf, .{
+        .level = level,
+        .linked_blocks = smith.boolWeighted(1, 1),
+        .block_checksum = smith.boolWeighted(1, 1),
+        .content_checksum = smith.boolWeighted(3, 1),
+    });
+
+    var input_buf: [frame_buf.len + 16]u8 = undefined;
+    var input_len: usize = flen;
+    if (smith.boolWeighted(1, 1)) {
+        const user_len = rangeAtMost(smith, 0, 8);
+        common.writeInt(u32, input_buf[0..4], frame.skippable_magic_base);
+        common.writeInt(u32, input_buf[4..8], @intCast(user_len));
+        smith.bytes(input_buf[8..][0..user_len]);
+        fastmem.copy(u8, input_buf[8 + user_len ..][0..flen], frame_buf[0..flen]);
+        input_len = 8 + user_len + flen;
+    } else {
+        fastmem.copy(u8, input_buf[0..flen], frame_buf[0..flen]);
+    }
+    if (smith.boolWeighted(1, 3) and input_len > 0) {
+        input_buf[rangeAtMost(smith, 0, input_len - 1)] ^= smith.value(u8);
+    }
+    const input = input_buf[0..input_len];
+
+    var chunked_buf: [32]u8 = undefined;
+    var inner: Io.Reader = .fixed(input);
+    var chunked: Io.Reader.Limited = .init(&inner, .unlimited, &chunked_buf);
+    var r: Reader = .init(&chunked.interface, &fuzz_reader_buffer);
+    var sink: Io.Writer.Discarding = .init(&.{});
+    var out_buf: [1024]u8 = undefined;
+    var out: Io.Writer = .fixed(&out_buf);
+
+    const ops = rangeAtMost(smith, 1, 6);
+    var op: usize = 0;
+    while (op < ops) : (op += 1) {
+        switch (rangeAtMost(smith, 0, 4)) {
+            0 => try checkReaderState(
+                usize,
+                &r,
+                r.reader.stream(&sink.writer, .limited(0)),
+            ),
+            1 => try checkReaderState(
+                []u8,
+                &r,
+                r.reader.peek(rangeAtMost(smith, 1, 64)),
+            ),
+            2 => try checkReaderState(
+                []u8,
+                &r,
+                r.reader.take(rangeAtMost(smith, 1, 32)),
+            ),
+            3 => try checkReaderState(
+                usize,
+                &r,
+                r.reader.discard(.limited(rangeAtMost(smith, 1, 64))),
+            ),
+            else => try checkReaderState(
+                usize,
+                &r,
+                r.reader.stream(&out, .limited(rangeAtMost(smith, 1, 128))),
+            ),
+        }
+    }
+    const end_result = r.reader.streamRemaining(&sink.writer);
+    if (end_result) |_| {
+        try testing.expectEqual(State.done, r.state);
+        try testing.expectEqual(@as(?Reader.Error, null), r.err);
+    } else |err| switch (err) {
+        error.ReadFailed => {
+            try testing.expectEqual(State.failed, r.state);
+            try testing.expect(r.err != null);
+        },
+        error.WriteFailed => return err,
+    }
+    try testing.expect(inner.seek <= input.len);
+}
+
+test "lz4 fuzz: Reader lifecycle" {
+    try testing.fuzz({}, fuzzReaderLifecycle, .{});
 }

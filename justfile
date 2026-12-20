@@ -146,13 +146,14 @@ snappy-oracle:
     go build -C scripts/snappy_klauspost -o ../../zig-out/bin/snappy-klauspost .
     uv run scripts/snappy_oracle.py
 
-[doc("Check raw LZ4 blocks against pierrec/lz4, liblz4, and lz4_flex in both directions, including foreign encoder tails, mutated-block verdicts, and corrupt input")]
+[doc("Check LZ4 blocks, HC levels 2-12, and frames against pierrec/lz4, liblz4 1.10.0, python lz4, lz4_flex, and the lz4 CLI in both directions")]
 [group("conformance")]
 lz4-oracle:
     zig build lz4-oracle-harness
     go build -C scripts/lz4_go -o ../../zig-out/bin/lz4-go .
     cargo build --locked --release --manifest-path scripts/lz4_flex/Cargo.toml --target-dir zig-out/cargo
     cp zig-out/cargo/release/lz4-flex-oracle zig-out/bin/lz4-flex
+    cc -O2 scripts/lz4_c/main.c -llz4 -o zig-out/bin/lz4-c
     uv run --python "${LZ4_ORACLE_PYTHON:?set by the devshell}" --with lz4==4.4.5 scripts/lz4_oracle.py
 
 [doc("Check zstd against the reference CLI and klauspost/compress. klauspost makes the strict Window_Size check that the C decoder does not")]

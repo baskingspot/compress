@@ -73,7 +73,7 @@ just test
 | Namespace                        | Format                | Support                                      |
 | -------------------------------- | --------------------- | -------------------------------------------- |
 | [`snappy`](api/#compress.snappy) | Snappy blocks         | encode, decode, streaming                    |
-| [`lz4`](api/#compress.lz4)       | LZ4 blocks            | encode, decode                               |
+| [`lz4`](api/#compress.lz4)       | LZ4 blocks and frames | encode (levels 1-12), decode, streaming      |
 | [`flate`](api/#compress.flate)   | raw DEFLATE, RFC 1951 | encode, decode, streaming, preset dictionary |
 | [`gzip`](api/#compress.gzip)     | gzip, RFC 1952        | encode, decode, streaming                    |
 | [`zlib`](api/#compress.zlib)     | zlib, RFC 1950        | encode, decode, streaming, preset dictionary |
@@ -93,7 +93,7 @@ just test
 | gzip    | not present       | both, one-shot and streaming                                    |
 | zlib    | not present       | both, one-shot and streaming, preset history                    |
 | Snappy  | not present       | both, one-shot and streaming                                    |
-| LZ4     | not present       | both, raw blocks only                                           |
+| LZ4     | not present       | both, blocks and frames, HC levels 1-12, streaming              |
 | zstd    | decode only       | both, byte-identical to `zstd -1`, `-2`, and `-3`, dictionaries |
 | Brotli  | not present       | both, one-shot and streaming                                    |
 
@@ -107,7 +107,7 @@ The one-shot shape is identical in every codec:
 {{ load_data(path="examples/oneshot_roundtrip.zig", format="plain") | trim_end }}
 ```
 
-Encode takes `source` and `target` and returns the compressed length. Decode takes the compressed bytes and a `target` cap and returns the decoded length. `target` on the decode side is a cap, not a promise: the decode may fill the cap on its way to a refusal, but a result that does not fit fails `error.BufferTooSmall` and nothing past the cap is ever written. LZ4 is the exception: its raw block has no decoded-length field, so `target.len` is the exact expected length and a mismatch is `error.DecompressionFailed`. For the cap-style codecs, decode never writes past the returned length, so a larger target keeps its tail untouched.
+Encode takes `source` and `target` and returns the compressed length. Decode takes the compressed bytes and a `target` cap and returns the decoded length. `target` on the decode side is a cap, not a promise: the decode may fill the cap on its way to a refusal, but a result that does not fit fails `error.BufferTooSmall` and nothing past the cap is ever written. LZ4's raw block is the exception: it has no decoded-length field, so `target.len` is the exact expected length and a mismatch is `error.DecompressionFailed`; the LZ4 frame decoder takes a cap like the others. For the cap-style codecs, decode never writes past the returned length, so a larger target keeps its tail untouched.
 
 # Size the buffers
 
@@ -138,11 +138,11 @@ The codec holds no allocator, and every call that allocates says so in its name.
 | `Writer.streamAllAlloc` and the `Reader` `*Alloc` pumps | One `DefaultBuffer` from the caller's allocator. It is freed before the call returns. |
 | `Io.Writer.Allocating` and `allocRemaining` in examples | Caller-side scaffolding. These belong to the example, not to the codec.               |
 
-A `Buffer` is storage that the codec writes into, not state that it owns. The type's size decides where it lives. `gzip.Writer.Buffer` is 426,636 bytes, so a stack local is fine on a main thread's stack. The zstd types are too large for that: `zstd.Reader.DefaultBuffer` is 8 MiB + 256 KiB and `zstd.Writer.DefaultBuffer` is about 1.5 MiB, so keep those in static or heap storage. The `*Alloc` pumps take an allocator for exactly that buffer.
+A `Buffer` is storage that the codec writes into, not state that it owns. The type's size decides where it lives. `gzip.Writer.Buffer` is 426,636 bytes, so a stack local is fine on a main thread's stack. The zstd and lz4 types are too large for that: `zstd.Reader.DefaultBuffer` is 8 MiB + 256 KiB, `zstd.Writer.DefaultBuffer` is about 1.5 MiB, `lz4.Reader.Buffer` is 8,454,144 bytes, and `lz4.Writer.Buffer` is 8,781,880 bytes, so keep those in static or heap storage. The zstd `*Alloc` pumps take an allocator for exactly that buffer; lz4's one-call pumps take the buffer the caller placed.
 
 A failed allocation from a `*Alloc` pump is `error.OutOfMemory`.
 
-The container codecs are self-delimiting at the member boundary: `gzip.Reader.streamAll` walks every member in a multi-member stream, and the exact boundary stays visible when a caller needs to stop there. Snappy's streaming layer uses Google's framed format: the `sNaPpY` identifier, per-chunk masked CRC-32C, and skippable chunks, so its streams interoperate with other framed-snappy tools. LZ4 has block functions only; its example CLI supplies an example-local record header.
+The container codecs are self-delimiting at the member boundary: `gzip.Reader.streamAll` walks every member in a multi-member stream, and the exact boundary stays visible when a caller needs to stop there. Snappy's streaming layer uses Google's framed format: the `sNaPpY` identifier, per-chunk masked CRC-32C, and skippable chunks, so its streams interoperate with other framed-snappy tools. LZ4 streams its standard frame format: `lz4.Reader.streamAll` walks concatenated frames and skips skippable frames, `finish` writes the EndMark and content checksum, and the named buffers hold blocks up to 4 MiB.
 
 # Dictionaries
 
@@ -170,7 +170,7 @@ Pick the format for the job, not the fastest name:
 | Interop with everything         | gzip   | DEFLATE's ratio and speed, universal acceptance              |
 | A zlib-shaped wire format       | zlib   | gzip without the file framing, plus a preset dictionary      |
 | In-memory blocks, latency-bound | snappy | No ratio to speak of; the framing here is this package's own |
-| Existing raw LZ4 block records  | lz4    | The decoded length stays out of band; no frame or dictionary |
+| LZ4 blocks or frame streams     | lz4    | HC levels 1-12 and streaming; no legacy format or dictionary |
 | Web text, either direction      | brotli | Encoder at qualities 0-3; the static dictionary ships inside |
 
 The zstd encoder is byte-identical to `zstd -1`, `zstd -2`, and `zstd -3` at levels 1, 2, and 3 (level 2 switches between the fast and dfast finders by input size class); its `Level` enum has `@"1"`, `@"2"`, and `@"3"`, and another number is not representable. The DEFLATE encoder's `Level` has `@"1"` (fixed-Huffman and stored blocks) and `@"6"` (dynamic-Huffman, byte-identical to klauspost/compress's level 6); `gzip` and `zlib` take the same type.

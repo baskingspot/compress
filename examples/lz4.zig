@@ -1,24 +1,27 @@
 //! LZ4 example CLI: `lz4 encode [FILE|-] > out`,
 //! `lz4 decode [FILE|-] > out`. Shared scaffolding in `examples/cli.zig`.
 //!
-//! Raw LZ4 blocks carry neither their compressed nor decoded length. This tool
-//! uses its own sequence of independent 64 KiB records, each behind two
-//! little-endian u32 lengths: decoded, then compressed. It is not the LZ4 frame
-//! format. Both directions use stack buffers and allocate nothing.
+//! `encode` runs the input through `lz4.Writer.streamAll`, which writes one
+//! LZ4 frame (RFC-style frame header without a content size, blocks split at
+//! 64 KB, EndMark, content checksum). `decode` runs the input through
+//! `lz4.Reader.streamAll`, which decodes every standard frame and skips every
+//! skippable frame to the input's end; an empty input is a clean zero-byte
+//! decode. Bytes where a frame should start must be a valid frame magic or the
+//! decode fails (`BadMagic` in the reader, surfaced as `error.ReadFailed`).
+//!
+//! The writer and reader buffers are about 8.3 MiB and 8.1 MiB, too large for a
+//! stack local under the usual 8 MiB stack limit, so the pumps allocate them
+//! from the run's arena for the call. The codec itself does not allocate; the
+//! allocator is this example's.
 
 const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
-const readInt = std.mem.readInt;
-const writeInt = std.mem.writeInt;
 
 const cli = @import("cli");
 const lz4 = @import("compress").lz4;
 
-const max_record_len = 64 * 1024;
-const max_compressed_len = lz4.encode.maxCompressedLength(max_record_len);
-const header_len = 8;
-
+/// The codec's CLI surface: `main` runs it, the tests drive the same pumps.
 const codec: cli.Codec = .{
     .name = "lz4",
     .encode = encode,
@@ -30,52 +33,67 @@ pub fn main(init: std.process.Init) !u8 {
 }
 
 fn encode(arena: Allocator, in: *Io.Reader, out: *Io.Writer) !void {
-    _ = arena;
-    var source: [max_record_len]u8 = undefined;
-    var target: [max_compressed_len]u8 = undefined;
-    while (true) {
-        const source_len = try in.readSliceShort(&source);
-        if (source_len == 0) return;
-        const target_len = try lz4.encode.compressBlock(source[0..source_len], &target);
-        var header: [header_len]u8 = undefined;
-        writeInt(u32, header[0..4], @intCast(source_len), .little);
-        writeInt(u32, header[4..8], @intCast(target_len), .little);
-        try out.writeAll(&header);
-        try out.writeAll(target[0..target_len]);
-    }
+    const buffer = try arena.create(lz4.Writer.Buffer);
+    _ = try lz4.Writer.streamAll(in, out, buffer, .{});
 }
 
 fn decode(arena: Allocator, in: *Io.Reader, out: *Io.Writer) !void {
-    _ = arena;
-    var source: [max_compressed_len]u8 = undefined;
-    var target: [max_record_len]u8 = undefined;
-    while (true) {
-        var header: [header_len]u8 = undefined;
-        const header_read = try in.readSliceShort(&header);
-        if (header_read == 0) return;
-        if (header_read != header.len) return error.Truncated;
-        const decoded_len = readInt(u32, header[0..4], .little);
-        const compressed_len = readInt(u32, header[4..8], .little);
-        if (decoded_len > max_record_len) return error.InvalidStream;
-        if (compressed_len == 0 or compressed_len > lz4.encode.maxCompressedLength(decoded_len)) {
-            return error.InvalidStream;
-        }
-        try in.readSliceAll(source[0..compressed_len]);
-        const written = try lz4.decode.decompressBlock(
-            source[0..compressed_len],
-            target[0..decoded_len],
-        );
-        try out.writeAll(target[0..written]);
-    }
+    const buffer = try arena.create(lz4.Reader.Buffer);
+    _ = try lz4.Reader.streamAll(in, out, buffer);
+}
+
+/// Run `text` through both pumps with a real arena for the MiB-scale
+/// buffers (the pumps take an arena they may allocate from).
+fn expectRoundTrip(text: []const u8) !void {
+    const testing = std.testing;
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var compressed: Io.Writer.Allocating = .init(testing.allocator);
+    defer compressed.deinit();
+    var in: Io.Reader = .fixed(text);
+    try encode(arena, &in, &compressed.writer);
+    var plain: Io.Writer.Allocating = .init(testing.allocator);
+    defer plain.deinit();
+    var z: Io.Reader = .fixed(compressed.written());
+    try decode(arena, &z, &plain.writer);
+    try testing.expectEqualStrings(text, plain.written());
 }
 
 test "example: streaming round-trip" {
-    try cli.expectRoundTrip(codec, "hello hello hello, streaming lz4 round-trip");
+    try expectRoundTrip("hello hello hello, streaming lz4 round-trip");
 }
 
-test "example: multiple records round-trip" {
+test "example: a multi-block input round-trips" {
     const input = try std.testing.allocator.alloc(u8, 200_000);
     defer std.testing.allocator.free(input);
     for (input, 0..) |*byte, i| byte.* = @truncate(i *% 31 +% i / 97);
-    try cli.expectRoundTrip(codec, input);
+    try expectRoundTrip(input);
+}
+
+test "example: empty input and concatenated frames round-trip" {
+    const testing = std.testing;
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var frames: Io.Writer.Allocating = .init(testing.allocator);
+    defer frames.deinit();
+    var first: Io.Reader = .fixed("first");
+    try encode(arena, &first, &frames.writer);
+    var second: Io.Reader = .fixed("second");
+    try encode(arena, &second, &frames.writer);
+
+    var plain: Io.Writer.Allocating = .init(testing.allocator);
+    defer plain.deinit();
+    var in: Io.Reader = .fixed(frames.written());
+    try decode(arena, &in, &plain.writer);
+    try testing.expectEqualStrings("firstsecond", plain.written());
+    try testing.expectEqual(frames.written().len, in.seek);
+
+    var empty_plain: Io.Writer.Allocating = .init(testing.allocator);
+    defer empty_plain.deinit();
+    var empty_in: Io.Reader = .fixed("");
+    try decode(arena, &empty_in, &empty_plain.writer);
+    try testing.expectEqual(@as(usize, 0), empty_plain.written().len);
 }

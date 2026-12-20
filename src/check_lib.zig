@@ -32,9 +32,13 @@ export fn checkSnappy() void {
 }
 
 export fn checkLz4() void {
+    _ = lz4.encode.maxCompressedBlockLength(source.len);
     _ = lz4.encode.maxCompressedLength(source.len);
     _ = lz4.encode.compressBlock(&source, &target) catch 0;
+    _ = lz4.encode.compressBlockLevel(&source, &target, .@"9") catch 0;
+    _ = lz4.encode.compress(&source, &target, .{}) catch 0;
     _ = lz4.decode.decompressBlock(&source, &target) catch 0;
+    _ = lz4.decode.decompress(&source, &target) catch 0;
 }
 
 export fn checkFlate() void {

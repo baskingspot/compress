@@ -1,23 +1,32 @@
-"""Check raw LZ4 blocks against pierrec/lz4, liblz4, and lz4_flex.
+"""Check LZ4 blocks, frames, and HC levels against the reference implementations.
 
-All three references run in both directions over empty and tiny inputs,
-compressible, random, and two-symbol data, and the 13-byte, 16-KiB, and 64-KiB
-boundaries. Foreign Go, C, and Rust blocks decode through this package. This
-package's blocks decode through Go, liblz4's exact-capacity decoder, and
-`lz4_flex::block`. Then the mutation sweep runs both decoders over the same
-edited blocks and compares their verdicts line by line. Hand-composed rows pin
-valid tails that break encoder-side restrictions and the corrupt-input
-refusals, and lz4_flex answers those rows too.
+Raw-block rows: pierrec/lz4 (Go), liblz4, and lz4_flex in both directions over
+empty and tiny inputs, compressible, random, and two-symbol data, and the
+13-byte, 16-KiB, and 64-KiB boundaries, plus the mutation sweep and
+hand-composed valid/corrupt rows.
 
-`lz4_flex` is the consumer's interop target. Its seat holds every block to this
-repository's contract: the decoded bytes must be exactly `decoded_len`, so a
-short decode counts as a refusal. Otherwise `decompress_into`'s max-buffer
-semantics would look like an acceptance where this decoder refuses.
+High-compression rows: levels 2-12 of `encode.compressBlockLevel` are
+byte-identical to the pinned liblz4 v1.10.0 C seat's `LZ4_compress_HC` over
+four shapes and eleven sizes. The Python `lz4` package bundles liblz4 1.9.4,
+whose level 2 is fast rather than lz4mid, so the C seat (`scripts/lz4_c`) is
+the level-parity pin.
+
+Frame rows: our one-shot frames across the option matrix decode through the
+C seat, Python `lz4.frame`, the Go pierrec/lz4 reader, and the Rust lz4_flex
+frame reader; reference frames from those seats and the pinned CLI decode
+through our harness; independent frames at levels 2-12 match the C seat's
+`LZ4F_compressFrame` bytes; concatenated, skippable, trailing, and corrupt
+frames pin the flow and refusal policy.
+
+`lz4_flex` is the consumer's interop target. Its block seat holds every block
+to this repository's contract: the decoded bytes must be exactly
+`decoded_len`, so a short decode counts as a refusal.
 
 Run with `just lz4-oracle`. The harnesses are `zig-out/bin/lz4-oracle`,
-`zig-out/bin/lz4-go`, and `zig-out/bin/lz4-flex`; the shared plumbing is in
-`scripts/oracle_common.py`. The `lz4_flex` pin is `scripts/lz4_flex/Cargo.lock`,
-which the recipe builds with `cargo build --locked`.
+`zig-out/bin/lz4-c`, `zig-out/bin/lz4-go`, and `zig-out/bin/lz4-flex`; the
+shared plumbing is in `scripts/oracle_common.py`. The `lz4_flex` pin is
+`scripts/lz4_flex/Cargo.lock`, which the recipe builds with `cargo build
+--locked`.
 """
 
 from __future__ import annotations
@@ -36,9 +45,11 @@ import oracle_common as common
 # The `lz4` package is a justfile dependency (`uv run --with lz4==4.4.5`).
 # The import is dynamic so the repository-wide type check does not need it.
 c_block = importlib.import_module("lz4.block")
+c_frame = importlib.import_module("lz4.frame")
 
 ROOT = common.ROOT
 HARNESS = ROOT / "zig-out/bin/lz4-oracle"
+C_SEAT = ROOT / "zig-out/bin/lz4-c"
 GO = ROOT / "zig-out/bin/lz4-go"
 FLEX = ROOT / "zig-out/bin/lz4-flex"
 FLEX_LOCK = ROOT / "scripts/lz4_flex/Cargo.lock"
@@ -76,7 +87,7 @@ SIZES = (
 
 # The exact row count the run must produce: every family is seeded and fixed,
 # so a change in coverage edits this constant and nothing shrinks silently.
-EXPECTED_ROWS = 8980
+EXPECTED_ROWS = 10071
 
 # One mutation per base. The sweep's rows are the corpus's blocks times this.
 MUTATIONS_PER_BASE = 25
@@ -316,6 +327,515 @@ def mutation_sweep() -> None:
         rows += 1
 
 
+# ---------------------------------------------------------------------------
+# Frame and HC rows
+# ---------------------------------------------------------------------------
+
+PHRASE = b"the quick brown fox jumps over the lazy dog. "
+
+
+def phrase_shape(size: int) -> bytes:
+    return (PHRASE * (size // len(PHRASE) + 1))[:size]
+
+
+def two_symbol_shape(size: int, seed: int) -> bytes:
+    rng = random.Random(seed)
+    return bytes(97 + rng.getrandbits(1) for _ in range(size))
+
+
+def our_encode_level(data: bytes, level: int) -> bytes:
+    return common.harness_output(HARNESS, "encode-level", data, str(level))
+
+
+def our_encode_frame(
+    data: bytes,
+    level: int,
+    bsid: int,
+    linked: bool,
+    block_crc: bool,
+    content_crc: bool,
+    store_size: bool,
+) -> bytes:
+    return common.harness_output(
+        HARNESS,
+        "encode-frame",
+        data,
+        str(level),
+        str(bsid),
+        str(int(linked)),
+        str(int(block_crc)),
+        str(int(content_crc)),
+        str(int(store_size)),
+    )
+
+
+def our_decode_frame(frame: bytes, capacity: int) -> bytes | None:
+    result = common.run_harness(HARNESS, "decode-frame", frame, str(capacity))
+    return result.stdout if result.returncode == 0 else None
+
+
+def our_decode_frame_all(frames: bytes, capacity: int) -> bytes | None:
+    result = common.run_harness(HARNESS, "decode-frame-all", frames, str(capacity))
+    return result.stdout if result.returncode == 0 else None
+
+
+def c_seat(args: list[str], data: bytes) -> subprocess.CompletedProcess:
+    return subprocess.run([str(C_SEAT), *args], input=data, capture_output=True, check=False)
+
+
+def c_seat_ok(args: list[str], data: bytes) -> bytes:
+    result = c_seat(args, data)
+    if result.returncode != 0:
+        raise SystemExit(f"lz4-c {' '.join(args)} failed: {result.stderr.decode().strip()}")
+    return result.stdout
+
+
+def c_block_hc(data: bytes, level: int) -> bytes:
+    return c_seat_ok(["block-hc", str(level)], data)
+
+
+def c_frame_encode(
+    data: bytes,
+    level: int,
+    bsid: int,
+    linked: bool,
+    block_crc: bool,
+    content_crc: bool,
+    store_size: bool,
+) -> bytes:
+    return c_seat_ok(
+        [
+            "frame-encode",
+            str(level),
+            str(bsid),
+            str(int(linked)),
+            str(int(block_crc)),
+            str(int(content_crc)),
+            str(int(store_size)),
+        ],
+        data,
+    )
+
+
+def c_frame_decode(frame: bytes) -> bytes | None:
+    result = c_seat(["frame-decode"], frame)
+    return result.stdout if result.returncode == 0 else None
+
+
+def foreign_frame_decode(tool: Path, frame: bytes, expected: bytes) -> bool:
+    ok, _output, _stderr = run_pair(tool, "decode-frame", frame, expected)
+    return ok
+
+
+def foreign_frame_encode(tool: Path, data: bytes) -> bytes:
+    ok, frame, stderr = run_pair(tool, "encode-frame", data, b"")
+    if not ok:
+        raise SystemExit(f"{tool.name} encode-frame failed: {stderr!r}")
+    return frame
+
+
+def cli_frame_encode(data: bytes, flags: list[str]) -> bytes:
+    fd, path = tempfile.mkstemp()
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        result = subprocess.run(["lz4", "-c", *flags, path], capture_output=True, check=False)
+        if result.returncode != 0:
+            raise SystemExit(f"lz4 -c {' '.join(flags)} failed: {result.stderr.decode().strip()}")
+        return result.stdout
+    finally:
+        Path(path).unlink()
+
+
+def cli_frame_decode(frame: bytes) -> bytes | None:
+    result = subprocess.run(["lz4", "-d", "-c"], input=frame, capture_output=True, check=False)
+    return result.stdout if result.returncode == 0 else None
+
+
+def check_cli_version() -> None:
+    result = subprocess.run(["lz4", "--version"], capture_output=True, check=False)
+    text = result.stdout.decode()
+    if "v1.10.0" not in text:
+        raise SystemExit(f"lz4 oracle expects the pinned CLI v1.10.0, saw {text!r}")
+
+
+def hc_parity_rows() -> None:
+    """Levels 2-12 match liblz4 v1.10.0 LZ4_compress_HC byte for byte."""
+    global rows
+    sizes = (0, 1, 2, 13, 14, 64, 255, 1024, 4096, 16384, 65536)
+    for size in sizes:
+        shapes = (
+            (f"hc text {size}", phrase_shape(size)),
+            (
+                f"hc random {size}",
+                random.Random(0x4C34 ^ size).randbytes(size),
+            ),
+            (f"hc two-symbol {size}", two_symbol_shape(size, 0x2B1 ^ size)),
+            (f"hc rle {size}", b"A" * size),
+        )
+        for label, data in shapes:
+            for level in range(2, 13):
+                ours = our_encode_level(data, level)
+                theirs = c_block_hc(data, level)
+                if ours != theirs:
+                    raise SystemExit(
+                        f"{label} level {level}: our block differs from liblz4 "
+                        f"1.10.0 ({len(ours)} vs {len(theirs)} bytes)"
+                    )
+                rows += 1
+
+
+def check_frame_parity(
+    data: bytes, label: str, config: tuple[int, int, bool, bool, bool, bool]
+) -> None:
+    level, bsid, linked, block_crc, content_crc, store_size = config
+    ours = our_encode_frame(data, level, bsid, linked, block_crc, content_crc, store_size)
+    theirs = c_frame_encode(data, level, bsid, linked, block_crc, content_crc, store_size)
+    if ours != theirs:
+        raise SystemExit(
+            f"{label} cfg={(level, bsid, linked, block_crc, content_crc, store_size)}: "
+            f"our frame differs from liblz4 1.10.0 ({len(ours)} vs {len(theirs)})"
+        )
+
+
+def frame_parity_rows() -> None:
+    """Independent one-shot frames match LZ4F_compressFrame (levels 2-12)."""
+    global rows
+    small_configs = (
+        (4, False, False, True, True),
+        (4, False, True, True, True),
+        (4, False, False, False, False),
+        (5, False, False, True, True),
+        (7, False, False, True, False),
+    )
+    for size in (0, 11, 1234):
+        data = phrase_shape(size)
+        for cfg in small_configs:
+            for level in range(2, 13):
+                check_frame_parity(data, f"frame parity text {size}", (level, *cfg))
+                rows += 1
+    for size in (65536, 70000):
+        data = phrase_shape(size)
+        for cfg in (
+            (4, False, False, True, True),
+            (4, False, True, True, True),
+        ):
+            for level in (2, 3, 9, 12):
+                check_frame_parity(data, f"frame parity text {size}", (level, *cfg))
+                rows += 1
+    # optimalBSID reduces a 4 MB request to 256 KB for 180 KB of input.
+    data = phrase_shape(180000)
+    for level in (2, 3, 9, 12):
+        check_frame_parity(data, "frame parity optimalBSID", (level, 7, False, False, True, True))
+        rows += 1
+
+
+def frame_shapes() -> list[tuple[str, bytes]]:
+    return [
+        ("empty", b""),
+        ("text 100", phrase_shape(100)),
+        ("text 70000", phrase_shape(70000)),
+        ("random 100", random.Random(0xF4A3).randbytes(100)),
+        ("two-symbol 70000", two_symbol_shape(70000, 0x2B2)),
+        ("rle 70000", b"Q" * 70000),
+    ]
+
+
+def interop_our_frame(
+    label: str,
+    data: bytes,
+    config: tuple[int, int, bool, bool, bool, bool],
+) -> bytes:
+    """Encode one frame with our encoder and decode it through every seat."""
+    global rows
+    level, bsid, linked, block_crc, content_crc, store_size = config
+    frame_bytes = our_encode_frame(data, level, bsid, linked, block_crc, content_crc, store_size)
+    if our_decode_frame(frame_bytes, len(data)) != data:
+        raise SystemExit(f"{label}: our one-shot decoder disagreed with our encoder")
+    rows += 1
+    if c_frame_decode(frame_bytes) != data:
+        raise SystemExit(f"{label}: liblz4 1.10.0 could not decode our frame")
+    rows += 1
+    if py_frame_decode(frame_bytes) != data:
+        raise SystemExit(f"{label}: python lz4 could not decode our frame")
+    rows += 1
+    if not foreign_frame_decode(GO, frame_bytes, data):
+        raise SystemExit(f"{label}: pierrec/lz4 could not decode our frame")
+    rows += 1
+    if not foreign_frame_decode(FLEX, frame_bytes, data):
+        raise SystemExit(f"{label}: lz4_flex could not decode our frame")
+    rows += 1
+    return frame_bytes
+
+
+def py_frame_decode(frame_bytes: bytes) -> bytes | None:
+    try:
+        return c_frame.decompress(frame_bytes)
+    except RuntimeError:
+        return None
+
+
+def frame_interop_rows() -> None:
+    """Our frames decode through every reference, and theirs through ours."""
+    global rows
+    configs = (
+        (1, 4, False, False, True, True),
+        (9, 4, False, False, True, True),
+        (3, 4, True, True, True, True),
+        (1, 4, True, False, False, False),
+        (1, 5, False, False, True, True),
+        (1, 6, False, False, True, False),
+        (1, 7, False, True, False, True),
+        (12, 4, False, False, True, True),
+    )
+    our_frames: dict[str, bytes] = {}
+    for name, data in frame_shapes():
+        for cfg in configs:
+            label = f"our frame {name} cfg={cfg}"
+            frame_bytes = interop_our_frame(label, data, cfg)
+            our_frames.setdefault(name, frame_bytes)
+
+    # Reference frames decoded by our one-shot and streaming decoders.
+    c_configs = (
+        (1, 4, False, False, True, True),
+        (3, 4, True, True, True, True),
+        (9, 4, False, True, False, False),
+    )
+    for name, data in frame_shapes():
+        for cfg in c_configs:
+            level, bsid, linked, block_crc, content_crc, store_size = cfg
+            frame_bytes = c_frame_encode(
+                data, level, bsid, linked, block_crc, content_crc, store_size
+            )
+            if our_decode_frame(frame_bytes, len(data)) != data:
+                raise SystemExit(f"our decoder rejected liblz4 frame {name} {cfg}")
+            rows += 1
+        if (
+            our_decode_frame_all(c_frame_encode(data, 1, 4, False, False, True, True), len(data))
+            != data
+        ):
+            raise SystemExit(f"our streaming decoder rejected liblz4 frame {name}")
+        rows += 1
+        for kwargs in (
+            {},
+            {
+                "content_checksum": True,
+                "block_checksum": True,
+                "block_linked": False,
+                "store_size": False,
+                "block_size": c_frame.BLOCKSIZE_MAX1MB,
+            },
+        ):
+            frame_bytes = c_frame.compress(data, **kwargs)
+            if our_decode_frame(frame_bytes, len(data)) != data:
+                raise SystemExit(f"our decoder rejected python lz4 frame {name}")
+            rows += 1
+        go_frame = foreign_frame_encode(GO, data)
+        if our_decode_frame(go_frame, len(data)) != data:
+            raise SystemExit(f"our decoder rejected pierrec/lz4 frame {name}")
+        rows += 1
+        rust_frame = foreign_frame_encode(FLEX, data)
+        if our_decode_frame(rust_frame, len(data)) != data:
+            raise SystemExit(f"our decoder rejected lz4_flex frame {name}")
+        rows += 1
+
+    # CLI-generated frames decoded by our harness, and our frames by the CLI.
+    check_cli_version()
+    cli_flag_sets = (
+        [],
+        ["--no-frame-crc"],
+        ["--content-size"],
+        ["-BX"],
+        ["-9"],
+        ["-2"],
+        ["-B4", "-BD"],
+        ["-B5"],
+    )
+    for name, data in frame_shapes():
+        for flags in cli_flag_sets:
+            frame_bytes = cli_frame_encode(data, flags)
+            if our_decode_frame(frame_bytes, len(data)) != data:
+                raise SystemExit(f"our decoder rejected CLI frame {name} {flags}")
+            rows += 1
+        if cli_frame_decode(our_frames[name]) != data:
+            raise SystemExit(f"CLI could not decode our frame {name}")
+        rows += 1
+
+
+def frame_flow_rows() -> None:
+    """Concatenation, skippable, trailing, and truncation policy rows."""
+    global rows
+    first = our_encode_frame(b"first frame", 1, 4, False, False, True, True)
+    second = our_encode_frame(b"second frame body", 9, 4, False, False, True, True)
+    combined = first + second
+    if our_decode_frame_all(combined, 11 + 17) != b"first framesecond frame body":
+        raise SystemExit("streaming decoder could not walk concatenated frames")
+    rows += 1
+    if our_decode_frame(combined, 11) != b"first frame":
+        raise SystemExit("one-shot decoder did not stop after the first frame")
+    rows += 1
+    if not foreign_frame_decode(GO, combined, b"first framesecond frame body"):
+        raise SystemExit("pierrec/lz4 could not walk concatenated frames")
+    rows += 1
+
+    skippable = b"\x50\x2a\x4d\x18\x03\x00\x00\x00xyz"
+    skippable_frame = skippable + first
+    if our_decode_frame(skippable_frame, 11) != b"first frame":
+        raise SystemExit("one-shot decoder did not skip a leading skippable frame")
+    rows += 1
+    if our_decode_frame_all(skippable_frame, 11) != b"first frame":
+        raise SystemExit("streaming decoder did not skip a leading skippable frame")
+    rows += 1
+    if c_frame_decode(skippable_frame) != b"first frame":
+        raise SystemExit("liblz4 could not decode our skippable-leading frame")
+    rows += 1
+
+    if our_decode_frame(skippable, 0) != b"":
+        raise SystemExit("one-shot decoder did not accept a skippable-only flow")
+    rows += 1
+    if our_decode_frame_all(skippable, 0) != b"":
+        raise SystemExit("streaming decoder did not accept a skippable-only flow")
+    rows += 1
+    if c_frame_decode(skippable) != b"":
+        raise SystemExit("liblz4 did not accept a skippable-only flow")
+    rows += 1
+
+    truncated_skippable = b"\x50\x2a\x4d\x18\x0a\x00\x00\x00123"
+    if our_decode_frame(truncated_skippable, 0) is not None:
+        raise SystemExit("our decoder accepted a truncated skippable frame")
+    rows += 1
+    if c_frame_decode(truncated_skippable) is not None:
+        raise SystemExit("liblz4 accepted a truncated skippable frame")
+    rows += 1
+
+    trailing = first + b"\x00\x00\x00\x00"
+    if our_decode_frame(trailing, 11) != b"first frame":
+        raise SystemExit("one-shot decoder did not ignore trailing bytes")
+    rows += 1
+    if our_decode_frame_all(trailing, 11) is not None:
+        raise SystemExit("streaming decoder accepted trailing garbage")
+    rows += 1
+    if c_frame_decode(trailing) is not None:
+        raise SystemExit("liblz4 accepted trailing garbage")
+    rows += 1
+
+
+def corrupt_frame_cases() -> list[tuple[str, bytes, int]]:
+    """Corrupt or truncated frames and the target capacity to try."""
+    cases: list[tuple[str, bytes, int]] = [
+        ("empty input", b"", 0),
+        ("wrong magic", b"\x00\x22\x4d\x18\x60\x40\x82\x00\x00\x00\x00", 0),
+        ("bad version", b"\x04\x22\x4d\x18\x20\x40\x82\x00\x00\x00\x00", 0),
+        (
+            "reserved FLG bit",
+            b"\x04\x22\x4d\x18\x62\x40\x82\x00\x00\x00\x00",
+            0,
+        ),
+        (
+            "reserved BD high",
+            b"\x04\x22\x4d\x18\x60\xc0\x82\x00\x00\x00\x00",
+            0,
+        ),
+        (
+            "reserved BD low",
+            b"\x04\x22\x4d\x18\x60\x41\x82\x00\x00\x00\x00",
+            0,
+        ),
+        (
+            "bad block size id",
+            b"\x04\x22\x4d\x18\x60\x00\x64\x00\x00\x00\x00",
+            0,
+        ),
+        (
+            "bad header checksum",
+            b"\x04\x22\x4d\x18\x60\x40\x83\x00\x00\x00\x00",
+            0,
+        ),
+        ("legacy magic", b"\x02\x21\x4c\x18", 0),
+        (
+            "block size over max compressed",
+            b"\x04\x22\x4d\x18\x60\x40\x82\x01\x00\x01\x00",
+            0,
+        ),
+        (
+            "block size over max uncompressed",
+            b"\x04\x22\x4d\x18\x60\x40\x82\x01\x00\x01\x80",
+            0,
+        ),
+    ]
+    checksum_frame = our_encode_frame(
+        b"the quick brown fox jumps over the lazy dog",
+        1,
+        4,
+        False,
+        False,
+        True,
+        True,
+    )
+    cases.append(
+        ("bad content checksum", checksum_frame[:-1] + bytes([checksum_frame[-1] ^ 1]), 43)
+    )
+    # Content size mismatch: the default frame carries a content size field
+    # at bytes 6..13 and the HC at byte 14.
+    wrong_size = bytearray(checksum_frame)
+    wrong_size[6] ^= 1
+    wrong_size[14] = frame_header_checksum(bytes(wrong_size[4:14]))
+    cases.append(("content size mismatch", bytes(wrong_size), 43))
+    block_crc_frame = our_encode_frame(b"hello world", 1, 4, False, True, False, False)
+    bad_block_crc = bytearray(block_crc_frame)
+    bad_block_crc[22] ^= 1
+    cases.append(("bad block checksum", bytes(bad_block_crc), 11))
+    for prefix in (0, 1, 3, 4, 5, 6, 7, 10):
+        cases.append(
+            (
+                f"truncated empty frame prefix {prefix}",
+                b"\x04\x22\x4d\x18\x60\x40\x82\x00\x00\x00\x00"[:prefix],
+                0,
+            )
+        )
+    return cases
+
+
+def frame_header_checksum(descriptor: bytes) -> int:
+    """XXH32 of the descriptor, second byte, for the corrupt-size case."""
+    p1, p2, p3, p4, p5 = 0x9E3779B1, 0x85EBCA77, 0xC2B2AE3D, 0x27D4EB2F, 0x165667B1
+    mask = 0xFFFFFFFF
+
+    def rotl(value: int, shift: int) -> int:
+        return ((value << shift) | (value >> (32 - shift))) & mask
+
+    acc = (p5 + len(descriptor)) & mask
+    at = 0
+    while at + 4 <= len(descriptor):
+        lane = int.from_bytes(descriptor[at : at + 4], "little")
+        acc = (rotl((acc + lane * p3) & mask, 17) * p4) & mask
+        at += 4
+    while at < len(descriptor):
+        acc = (rotl((acc + descriptor[at] * p5) & mask, 11) * p1) & mask
+        at += 1
+    acc ^= acc >> 15
+    acc = (acc * p2) & mask
+    acc ^= acc >> 13
+    acc = (acc * p3) & mask
+    acc ^= acc >> 16
+    return (acc >> 8) & 0xFF
+
+
+def frame_corrupt_rows() -> None:
+    """Each corrupt frame is refused by our decoder, liblz4, and Python."""
+    global rows
+    for label, data, capacity in corrupt_frame_cases():
+        if our_decode_frame(data, capacity) is not None:
+            raise SystemExit(f"{label}: our decoder accepted a corrupt frame")
+        rows += 1
+        if c_frame_decode(data) is not None:
+            raise SystemExit(f"{label}: liblz4 accepted a corrupt frame")
+        rows += 1
+        if py_frame_decode(data) is not None:
+            raise SystemExit(f"{label}: python lz4 accepted a corrupt frame")
+        rows += 1
+
+
 def flex_version() -> str:
     """The pinned `lz4_flex` version, read from the lockfile the build uses."""
     lock = tomllib.loads(FLEX_LOCK.read_text())
@@ -380,13 +900,18 @@ def main() -> int:
 
     mutation_sweep()
 
+    hc_parity_rows()
+    frame_parity_rows()
+    frame_interop_rows()
+    frame_flow_rows()
+    frame_corrupt_rows()
+
     assert rows == EXPECTED_ROWS, f"lz4-oracle: {rows} rows, expected {EXPECTED_ROWS}"
     print(
-        f"lz4-oracle: {rows} rows against pierrec/lz4 v4.1.34, liblz4, and "
-        f"lz4_flex {flex_version()}, both directions, {len(SIZES)} sizes in three "
-        f"forms, {MUTATIONS_PER_BASE} mutations per corpus block in a verdict sweep, "
-        "valid foreign tails, corruption, and every strict prefix of a foreign "
-        "block: OK"
+        f"lz4-oracle: {rows} rows against pierrec/lz4 v4.1.34, liblz4 1.10.0, "
+        f"python lz4 4.4.5, and lz4_flex {flex_version()}: blocks, HC levels 2-12, "
+        "frames in both directions, the CLI frame matrix, concatenation, "
+        "skippable frames, corruption, and the block mutation sweep: OK"
     )
     return 0
 

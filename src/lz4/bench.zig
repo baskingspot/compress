@@ -91,7 +91,7 @@ pub fn benchmarkCompress(b: *testingx.B) !void {
                 defer bb.allocator.free(input);
                 const target = try bb.allocator.alloc(
                     u8,
-                    lz4.encode.maxCompressedLength(input.len),
+                    lz4.encode.maxCompressedBlockLength(input.len),
                 );
                 defer bb.allocator.free(target);
 
@@ -113,7 +113,7 @@ pub fn benchmarkDecompress(b: *testingx.B) !void {
                 defer bb.allocator.free(input);
                 const target = try bb.allocator.alloc(
                     u8,
-                    lz4.encode.maxCompressedLength(input.len),
+                    lz4.encode.maxCompressedBlockLength(input.len),
                 );
                 defer bb.allocator.free(target);
                 const compressed_len = try lz4.encode.compressBlock(input, target);
@@ -141,7 +141,7 @@ pub fn benchmarkRatio(b: *testingx.B) !void {
                 defer bb.allocator.free(input);
                 const target = try bb.allocator.alloc(
                     u8,
-                    lz4.encode.maxCompressedLength(input.len),
+                    lz4.encode.maxCompressedBlockLength(input.len),
                 );
                 defer bb.allocator.free(target);
                 const compressed_len = try lz4.encode.compressBlock(input, target);

@@ -24,7 +24,7 @@ test "a one-shot round trip across codecs" {
     const back_len = try flate.decode.decompress(raw[0..raw_len], &back, null);
     try std.testing.expectEqualSlices(u8, data, back[0..back_len]);
 
-    var block: [lz4.encode.maxCompressedLength(data.len)]u8 = undefined;
+    var block: [lz4.encode.maxCompressedBlockLength(data.len)]u8 = undefined;
     const block_len = try lz4.encode.compressBlock(data, &block);
     var block_plain: [data.len]u8 = undefined;
     const block_plain_len = try lz4.decode.decompressBlock(

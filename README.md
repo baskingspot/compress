@@ -23,7 +23,7 @@ large for a stack. Streaming goes through `std.Io`. The module imports only
 | Namespace                        | Format                       | Support                                                  |
 | -------------------------------- | ---------------------------- | -------------------------------------------------------- |
 | [`snappy`](src/snappy/README.md) | Snappy blocks                | encode, decode, streaming                                |
-| [`lz4`](src/lz4/README.md)       | LZ4 blocks                   | encode, decode                                           |
+| [`lz4`](src/lz4/README.md)       | LZ4 blocks and frames        | encode (levels 1-12), decode, streaming                  |
 | [`flate`](src/flate/README.md)   | raw DEFLATE, RFC 1951        | encode, decode, streaming, preset dictionary             |
 | [`gzip`](src/gzip/README.md)     | gzip, RFC 1952, over `flate` | encode, decode, streaming                                |
 | [`zlib`](src/zlib/README.md)     | zlib, RFC 1950, over `flate` | encode, decode, streaming, preset dictionary             |

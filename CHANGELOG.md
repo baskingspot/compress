@@ -38,9 +38,22 @@ All notable changes to compress are recorded here. The format follows
   reserved Checks, unsupported filters, and corrupted metadata. Decoder only;
   `xz.encode` and `xz.Writer` land in a later change.
 - `lz4.encode.compressBlock` and `lz4.decode.decompressBlock`: raw LZ4 blocks
-  over caller-owned buffers, with `lz4.encode.maxCompressedLength` for sizing
-  and the decoded length supplied as the decode target's length. No allocation,
-  frame format, legacy format, high-compression mode, or dictionaries.
+  over caller-owned buffers, with `lz4.encode.maxCompressedBlockLength` for
+  sizing and the decoded length supplied as the decode target's length.
+- LZ4 frame format: `lz4.encode.compress`/`compressBuffered` and
+  `lz4.decode.decompress`, with XXH32 header, block, and content checksums,
+  linked blocks, skippable frames, and `lz4.encode.Level` 2-12 (lz4mid, hash
+  chains, and the optimal parser, byte-identical to liblz4 v1.10.0 on
+  independent blocks; level 1 is the fast class). `lz4.Writer` and `lz4.Reader` stream frames with the named
+  `lz4.Writer.Buffer` and `lz4.Reader.Buffer`.
+- `lz4.encode.compressBlockLevel`, `lz4.encode.compressBlockWithHistory`,
+  `lz4.decode.decompressBlockBounded`, and
+  `lz4.decode.decompressBlockWithHistory` for leveled and linked raw blocks.
+
+### Changed
+
+- `lz4.encode.maxCompressedLength` now returns the one-shot frame bound; the
+  raw-block bound moved to `lz4.encode.maxCompressedBlockLength`.
 
 ### Changed
 
