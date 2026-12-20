@@ -55,7 +55,7 @@ pub const xz = @import("xz/root.zig");
 /// buffers, no heap allocation. API: `src/zlib/README.md`. Format:
 /// docs/specs/rfc1950-zlib.txt.
 pub const zlib = @import("zlib/root.zig");
-/// zstd (RFC 8878): one-shot `encode.compress` (levels 1-10) and
+/// zstd (RFC 8878): one-shot `encode.compress` (levels 1-12) and
 /// `decode.decompress`, and the streaming `Reader` and `Writer`, with XXH64
 /// frame checksum verification and dictionaries (`zstd.Dictionary`, §5).
 /// Caller-owned buffers; only the `*Alloc` pumps allocate, for the call.
@@ -143,5 +143,8 @@ test {
     _ = zstd.decode.max_block_size;
     _ = zstd.decode.decompress;
     _ = zstd.Reader.streamAll;
+    try testing.expectEqual(zstd.encode.Level.@"11", zstd.encode.Level.fromInt(11).?);
+    try testing.expectEqual(zstd.encode.Level.@"12", zstd.encode.Level.fromInt(12).?);
+    try testing.expectEqual(@as(?zstd.encode.Level, null), zstd.encode.Level.fromInt(13));
     testing.refAllDecls(@This());
 }

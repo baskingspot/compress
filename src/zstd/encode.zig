@@ -1,18 +1,19 @@
 //! The zstd encoder's one-shot: `compress` writes one frame — the frame
 //! header, the block chain, and the XXH64 trailer — into a caller's buffer
-//! (`ZSTD_compress`, levels 1, 2, and 3). Nothing is allocated on the codec
-//! path; the per-block scratch (the match finder's tables, the literals
-//! buffer, and the sequence list) lives in the `Buffer(level)` — on the
-//! stack for `compress` (levels whose workspace fits the ~2 MiB budget),
-//! caller-owned for `compressBuffered`, or allocated for the call by
-//! `compressAlloc`. The source itself is the match history, so no window
-//! buffer exists (`decode`'s symmetry).
+//! (`ZSTD_compress`, levels 1 through 12). Nothing is allocated on the codec
+//! path; the per-block scratch (the match finder's tables, the optimal
+//! parser's state, the literals buffer, and the sequence list) lives in the
+//! `Buffer(level)` — on the stack for `compress` (levels whose workspace fits
+//! the ~2 MiB budget), caller-owned for `compressBuffered`, or allocated for
+//! the call by `compressAlloc`. The source itself is the match history, so
+//! no window buffer exists (`decode`'s symmetry).
 //!
 //! The frame declares its exact Frame_Content_Size in the smallest form
 //! (`§3.1.1.1.4`) and always carries the checksum (`§3.1.1`); the window is
 //! the smallest power of two covering the source, floor 1 KiB, capped at the
-//! level's default-row window (512 KiB, 1 MiB, or 2 MiB for levels 1, 2, 3),
-//! so a source that fits its window is single-segment (`§3.1.1.1.2`).
+//! level's default-row window (512 KiB for level 1, 1 MiB for level 2, 2 MiB
+//! for levels 3-8, 4 MiB for levels 9-12), so a source that fits its window
+//! is single-segment (`§3.1.1.1.2`).
 //!
 //! Format: docs/specs/rfc8878-zstd.txt §3.1.1 (the frame), §3.1.1.1
 //! (the frame header), §3.1.1.2 (the block chain).
@@ -38,15 +39,16 @@ const frame = @import("frame.zig");
 const golden = @import("golden.zig");
 const literals = @import("literals.zig");
 const match_compress = @import("match_compress.zig");
+const opt_compress = @import("opt_compress.zig");
 const sequences = @import("sequences.zig");
 const sequences_compress = @import("sequences_compress.zig");
 const split_compress = @import("split_compress.zig");
 
 /// The compression levels this encoder implements, named by the CLI scale.
 /// The tag is the level number, so `@backingInt` spells the CLI's value.
-/// Levels 1-10 are implemented (the fast, dfast, greedy, lazy, lazy2, and
-/// btlazy2 strategies across the four size classes); 11 and up are not
-/// representable.
+/// Levels 1-12 are implemented (the fast, dfast, greedy, lazy, lazy2,
+/// btlazy2, and btopt strategies across the four size classes); 13 and up are
+/// not representable.
 pub const Level = enum(u8) {
     /// The fast class: `ZSTD_fast`, byte-identical to `zstd -1`.
     @"1" = 1,
@@ -77,6 +79,14 @@ pub const Level = enum(u8) {
     /// Level 10: lazy2 in the default, <= 256-KiB, and <= 128-KiB classes
     /// (H22 in the default row), btlazy2 in the <= 16-KiB class.
     @"10" = 10,
+    /// Level 11: lazy2 in the default class, btlazy2 in the <= 256-KiB and
+    /// <= 128-KiB classes, and the btopt optimal parser in the <= 16-KiB
+    /// class (`clevels.h`).
+    @"11" = 11,
+    /// Level 12: lazy2 in the default class (H23), btlazy2 in the
+    /// <= 256-KiB and <= 128-KiB classes (C19 in the <= 256-KiB row), and
+    /// btopt with minMatch 3 (the HC3 table) in the <= 16-KiB class.
+    @"12" = 12,
 
     /// The level for a CLI-scale number, or `null` when this encoder does not
     /// implement it. Use this at a boundary where the number comes from
@@ -103,14 +113,12 @@ pub const Options = struct {
 pub const Error = error{
     /// `target` cannot hold the frame. Its contents are then unspecified.
     BufferTooSmall,
-    /// The level's workspace is too large for `compress`'s stack form: use
-    /// `compressBuffered` or `compressAlloc`. No level implemented today is
-    /// larger than the ~2 MiB stack budget; the name is the refusal the
-    /// levels above it land with.
+    /// The level's workspace is too large for `compress`'s stack form (levels
+    /// 4-12): use `compressBuffered` or `compressAlloc`.
     BufferRequired,
     /// A dictionary was supplied at a level whose dictionary path has not
-    /// landed (levels 4 and up); levels 1-3 support dictionaries. The frame
-    /// is refused rather than silently diverging from `zstd -D`.
+    /// landed (levels 4-12); levels 1-3 support dictionaries. The frame is
+    /// refused rather than silently diverging from `zstd -D`.
     DictionaryUnsupported,
 };
 
@@ -131,19 +139,35 @@ pub const AllocError = error{
 /// The one-shot's heavy per-block arrays, sized for a level capacity: the
 /// literals buffer, the sequence list, and the match finder's position
 /// tables for the worst frame any level <= `max_level` can run (dictionary
-/// attach widths included). The capacity is comptime, so a buffer cannot
-/// disagree with the largest level it serves; a runtime `options.level` must
-/// be <= `max_level` (a documented precondition, asserted in debug builds).
-/// `compress` puts one on the stack for levels 1-3 (at most 1.375 MiB);
-/// `compressBuffered` takes a pointer to one the caller owns.
+/// attach widths included), plus the optimal parser's state and HC3 table
+/// when the capacity reaches levels 11-12. The capacity is comptime, so a
+/// buffer cannot disagree with the largest level it serves; a runtime
+/// `options.level` must be <= `max_level` (a documented precondition,
+/// asserted in debug builds). `compress` puts one on the stack for levels
+/// 1-3 (at most 1.375 MiB); `compressBuffered` takes a pointer to one the
+/// caller owns.
 pub fn Buffer(comptime max_level: Level) type {
     const capacity = block_compress.tableCapacity(@backingInt(max_level));
+    const OptStorage = if (@backingInt(max_level) >= 11) opt_compress.State else struct {};
     return struct {
         literals: [block_compress.max_block_size]u8 = undefined,
         sequences: [block_compress.max_sequences]sequences_compress.Sequence = undefined,
         long_table: [capacity.long_entries]u32 = undefined,
         small_table: [capacity.small_entries]u32 = undefined,
         tag_table: [capacity.tag_entries]u8 = undefined,
+        /// The optimal parser's state, present only for a buffer whose
+        /// capacity reaches levels 11-12 (zero-sized below): the price and
+        /// match tables and the HC3 table.
+        opt_state: OptStorage = undefined,
+
+        const Self = @This();
+
+        /// The optimal parser's state pointer, or null when this buffer's
+        /// capacity is below levels 11-12.
+        fn optState(self: *Self) ?*opt_compress.State {
+            if (comptime @backingInt(max_level) >= 11) return &self.opt_state;
+            return null;
+        }
     };
 }
 
@@ -184,10 +208,10 @@ pub fn maxCompressedLength(source_len: usize) usize {
 /// `target`'s contents are unspecified after a failure. Nothing is allocated.
 ///
 /// The stack form keeps the level's `Buffer` on the stack only while it fits
-/// the documented ~2 MiB budget (levels 1-3 today); a level whose workspace
-/// is larger returns `error.BufferRequired` — use `compressBuffered` or
+/// the documented ~2 MiB budget (levels 1-3); a level whose workspace is
+/// larger (4-12) returns `error.BufferRequired` — use `compressBuffered` or
 /// `compressAlloc`. A dictionary at a level whose dictionary path has not
-/// landed returns `error.DictionaryUnsupported`.
+/// landed (4-12) returns `error.DictionaryUnsupported`.
 pub fn compress(source: []const u8, target: []u8, options: Options) Error!usize {
     // The convenience form: the heavy per-block arrays ride this frame, so
     // give encoding threads 2 MiB or more of stack (the README's figure).
@@ -197,8 +221,9 @@ pub fn compress(source: []const u8, target: []u8, options: Options) Error!usize 
         .@"2" => compressStack(.@"2", source, target, options),
         .@"3" => compressStack(.@"3", source, target, options),
         // The level-4 buffer is about 2.75 MiB, past the ~2 MiB stack
-        // budget: the safer buffered/allocating forms are required.
-        .@"4", .@"5", .@"6", .@"7", .@"8", .@"9", .@"10" => error.BufferRequired,
+        // budget: the safer buffered/allocating forms are required. Levels
+        // 11-12's buffers are about 21.8 and 42.8 MiB.
+        .@"4", .@"5", .@"6", .@"7", .@"8", .@"9", .@"10", .@"11", .@"12" => error.BufferRequired,
     };
 }
 
@@ -277,6 +302,10 @@ pub fn compressBuffered(
     dict.window_size = window_size;
     var cursor = try writeFrameHeader(source.len, params, options.dict, target);
     var state: block_compress.State = .init;
+    if (buffer.optState()) |opt| {
+        opt_compress.init(opt);
+        state.opt = opt;
+    }
     if (options.dict) |d| block_compress.seedFromDict(&state, d);
     // The finder's tables hold frame offsets and start zeroed; only the
     // ladder's chosen widths are touched, as the C zeroes its allocated table
@@ -412,6 +441,8 @@ pub fn compressAlloc(
         .@"8" => compressAllocLevel(.@"8", allocator, source, target, options),
         .@"9" => compressAllocLevel(.@"9", allocator, source, target, options),
         .@"10" => compressAllocLevel(.@"10", allocator, source, target, options),
+        .@"11" => compressAllocLevel(.@"11", allocator, source, target, options),
+        .@"12" => compressAllocLevel(.@"12", allocator, source, target, options),
     };
 }
 
@@ -1287,10 +1318,14 @@ test "compressBuffered and compressAlloc write the same frames, and the buffers 
     try testing.expectEqual(@as(usize, 6_946_820), @sizeOf(Buffer(.@"8")));
     try testing.expectEqual(@as(usize, 12_189_700), @sizeOf(Buffer(.@"9")));
     try testing.expectEqual(@as(usize, 22_675_460), @sizeOf(Buffer(.@"10")));
+    try testing.expectEqual(@as(usize, 22_890_116), @sizeOf(Buffer(.@"11")));
+    try testing.expectEqual(@as(usize, 44_910_212), @sizeOf(Buffer(.@"12")));
     try testing.expectEqual(@as(usize, 786_436), @sizeOf(DefaultBuffer));
-    // The unimplemented levels are not representable; the named forward
-    // refusals exist in the public error set.
-    try testing.expectEqual(@as(?Level, null), Level.fromInt(11));
+    // Levels 11-12 are representable; the unimplemented levels are not.
+    // The named forward refusals exist in the public error set.
+    try testing.expectEqual(@as(?Level, .@"11"), Level.fromInt(11));
+    try testing.expectEqual(@as(?Level, .@"12"), Level.fromInt(12));
+    try testing.expectEqual(@as(?Level, null), Level.fromInt(13));
     try testing.expectEqual(@as(?Level, null), Level.fromInt(19));
     const refusal: Error = error.BufferRequired;
     try testing.expectEqual(error.BufferRequired, refusal);
@@ -1804,9 +1839,9 @@ test "the Fibonacci histogram's deep literals tree round-trips" {
     _ = try expectRoundTrip(&source);
 }
 
-/// The implemented levels 4-10, in order.
+/// The implemented levels 4-12, in order.
 const lazy_levels = [_]Level{
-    .@"4", .@"5", .@"6", .@"7", .@"8", .@"9", .@"10",
+    .@"4", .@"5", .@"6", .@"7", .@"8", .@"9", .@"10", .@"11", .@"12",
 };
 
 /// Compress `source` at `level` through the allocator pump (the stack form
@@ -1829,7 +1864,7 @@ fn expectAllocRoundTrip(level: Level, source: []const u8) !usize {
     return written;
 }
 
-test "levels 4 through 10 round-trip through the landed decoder" {
+test "levels 4 through 12 round-trip through the landed decoder" {
     // RFC 8878 §3.1.1 — each level's frames decode to the source, byte for
     // byte, across the four `clevels.h` size classes and their boundaries,
     // with the sentinel overrun check.
@@ -1856,10 +1891,10 @@ test "levels 4 through 10 round-trip through the landed decoder" {
     }
 }
 
-test "levels 4 through 10 frames are the CLI's own bytes" {
+test "levels 4 through 12 frames are the CLI's own bytes" {
     // RFC 8878 §3.1 — the whole emission, header through trailer, against
     // the pinned CLI v1.5.7's file-form frames (`golden.zig`'s
-    // `encode4_*` .. `encode10_*` groups): the tiny class, the exact
+    // `encode4_*` .. `encode12_*` groups): the tiny class, the exact
     // <= 16-KiB, <= 128-KiB, and <= 256-KiB boundaries and shoulders, the
     // default class start, and the rle shape across the second block class.
     // Each CLI frame decodes back through our decoder to the input.
@@ -1944,6 +1979,26 @@ test "levels 4 through 10 frames are the CLI's own bytes" {
             .text_262145 = &golden.encode10_text_262145,
             .rle_133005 = &golden.encode10_rle_133005,
         },
+        .{
+            .text_100 = &golden.encode11_text_100,
+            .text_16384 = &golden.encode11_text_16384,
+            .text_16385 = &golden.encode11_text_16385,
+            .text_131072 = &golden.encode11_text_131072,
+            .text_131073 = &golden.encode11_text_131073,
+            .text_262144 = &golden.encode11_text_262144,
+            .text_262145 = &golden.encode11_text_262145,
+            .rle_133005 = &golden.encode11_rle_133005,
+        },
+        .{
+            .text_100 = &golden.encode12_text_100,
+            .text_16384 = &golden.encode12_text_16384,
+            .text_16385 = &golden.encode12_text_16385,
+            .text_131072 = &golden.encode12_text_131072,
+            .text_131073 = &golden.encode12_text_131073,
+            .text_262144 = &golden.encode12_text_262144,
+            .text_262145 = &golden.encode12_text_262145,
+            .rle_133005 = &golden.encode12_rle_133005,
+        },
     };
     var source: [270 * 1024]u8 = undefined;
     for (lazy_levels, targets) |level, expected| {
@@ -1976,7 +2031,63 @@ test "levels 4 through 10 frames are the CLI's own bytes" {
     }
 }
 
-test "levels 4 through 10 refuse the stack form and dictionaries" {
+test "levels 11 and 12 pin the btopt rich-shape anchors" {
+    // RFC 8878 §3.1 — the whole emission, header through trailer, for the
+    // words shape at 4096 B: the <= 16-KiB class's `btopt` optimal parser
+    // at level 11 (minMatch 4) and level 12 (minMatch 3 with the HC3 table),
+    // against the pinned CLI v1.5.7's file-form frames.
+    const gpa = testing.allocator;
+    var source: [4096]u8 = undefined;
+    golden.fillShape(.words, &source);
+    const target = try gpa.alloc(u8, maxCompressedLength(source.len));
+    defer gpa.free(target);
+    const cases = [_]struct { level: Level, bytes: []const u8 }{
+        .{ .level = .@"11", .bytes = &golden.encode11_words_4096 },
+        .{ .level = .@"12", .bytes = &golden.encode12_words_4096 },
+    };
+    for (cases) |case| {
+        const written = try compressAlloc(gpa, &source, target, .{ .level = case.level });
+        try testing.expectEqual(case.bytes.len, written);
+        try testing.expectEqualSlices(u8, case.bytes, target[0..written]);
+        const plain = try gpa.alloc(u8, source.len + 64);
+        defer gpa.free(plain);
+        internal.sentinel.fill(plain);
+        const decoded = try decode.decompress(case.bytes, plain, null);
+        try testing.expectEqual(source.len, decoded);
+        try testing.expectEqualSlices(u8, &source, plain[0..decoded]);
+        try internal.sentinel.expect(plain, decoded);
+    }
+}
+
+test "the level-12 buffer serves every lower implemented level" {
+    // The level-capacity contract: `Buffer(.@"12")` holds the worst tables
+    // among levels <= 12, so it runs a runtime level-4 (dfast H18/C18) or
+    // level-11 (btopt) frame as well as level 12. Every frame matches the
+    // allocator pump's bytes, byte for byte.
+    const gpa = testing.allocator;
+    var source: [16384]u8 = undefined;
+    golden.fillShape(.words, &source);
+    const buffer = try gpa.create(Buffer(.@"12"));
+    defer gpa.destroy(buffer);
+    const expected = try gpa.alloc(u8, maxCompressedLength(source.len));
+    defer gpa.free(expected);
+    const actual = try gpa.alloc(u8, maxCompressedLength(source.len));
+    defer gpa.free(actual);
+    inline for (.{ .@"4", .@"9", .@"10", .@"11", .@"12" }) |level| {
+        const expected_len = try compressAlloc(gpa, &source, expected, .{ .level = level });
+        const actual_len = try compressBuffered(
+            .@"12",
+            &source,
+            actual,
+            buffer,
+            .{ .level = level },
+        );
+        try testing.expectEqual(expected_len, actual_len);
+        try testing.expectEqualSlices(u8, expected[0..expected_len], actual[0..actual_len]);
+    }
+}
+
+test "levels 4 through 12 refuse the stack form and dictionaries" {
     const gpa = testing.allocator;
     var source: [1024]u8 = undefined;
     golden.fillShape(.text, &source);

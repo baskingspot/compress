@@ -313,6 +313,22 @@ fn classRow(level: u8, size: usize) Row {
             levelRow(17, 16, 17, 6, 4, 8, .lazy2)
         else
             levelRow(14, 15, 14, 9, 4, 8, .btlazy2),
+        11 => if (big)
+            levelRow(22, 21, 22, 6, 5, 16, .lazy2)
+        else if (medium)
+            levelRow(18, 18, 19, 5, 4, 12, .btlazy2)
+        else if (small)
+            levelRow(17, 17, 17, 5, 4, 8, .btlazy2)
+        else
+            levelRow(14, 15, 14, 3, 4, 12, .btopt),
+        12 => if (big)
+            levelRow(22, 22, 23, 6, 5, 32, .lazy2)
+        else if (medium)
+            levelRow(18, 19, 19, 7, 4, 12, .btlazy2)
+        else if (small)
+            levelRow(17, 18, 17, 7, 4, 12, .btlazy2)
+        else
+            levelRow(14, 15, 14, 4, 3, 24, .btopt),
         else => unreachable,
     };
 }

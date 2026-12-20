@@ -1,7 +1,7 @@
 # zstd
 
 Zstandard ([RFC 8878][rfc8878]) in pure Zig: an encoder with levels 1
-through 10 (byte-identical to the pinned reference CLI's levels 1 through 10
+through 12 (byte-identical to the pinned reference CLI's levels 1 through 12
 on the file form) and a complete decoder — frames, blocks, the Huffman and
 FSE entropy layers, the XXH64 content checksum, dictionaries (§5), and
 streaming `std.Io` adapters. It is the `compress.zstd` namespace; it imports
@@ -34,9 +34,9 @@ A dictionary (§5) is parsed once and handed to either direction. The
 `Dictionary` borrows the file bytes — keep them alive — and is about 1.3 MiB,
 mostly the match tables the encoder looks up (level 1's fast table, level 2's
 fast and dfast tables, and level 3's dfast pair). Encoder dictionary parity
-is levels 1-3 only; levels 4-10 refuse a dictionary with
-`error.DictionaryUnsupported` because their greedy/lazy paths need the CLI's
-dedicated dictionary search, which is deferred:
+is levels 1-3 only; levels 4-12 refuse a dictionary with
+`error.DictionaryUnsupported` because their greedy/lazy/lazy2/btlazy2/btopt
+paths need the CLI's dedicated dictionary search, which is deferred:
 
 ```zig
 // dict_file: the bytes of a `zstd --train` output, or any formatted
@@ -55,9 +55,9 @@ fn withDictionary(gpa: std.mem.Allocator, dict_file: []const u8, data: []const u
 
 Streaming, through the `std.Io` interfaces. `Writer.Buffer(.@"1", 19)` is
 about 1.5 MiB (`Buffer(.@"2", 20)` is 2.2 MiB for level 2, `Buffer(.@"3", 21)`
-is 3.7 MiB for level 3, and the level 4-10 buffers range from about 5 MiB to
-26 MiB) and `Reader.Buffer(1 MiB)` is 1.25 MiB: keep them in static or heap
-storage.
+is 3.7 MiB for level 3, and the level 4-12 buffers range from about 5 MiB to
+47 MiB at each level's default window) and `Reader.Buffer(1 MiB)` is 1.25 MiB:
+keep them in static or heap storage.
 
 ```zig
 fn compressTo(out: *std.Io.Writer, bytes: []const u8,
@@ -125,10 +125,10 @@ zstd.encode.AllocError = error{ BufferTooSmall, DictionaryUnsupported, OutOfMemo
 zstd.encode.compress(source: []const u8, target: []u8, options: Options)
     error{BufferTooSmall, BufferRequired, DictionaryUnsupported}!usize
     // The stack form keeps the level's workspace on the stack only while it
-    // fits the documented ~2 MiB stack budget (levels 1-3). Levels 4-10's
-    // workspace is larger (2.75 MiB to 21.6 MiB) and returns
+    // fits the documented ~2 MiB stack budget (levels 1-3). Levels 4-12's
+    // workspace is larger (2.75 MiB to 42.8 MiB) and returns
     // `error.BufferRequired`: use `compressBuffered` or `compressAlloc`.
-    // A dictionary at levels 4-10 returns `error.DictionaryUnsupported`
+    // A dictionary at levels 4-12 returns `error.DictionaryUnsupported`
     // (levels 1-3 keep the dictionary byte class).
 zstd.encode.compressBuffered(comptime max_level: Level, source: []const u8,
     target: []u8, buffer: *Buffer(max_level), options: Options)
@@ -136,7 +136,7 @@ zstd.encode.compressBuffered(comptime max_level: Level, source: []const u8,
     // The same encoder over a caller-owned `Buffer(max_level)`, which serves
     // any runtime `options.level <= max_level` (documented precondition;
     // debug builds assert it). No allocation; about 64 KiB of thread stack.
-    // Covers every implemented level, including levels 4-10.
+    // Covers every implemented level, including levels 4-12.
 zstd.encode.compressAlloc(allocator: Allocator, source: []const u8, target: []u8,
     options: Options) error{BufferTooSmall, DictionaryUnsupported, OutOfMemory}!usize
     // Allocates the `options.level`-sized `Buffer` from `allocator` for the
@@ -145,8 +145,9 @@ zstd.encode.compressAlloc(allocator: Allocator, source: []const u8, target: []u8
 zstd.encode.Buffer(comptime max_level: Level) type
     // literals 128 KiB + sequences 512 KiB + the finder tables every level
     // <= max_level can take (dictionary-attach widths included for 1-3;
-    // dfast's H18/C18 pair, the lazy row matcher's hash+tag tables, and the
-    // hash-chain/btlazy2 chain table for 4-10):
+    // dfast's H18/C18 pair, the lazy row matcher's hash+tag tables, the
+    // hash-chain/btlazy2/btopt binary-tree table, and the optimal parser's
+    // state + HC3 table for 11-12):
     //   .@"1": long 1 << 15 entries (128 KiB), no small table (about 768 KiB)
     //   .@"2": long 1 << 16 (256 KiB) + small 1 << 14 (64 KiB) (about 960 KiB)
     //   .@"3": long 1 << 17 (512 KiB) + small 1 << 16 (256 KiB) (1.375 MiB)
@@ -155,10 +156,15 @@ zstd.encode.Buffer(comptime max_level: Level) type
     //   .@"7", .@"8": long 1 << 20 + small 1 << 18 + tag 1 << 20 (about 6.63 MiB)
     //   .@"9": long 1 << 21 + small 1 << 18 + tag 1 << 21 (about 11.6 MiB)
     //   .@"10": long 1 << 22 + small 1 << 18 + tag 1 << 22 (about 21.6 MiB)
+    //   .@"11": long 1 << 22 + small 1 << 18 + tag 1 << 22 + opt state
+    //           (214,656 B, HC3 table included) (about 21.8 MiB)
+    //   .@"12": long 1 << 23 + small 1 << 19 + tag 1 << 23 + opt state
+    //           (about 42.8 MiB)
 zstd.encode.DefaultBuffer // Buffer(.@"1"): about 768 KiB
 zstd.encode.maxCompressedLength(input_len: usize) usize // 18-byte header cap + 3/block + input_len + 4
 zstd.encode.Level = enum(u8) { @"1" = 1, @"2" = 2, @"3" = 3, @"4" = 4, @"5" = 5,
-    @"6" = 6, @"7" = 7, @"8" = 8, @"9" = 9, @"10" = 10 }  // the CLI scale's numbers
+    @"6" = 6, @"7" = 7, @"8" = 8, @"9" = 9, @"10" = 10, @"11" = 11,
+    @"12" = 12 }  // the CLI scale's numbers
 zstd.encode.Options = struct { level: Level, dict: ?*const Dictionary } // .{}: level 1, no dictionary
     // level: the implemented classes, named by the CLI-scale number:
     //   @"1": the level-1 class — the `zstd -1` byte pin: the fast finder,
@@ -188,17 +194,23 @@ zstd.encode.Options = struct { level: Level, dict: ?*const Dictionary } // .{}: 
     //         classes, btlazy2 in the <= 16 KiB class; byChunks2.
     //   @"10": lazy2 in the default (H22), <= 256 KiB, and <= 128 KiB
     //         classes, btlazy2 in the <= 16 KiB class; byChunks2.
-    // Levels 4-10 are byte-identical to the pinned CLI's file form up to the
-    // level's job size (8 MiB at levels 3-8, 16 MiB at levels 9-10); above it
+    //   @"11": lazy2 in the default (H22), btlazy2 in the <= 256 KiB
+    //         (C18/H19) and <= 128 KiB (C17/H17) classes, btopt (the optimal
+    //         parser) in the <= 16 KiB class; byChunks2.
+    //   @"12": lazy2 in the default (H23), btlazy2 in the <= 256 KiB
+    //         (C19/H19) and <= 128 KiB (C18/H17) classes, btopt with
+    //         minMatch 3 (the HC3 table) in the <= 16 KiB class; byChunks2.
+    // Levels 4-12 are byte-identical to the pinned CLI's file form up to the
+    // level's job size (8 MiB at levels 3-8, 16 MiB at levels 9-12); above it
     // the CLI's multithread form splits jobs, so the pin there is
     // round-trip-only. Another level is not representable; a numeric level
     // from a config maps with Level.fromInt and handles the null at that
     // boundary. Each level's `Writer` match-table region grows to the tables
     // that level needs and its default window is log 19 (level 1), 20
-    // (level 2), 21 (levels 3-8), or 22 (levels 9-10)
+    // (level 2), 21 (levels 3-8), or 22 (levels 9-12)
     // (`Writer.defaultWindowLog`), so
     // `Writer.Buffer(max_level, defaultWindowLog(level))` is its default.
-    // dict: levels 1-3 keep the CLI's dictionary byte class; levels 4-10
+    // dict: levels 1-3 keep the CLI's dictionary byte class; levels 4-12
     // return `error.DictionaryUnsupported` (their greedy/lazy dictionary
     // paths need the CLI's dedicated dictionary search, which is deferred).
 
@@ -226,22 +238,24 @@ zstd.decode.DecompressError = error{
 // Streaming encode. One `Writer` writes one frame; `finish` is required.
 // `streamAllAlloc` takes the level's default window: 19 for level 1 (about
 // 1.5 MiB), 20 for level 2 (about 2.2 MiB), 21 for levels 3-8 (3.7 to 8.9 MiB
-// depending on the capacity), 22 for levels 9-10 (about 15.9 and 25.9 MiB).
+// depending on the capacity), 22 for levels 9-12 (about 15.9, 25.9, 26.1,
+// and 47.1 MiB).
 zstd.Writer.Buffer(comptime max_level: Level, comptime window_log: usize) type
     // history (1 << window_log) + block min(128 KiB, 1 << window_log)
     // + literals (the block) + the block's output (the block + 3)
     // + the finder's tables for every level <= max_level (dictionary-attach
     //   widths included at levels 1-3): long, small (dfast's small table or
-    //   the lazy chain/btree table), and the row matcher's tag table, sized
-    //   as in `encode.Buffer` above (the frame's own slices are narrower
-    //   when no dictionary is in play)
+    //   the lazy chain/btree table), the row matcher's tag table, and for
+    //   levels 11-12 the optimal parser's state and HC3 table, sized as in
+    //   `encode.Buffer` above (the frame's own slices are narrower when no
+    //   dictionary is in play)
     // + sequences 12 * (block / 3 + 1); window_log must be 10 to 31.
     // A buffer serves any runtime `options.level <= max_level` (documented
     // precondition; debug builds assert it).
 zstd.Writer.default_window_log: usize // 19: a 512 KiB window, level 1's default row
 zstd.Writer.level2_default_window_log: usize // 20: the level-2 class's window (1 MiB)
 zstd.Writer.level3_default_window_log: usize // 21: the dfast class's window (2 MiB)
-zstd.Writer.defaultWindowLog(level: Level) usize // 19, 20, 21 (levels 3-8), or 22 (levels 9-10)
+zstd.Writer.defaultWindowLog(level: Level) usize // 19, 20, 21 (levels 3-8), or 22 (levels 9-12)
 zstd.Writer.DefaultBuffer // Buffer(.@"1", default_window_log): about 1.5 MiB
 zstd.Writer.init(comptime max_level: Level, comptime window_log: usize,
     output: *Io.Writer, buffer: *Buffer(max_level, window_log),
@@ -312,7 +326,7 @@ state — so `encode` exposes only the names above.
   dictionary never expires mid-frame. Without a dictionary no ID is named.
   The window is the smallest power of two covering the input, floor 1 KiB,
   capped at the level's default-row window (512 KiB at level 1, 1 MiB at
-  level 2, 2 MiB at levels 3-8, 4 MiB at levels 9-10); when the input fits it
+  level 2, 2 MiB at levels 3-8, 4 MiB at levels 9-12); when the input fits it
   the frame is single-segment, and above the cap it declares the cap. A frame that attaches
   a dictionary at or below the source cutoff takes the dictionary's own hash
   width and match width (the C's `ZSTD_resetCCtx_byAttachingCDict`); a larger
@@ -327,36 +341,40 @@ state — so `encode` exposes only the names above.
   shift) is stored raw; a block of one repeated byte becomes an RLE block,
   except the frame's first block, which is never RLE (a zstd ≤ 1.4.3 CLI
   convention); literals pick their Huffman modes from the C's ladder (floor
-  64 literals through btlazy2, a dictionary-valid tree at 6; `preferRepeat`
-  below lazy only), and sequences use the C's fast heuristic (with
+  64 literals through btlazy2, 32 at btopt, a dictionary-valid tree at 6;
+  `preferRepeat` below lazy only), and sequences use the C's fast heuristic
+  (with
   `mult = 10 - strategy`: fast 9, dfast 8, greedy 7) through greedy and the
   integer bit-cost comparison (default vs previous vs compressed table) from
   lazy up. The finder above the ladder is the level and size class's:
   level 1 and level 2's fast classes run the fast scan (minMatch 4/5/6/7 by
   row); level 2's <= 256 KiB class, level 3, and level 4's default and
-  <= 128 KiB classes run the dfast scan; levels 4-10 run the greedy, lazy,
-  lazy2, or btlazy2 parser by class (level 4 greedy in <= 256 KiB/<= 16 KiB;
-  5 greedy/lazy; 6 lazy/lazy2; 7 lazy/lazy2; 8 lazy2; 9-10 lazy2/btlazy2),
-  with the row match finder when the adjusted window log exceeds 14 and the
-  hash chain below it (btlazy2 is the binary tree). The pre-block splitter
-  is ported for every strategy the levels use: fast → `fromBorders`, dfast →
-  `byChunks` level 0 (rate 43), greedy and lazy → level 1 (rate 11), lazy2
-  and btlazy2 → level 2 (rate 5). Every frame is valid zstd that the CLI,
-  libzstd, and this package's decoder accept, and the whole frame reproduces
-  the pinned CLI v1.5.7's `zstd -1` through `zstd -10` bytes on the corpus
-  shapes, on the tests' fixtures, and on the non-ASCII, RFC-text, mixed,
-  random, rle, and over-512-KiB inputs of `just zstd-oracle`. Each level's
-  pin is the CLI's file form with default threading, over inputs up to the
-  level's job size (2 MiB at level 1, 4 MiB at level 2, 8 MiB at levels 3-8,
-  16 MiB at levels 9-10): above it the CLI's multithreaded form splits the
-  input into jobs whose boundary blocks no single-call encoder produces, so
-  the pin there is round-trip-only. With a dictionary the target is the CLI's
+  <= 128 KiB classes run the dfast scan; levels 4-12 run the greedy, lazy,
+  lazy2, btlazy2, or optimal parser by class (level 4 greedy in
+  <= 256 KiB/<= 16 KiB; 5 greedy/lazy; 6 lazy/lazy2; 7 lazy/lazy2; 8 lazy2;
+  9-10 lazy2/btlazy2; 11-12 lazy2 in the default class, btlazy2 in
+  <= 256 KiB and <= 128 KiB, and the `btopt` optimal parser in <= 16 KiB,
+  with the HC3 3-byte hash table at level 12's `minMatch` 3), with the row
+  match finder when the adjusted window log exceeds 14 and the hash chain
+  below it (btlazy2 is the binary tree). The pre-block splitter is ported
+  for every strategy the levels use: fast → `fromBorders`, dfast → `byChunks`
+  level 0 (rate 43), greedy and lazy → level 1 (rate 11), lazy2 and btlazy2 →
+  level 2 (rate 5), and btopt → level 3 (rate 1). Every frame is valid zstd
+  that the CLI, libzstd, and this package's decoder accept, and the whole
+  frame reproduces the pinned CLI v1.5.7's `zstd -1` through `zstd -12` bytes
+  on the corpus shapes, on the tests' fixtures, and on the non-ASCII,
+  RFC-text, mixed, random, rle, and over-512-KiB inputs of `just zstd-oracle`.
+  Each level's pin is the CLI's file form with default threading, over inputs
+  up to the level's job size (2 MiB at level 1, 4 MiB at level 2, 8 MiB at
+  levels 3-8, 16 MiB at levels 9-12): above it the CLI's multithreaded form
+  splits the input into jobs whose boundary blocks no single-call encoder
+  produces, so the pin there is round-trip-only. With a dictionary the target is the CLI's
   `zstd -D dict -1`, `-2`, and `-3`: the same form-matched parity, one-shot
   against the file form and `Writer` against the pipe form (level 1), over
   CLI-trained dictionaries — including the attach/copy switches at the 8-KiB
   (fast) and 16-KiB (dfast) source cutoffs and the frames for
   incomplete-statistics dictionaries, whose unpromoted tables degrade exactly
-  as the C's do. Encoder dictionaries are refused at levels 4-10 with
+  as the C's do. Encoder dictionaries are refused at levels 4-12 with
   `error.DictionaryUnsupported` (the greedy/lazy dictionary paths need the
   CLI's dedicated dictionary search, deferred). One deliberate difference can
   show up outside the pinned set: the C's old-decoder workaround (a 2-byte
@@ -386,12 +404,13 @@ state — so `encode` exposes only the names above.
   accepts them. On inputs where the pre-block splitter cuts a block, the CLI's
   unknown-size pipe path runs its multithreaded compressor, which feeds the
   whole job to one frame chunk and cuts different boundaries from a chunked
-  `Writer`; those frames stay round-trip-only. Levels 2-10's `Writer` frames
+  `Writer`; those frames stay round-trip-only. Levels 2-12's `Writer` frames
   run the streaming class (the `clevels.h` default row's widths and strategy
   with the caller's window log, e.g. level 2 windowLog 20, hashLog 16,
   minMatch 6; level 3 windowLog 21, hashLog 17, chainLog 16, 5-byte hashing;
-  levels 4-10 the default row's dfast/greedy/lazy/lazy2 class and tables at
-  `defaultWindowLog(level)`). The CLI's pipe form at levels 2-10 chunks its
+  levels 4-12 the default row's dfast/greedy/lazy/lazy2 class and tables at
+  `defaultWindowLog(level)`; level 12's lazy2 row is H23). The CLI's pipe
+  form at levels 2-12 chunks its
   input through the multithreaded path, so those frames are valid streams
   rather than a byte pin: every decoder accepts them and the oracle checks
   them.
@@ -477,7 +496,7 @@ state — so `encode` exposes only the names above.
   same bisect: 37-48 KiB release, 41-57 KiB debug, flat from 600 KiB to 1.5 MiB
   of input; give them 64 KiB and keep the thread's own frames small).
   `encode.compress` only takes the stack form while the level's `Buffer` fits
-  the ~2 MiB budget (levels 1-3); levels 4-10 return `error.BufferRequired`
+  the ~2 MiB budget (levels 1-3); levels 4-12 return `error.BufferRequired`
   and must use `compressBuffered` or `compressAlloc`.
 - **Allocation.** None on any codec path. `Reader.streamFrameAlloc` and
   `Reader.streamAllAlloc` allocate one `Reader.DefaultBuffer` (8 MiB + 256
@@ -485,8 +504,9 @@ state — so `encode` exposes only the names above.
   `Writer.Buffer(options.level, Writer.defaultWindowLog(options.level))` — about
   1.5 MiB at level 1, 2.2 MiB at level 2, 3.7 MiB at level 3, 5.0 MiB at
   level 4, 6.4 MiB at levels 5-6, 8.9 MiB at levels 7-8, 15.9 MiB at level 9,
-  25.9 MiB at level 10 — and `encode.compressAlloc` allocates the level's
-  `encode.Buffer` (about 768 KiB for level 1 to about 21.6 MiB for level 10).
+  25.9 MiB at level 10, 26.1 MiB at level 11, 47.1 MiB at level 12 — and
+  `encode.compressAlloc` allocates the level's `encode.Buffer` (about 768 KiB
+  for level 1 to about 42.8 MiB for level 12).
   Each is taken from your allocator for the call and freed before returning;
   a failed allocation is `error.OutOfMemory`.
 - **Reader input.** `input` needs a buffer of at least 4 bytes; `Io.Reader.fixed`
@@ -496,19 +516,23 @@ state — so `encode` exposes only the names above.
 
 ## Limitations
 
-- Levels 1 through 10 only: levels 1-4 finish the fast/dfast band (level 2
+- Levels 1 through 12 only: levels 1-4 finish the fast/dfast band (level 2
   is fast except for the <= 256 KiB dfast class; level 4 is dfast in the
   default and <= 128 KiB classes and greedy in the <= 256 KiB and <= 16 KiB
-  classes), and levels 5-10 run greedy, lazy, lazy2, and btlazy2 by size
-  class (level 9-10 default row windowLog 22, btlazy2 in the <= 16 KiB
-  class). Levels 11 and up are distinct output classes this package cannot
-  produce, and `Level` cannot represent them. Levels 2-10 are byte-pinned on
-  the CLI's file form only: their `Writer` frames run the same streaming
-  classes (the default row's widths and strategy with the caller's window
-  log) but are not byte-pinned against the CLI's pipe form, which chunks
-  through the CLI's multithreaded path.
+  classes), levels 5-10 run greedy, lazy, lazy2, and btlazy2 by size class
+  (level 9-10 default row windowLog 22, btlazy2 in the <= 16 KiB class), and
+  levels 11-12 add the `btopt` optimal parser in the <= 16 KiB class while
+  their larger classes run lazy2 (default row) and btlazy2 (<= 256 KiB and
+  <= 128 KiB). Levels 13 and up are distinct output classes this package
+  cannot produce (the post-sequence block splitter, btultra, HUF
+  optimal-depth search, and btultra2 are not ported), and `Level` cannot
+  represent them. Levels 2-12 are byte-pinned on the CLI's file form only:
+  their `Writer` frames run the same streaming classes (the default row's
+  widths and strategy with the caller's window log) but are not byte-pinned
+  against the CLI's pipe form, which chunks through the CLI's multithreaded
+  path.
 - Dictionaries are byte-pinned at levels 1, 2, and 3. A dictionary at levels
-  4-10 returns `error.DictionaryUnsupported` rather than diverging from
+  4-12 returns `error.DictionaryUnsupported` rather than diverging from
   `zstd -D`: the greedy/lazy dictionary output depends on the CLI's dedicated
   dictionary search (DDS), which is not ported yet.
 - No trainer: a dictionary is an input. `zstd --train` (the CLI's fastCover)
@@ -524,19 +548,19 @@ state — so `encode` exposes only the names above.
 
 `just test` runs the unit tests: frames built by hand or produced by `zstd`
 1.5.7 and checked against it — including the encoder's own output, which
-reproduces the CLI's `zstd -1` through `zstd -10` bytes on the recorded
+reproduces the CLI's `zstd -1` through `zstd -12` bytes on the recorded
 fixtures and class boundaries — tables from the RFC, encode and decode round
-trips at all ten levels (with a dictionary at levels 1-3), and a check on
+trips at all twelve levels (with a dictionary at levels 1-3), and a check on
 every decode that no byte past the output was written.
 `just zstd-oracle` cross-checks both directions against the reference CLI and
-klauspost/compress at levels 1 through 10 on the corpus, non-ASCII, RFC-text,
+klauspost/compress at levels 1 through 12 on the corpus, non-ASCII, RFC-text,
 mixed, random, rle, and over-512-KiB inputs — including the exact size-class
 boundaries at every level, and one input above the low levels' job sizes,
 where the pin is round-trip-only — including the strict Window_Size check the
 C decoder does not make, plus the dictionary rows: a CLI-trained dictionary
 over the corpus shapes, every `-D` frame decoded here and by klauspost's
 `WithDecoderDicts` at levels 1-3, the mismatch matrix, the §5 boundary pair
-with the CLI's own verdicts recorded, and the levels 4-10
+with the CLI's own verdicts recorded, and the levels 4-12
 `DictionaryUnsupported` refusals.
 `just fuzz 1M` runs the fuzz targets (safe only), and `just check-32`
 runs a large-frame probe on wasm32-wasi under wasmtime. `just corpus` generates
