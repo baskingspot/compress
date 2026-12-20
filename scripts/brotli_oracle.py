@@ -611,6 +611,11 @@ optimal_encode_inputs = [
     ("390 KiB RFC file", (root / "docs/specs/rfc7932-brotli.txt").read_bytes()),
     (">=1 MiB prose file", gen_prose(1048577)),
     (">=1.2 MiB mixed file", mixed_1m),
+    ("1008-byte window step", boundary_shape(1008)),
+    ("1009-byte window step", boundary_shape(1009)),
+    ("262,144-byte lgblock-18 file", boundary_shape(262144)),
+    ("524,288-byte CLI read boundary", boundary_shape(524288)),
+    ("524,289-byte CLI read-boundary neighbour", boundary_shape(524289)),
 ]
 optimal_encode_rows = 0
 optimal_encode_windows: set[int] = set()
@@ -753,7 +758,7 @@ rows = (
     + optimal_stream_rows
     + optimal_file_rows
 )
-EXPECTED_ROWS = 1158
+EXPECTED_ROWS = 1168
 assert rows == EXPECTED_ROWS, f"brotli-oracle: {rows} rows, expected {EXPECTED_ROWS}"
 
 print(

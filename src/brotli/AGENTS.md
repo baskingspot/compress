@@ -1319,12 +1319,13 @@ the 22-size boundary ladder, the small-window (≤65,520-byte) and ≥1-MiB
 size-hint inputs, and the file-form decode lane at every implemented quality;
 the Writer rows cover q0..q9 × windows 10/16/22/24 and the stream contract
 (decoded by the CLI, Go, and ours). The optimal-parse qualities q10/q11 add
-a smaller class-complete matrix (12 inputs × 2 qualities: the 8/12-byte,
+a smaller class-complete matrix (17 inputs × 2 qualities: the 8/12-byte,
 8 KiB, random, rle, 64 KiB prose/words, 65,520-byte W16, RFC, ≥1 MiB prose,
-and ≥1.2 MiB mixed rows), 34 Writer rows (four shapes × windows 10/16/22/24
+≥1.2 MiB mixed, and five boundary sizes — 1008/1009, 262,144, and
+524,288/524,289 — rows), 34 Writer rows (four shapes × windows 10/16/22/24
 plus a ≥1 MiB prose row at w22, per quality), and 10 file-form decode rows;
-the 22-size boundary ladder stays q0-q9-only. The fixed row total is
-`EXPECTED_ROWS = 1158`; the truncation and corruption batteries scale with
+the full 22-size boundary ladder stays q0-q9-only. The fixed row total is
+`EXPECTED_ROWS = 1168`; the truncation and corruption batteries scale with
 the input files and stream lengths and are reported separately. The oracle
 harness takes the numeric quality on `encode`/`encode-stream` and refuses
 only qualities above 11 with `UnsupportedQuality`. The brotli harness is
