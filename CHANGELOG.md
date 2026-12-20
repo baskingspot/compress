@@ -30,6 +30,13 @@ All notable changes to compress are recorded here. The format follows
   `zstd.Writer.init`, and `zstd.Writer.streamAll` take the level capacity;
   `zstd.Writer.level2_default_window_log` is 20, and `defaultWindowLog` covers
   all three levels.
+- `xz.decode.decompress` and the streaming `xz.Reader` (`Reader.init`,
+  `Reader.Buffer`, `Reader.DefaultBuffer`, `Reader.streamOne`, `Reader.streamAll`)
+  for `.xz` Streams: a single LZMA2 filter per Block, all four defined Checks
+  verified (None, CRC-32, CRC-64, SHA-256), Index and Footer verification,
+  concatenated Streams and Stream Padding in `streamAll`, and named errors for
+  reserved Checks, unsupported filters, and corrupted metadata. Decoder only;
+  `xz.encode` and `xz.Writer` land in a later change.
 - `lz4.encode.compressBlock` and `lz4.decode.decompressBlock`: raw LZ4 blocks
   over caller-owned buffers, with `lz4.encode.maxCompressedLength` for sizing
   and the decoded length supplied as the decode target's length. No allocation,

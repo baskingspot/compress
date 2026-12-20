@@ -143,6 +143,20 @@ and dependency with a license that is not ours.
   targets. The algorithm is ported with the change; the attribution covers
   the reference. std's `XxHash64` stays in the tests as the differential
   oracle.
+- `src/xz/testdata/*.xz.base64`: the 70 small `good-*`, `bad-*`, and
+  `unsupported-*` `.xz` vectors vendored verbatim from XZ Utils 5.8.4
+  (0BSD; `tests/files/README` and `COPYING`) `tests/files/`, excluding the
+  51,316-byte `good-1-delta-lzma2.tiff.xz` and the `.lzma`/`.lz` vectors.
+  Attribution: Copyright the XZ Utils authors (Lasse Collin and
+  contributors), https://tukaani.org/xz/.
+- `src/xz/lzma2.zig`, `src/xz/lzma.zig`, `src/xz/frame.zig`: the LZMA2 chunk
+  wire format and reset state machine, and the LZMA1 core, follow the public
+  LZMA specification (docs/specs/lzma-specification.txt) and, where the
+  vendored xz specification leaves filter-specific data out of scope, the
+  reference liblzma 5.8.4 (0BSD) `src/liblzma/lzma/lzma2_decoder.c`,
+  `src/liblzma/lzma/lzma_decoder.c`, and
+  `src/liblzma/rangecoder/range_decoder.h`. The code is a reimplementation;
+  attribution: Copyright the XZ Utils authors, https://tukaani.org/xz/.
 - `src/flate/encode.zig` persistent `FinderTable`: the `Lookup`/persistent-chain
   design in Zig std's `std.compress.flate` (MIT) is studied, not copied
   (absolute wrapping positions).

@@ -162,6 +162,12 @@ zstd-oracle:
     go build -C scripts/zstd_klauspost -o ../../zig-out/bin/zstd-klauspost .
     uv run scripts/zstd_oracle.py
 
+[doc("Check the xz decoder against the reference xz CLI and Python lzma: presets, the Check matrix, dictionary and property corners, multi-Stream files, the curated fixtures, and a corruption and truncation battery")]
+[group("conformance")]
+xz-oracle:
+    zig build xz-oracle-harness
+    uv run scripts/xz_oracle.py
+
 [doc("Check brotli against the reference CLI, brotli 1.2.0 or newer, and andybalholm/brotli, in both directions: decode the CLI's streams, and encode at quality 3 with byte parity to the CLI's file form")]
 [group("conformance")]
 brotli-oracle:

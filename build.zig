@@ -2,15 +2,19 @@ const std = @import("std");
 const Build = std.Build;
 const comptimePrint = std.fmt.comptimePrint;
 
-/// The codecs with an example CLI (examples/<codec>.zig). brotli's is
-/// decode-only.
-const example_codecs = [_][]const u8{ "brotli", "snappy", "lz4", "flate", "gzip", "zlib", "zstd" };
+/// The codecs with an example CLI (examples/<codec>.zig). brotli's and xz's
+/// are decode-only.
+const example_codecs = [_][]const u8{
+    "brotli", "snappy", "lz4", "flate", "gzip", "zlib", "zstd", "xz",
+};
 
 /// The codecs with a local bench (src/<codec>/bench.zig).
 const bench_codecs = [_][]const u8{ "snappy", "lz4", "flate", "gzip", "zlib", "zstd", "brotli" };
 
 /// The codecs with an oracle harness (src/<codec>/oracle.zig).
-const oracle_codecs = [_][]const u8{ "brotli", "flate", "gzip", "snappy", "lz4", "zlib", "zstd" };
+const oracle_codecs = [_][]const u8{
+    "brotli", "flate", "gzip", "snappy", "lz4", "zlib", "zstd", "xz",
+};
 
 /// One binary fixture the golden data commits as base64 text: `path` is the
 /// committed file, `name` the file name it decodes back to inside the
@@ -50,6 +54,76 @@ const fixtures = [_]Fixture{
     .{ .path = "src/zstd/testdata/dict-trained.bin.base64" },
     .{ .path = "src/zstd/testdata/dict-zero-weight.bin.base64" },
     .{ .path = "src/zstd/testdata/dict-zw.zst.base64" },
+    .{ .path = "src/xz/testdata/bad-0-backward_size.xz.base64" },
+    .{ .path = "src/xz/testdata/bad-0-empty-truncated.xz.base64" },
+    .{ .path = "src/xz/testdata/bad-0-footer_magic.xz.base64" },
+    .{ .path = "src/xz/testdata/bad-0-header_magic.xz.base64" },
+    .{ .path = "src/xz/testdata/bad-0-index-1.xz.base64" },
+    .{ .path = "src/xz/testdata/bad-0-nonempty_index.xz.base64" },
+    .{ .path = "src/xz/testdata/bad-0cat-alone.xz.base64" },
+    .{ .path = "src/xz/testdata/bad-0cat-header_magic.xz.base64" },
+    .{ .path = "src/xz/testdata/bad-0catpad-empty.xz.base64" },
+    .{ .path = "src/xz/testdata/bad-0pad-empty.xz.base64" },
+    .{ .path = "src/xz/testdata/bad-1-block_header-1.xz.base64" },
+    .{ .path = "src/xz/testdata/bad-1-block_header-2.xz.base64" },
+    .{ .path = "src/xz/testdata/bad-1-block_header-3.xz.base64" },
+    .{ .path = "src/xz/testdata/bad-1-block_header-4.xz.base64" },
+    .{ .path = "src/xz/testdata/bad-1-block_header-5.xz.base64" },
+    .{ .path = "src/xz/testdata/bad-1-block_header-6.xz.base64" },
+    .{ .path = "src/xz/testdata/bad-1-check-crc32-2.xz.base64" },
+    .{ .path = "src/xz/testdata/bad-1-check-crc32.xz.base64" },
+    .{ .path = "src/xz/testdata/bad-1-check-crc64.xz.base64" },
+    .{ .path = "src/xz/testdata/bad-1-check-sha256.xz.base64" },
+    .{ .path = "src/xz/testdata/bad-1-index-huge-uncomp.xz.base64" },
+    .{ .path = "src/xz/testdata/bad-1-lzma2-1.xz.base64" },
+    .{ .path = "src/xz/testdata/bad-1-lzma2-10.xz.base64" },
+    .{ .path = "src/xz/testdata/bad-1-lzma2-11.xz.base64" },
+    .{ .path = "src/xz/testdata/bad-1-lzma2-2.xz.base64" },
+    .{ .path = "src/xz/testdata/bad-1-lzma2-3.xz.base64" },
+    .{ .path = "src/xz/testdata/bad-1-lzma2-4.xz.base64" },
+    .{ .path = "src/xz/testdata/bad-1-lzma2-5.xz.base64" },
+    .{ .path = "src/xz/testdata/bad-1-lzma2-6.xz.base64" },
+    .{ .path = "src/xz/testdata/bad-1-lzma2-7.xz.base64" },
+    .{ .path = "src/xz/testdata/bad-1-lzma2-8.xz.base64" },
+    .{ .path = "src/xz/testdata/bad-1-lzma2-9.xz.base64" },
+    .{ .path = "src/xz/testdata/bad-1-stream_flags-1.xz.base64" },
+    .{ .path = "src/xz/testdata/bad-1-stream_flags-2.xz.base64" },
+    .{ .path = "src/xz/testdata/bad-1-stream_flags-3.xz.base64" },
+    .{ .path = "src/xz/testdata/bad-1-vli-1.xz.base64" },
+    .{ .path = "src/xz/testdata/bad-1-vli-2.xz.base64" },
+    .{ .path = "src/xz/testdata/bad-2-compressed_data_padding.xz.base64" },
+    .{ .path = "src/xz/testdata/bad-2-index-1.xz.base64" },
+    .{ .path = "src/xz/testdata/bad-2-index-2.xz.base64" },
+    .{ .path = "src/xz/testdata/bad-2-index-3.xz.base64" },
+    .{ .path = "src/xz/testdata/bad-2-index-4.xz.base64" },
+    .{ .path = "src/xz/testdata/bad-2-index-5.xz.base64" },
+    .{ .path = "src/xz/testdata/bad-3-index-uncomp-overflow.xz.base64" },
+    .{ .path = "src/xz/testdata/good-0-empty.xz.base64" },
+    .{ .path = "src/xz/testdata/good-0cat-empty.xz.base64" },
+    .{ .path = "src/xz/testdata/good-0catpad-empty.xz.base64" },
+    .{ .path = "src/xz/testdata/good-0pad-empty.xz.base64" },
+    .{ .path = "src/xz/testdata/good-1-3delta-lzma2.xz.base64" },
+    .{ .path = "src/xz/testdata/good-1-arm64-lzma2-1.xz.base64" },
+    .{ .path = "src/xz/testdata/good-1-arm64-lzma2-2.xz.base64" },
+    .{ .path = "src/xz/testdata/good-1-block_header-1.xz.base64" },
+    .{ .path = "src/xz/testdata/good-1-block_header-2.xz.base64" },
+    .{ .path = "src/xz/testdata/good-1-block_header-3.xz.base64" },
+    .{ .path = "src/xz/testdata/good-1-check-crc32.xz.base64" },
+    .{ .path = "src/xz/testdata/good-1-check-crc64.xz.base64" },
+    .{ .path = "src/xz/testdata/good-1-check-none.xz.base64" },
+    .{ .path = "src/xz/testdata/good-1-check-sha256.xz.base64" },
+    .{ .path = "src/xz/testdata/good-1-empty-bcj-lzma2.xz.base64" },
+    .{ .path = "src/xz/testdata/good-1-lzma2-1.xz.base64" },
+    .{ .path = "src/xz/testdata/good-1-lzma2-2.xz.base64" },
+    .{ .path = "src/xz/testdata/good-1-lzma2-3.xz.base64" },
+    .{ .path = "src/xz/testdata/good-1-lzma2-4.xz.base64" },
+    .{ .path = "src/xz/testdata/good-1-lzma2-5.xz.base64" },
+    .{ .path = "src/xz/testdata/good-2-lzma2.xz.base64" },
+    .{ .path = "src/xz/testdata/unsupported-block_header.xz.base64" },
+    .{ .path = "src/xz/testdata/unsupported-check.xz.base64" },
+    .{ .path = "src/xz/testdata/unsupported-filter_flags-1.xz.base64" },
+    .{ .path = "src/xz/testdata/unsupported-filter_flags-2.xz.base64" },
+    .{ .path = "src/xz/testdata/unsupported-filter_flags-3.xz.base64" },
 };
 
 /// Decodes the committed base64 fixtures and serves the bytes as one
