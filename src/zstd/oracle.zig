@@ -11,6 +11,7 @@
 //!   zstd-oracle encode-raw-dict <input-file> <content-file> > frame
 //!   zstd-oracle encode-stream-dict <input-file> <dict-file> > frame
 //!   zstd-oracle decode <frame-file> <cap-bytes> > out
+//!   zstd-oracle decode-stream <frame-file> > out
 //!   zstd-oracle decode-dict <frame-file> <cap-bytes> <dict-file> > out
 //!   zstd-oracle decode-raw <frame-file> <cap-bytes> <content-file> > out
 //!
@@ -19,11 +20,13 @@
 //! arena); `encode-stream` writes `zstd.Writer.streamAllAlloc`'s frame (the
 //! FCS-unknown header the CLI writes over a pipe, at the level's default
 //! window). The optional `level` is the CLI's scale (1 by default; levels
-//! 1-10 are implemented); `encode-stream` takes the class's default window
+//! 1-12 are implemented); `encode-stream` takes the class's default window
 //! (`defaultWindowLog`).
 //! `decode` writes the
-//! decoded bytes of one frame, capped at `cap-bytes`; `decode-dict` is the
-//! same with a formatted dictionary (`§5`) parsed from the third file,
+//! decoded bytes of one frame, capped at `cap-bytes`; `decode-stream` decodes
+//! the file through the streaming `Reader` pump (the example CLI's public
+//! surface, without building the example); `decode-dict` is the same as
+//! `decode` with a formatted dictionary (`§5`) parsed from the third file,
 //! `decode-raw` with format-free content handed to `Dictionary.initRaw`.
 //! Exit 1 on a codec error, with the error name on stderr.
 
@@ -144,6 +147,23 @@ pub fn main(init: std.process.Init) !u8 {
         return 0;
     }
 
+    if (std.mem.eql(u8, args[1], "decode-stream")) {
+        if (args.len != 3) {
+            print("zstd-oracle: decode-stream needs <frame-file>\n", .{});
+            return 1;
+        }
+        _ = zstd.Reader.streamAllAlloc(
+            arena,
+            &file_reader.interface,
+            &stdout_writer.interface,
+            null,
+        ) catch |err| {
+            print("zstd-oracle: {s}\n", .{@errorName(err)});
+            return 1;
+        };
+        return 0;
+    }
+
     if (std.mem.eql(u8, args[1], "decode") or
         std.mem.eql(u8, args[1], "decode-dict") or
         std.mem.eql(u8, args[1], "decode-raw"))
@@ -223,15 +243,15 @@ fn loadDictionary(
     return storage;
 }
 
-/// Parse a CLI-scale level argument (the implemented levels 1-10;
+/// Parse a CLI-scale level argument (the implemented levels 1-12;
 /// `Level.fromInt` refuses every other number).
 fn parseLevel(text: []const u8) !zstd.encode.Level {
     const number = std.fmt.parseInt(u8, text, 10) catch {
-        print("zstd-oracle: level must be 1 through 10, got '{s}'\n", .{text});
+        print("zstd-oracle: level must be 1 through 12, got '{s}'\n", .{text});
         return error.BadLevel;
     };
     return zstd.encode.Level.fromInt(number) orelse {
-        print("zstd-oracle: level must be 1 through 10, got {d}\n", .{number});
+        print("zstd-oracle: level must be 1 through 12, got {d}\n", .{number});
         return error.BadLevel;
     };
 }
