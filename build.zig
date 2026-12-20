@@ -470,11 +470,12 @@ pub fn build(b: *Build) void {
     corpus_step.dependOn(&run_corpus.step);
 
     // Competitor sources for the benchmark harness (bench/README.md): the C
-    // arms build libdeflate, zlib-ng, google/snappy, and zstd from release
-    // tarballs pinned by url+hash in bench/build.zig.zon. The bench/ build
-    // root fetches them (zig's fetcher verifies each hash) and installs the
-    // trees under bench/zig-out/bench-src/<name>/ for the harness's zig-cc and
-    // cmake builds. This step only delegates to that build root. The
+    // arms build libdeflate, zlib-ng, google/snappy, zstd, brotli, lz4,
+    // bzip2, and liblzma from release tarballs pinned by url+hash in
+    // bench/build.zig.zon. The bench/ build root fetches them (zig's fetcher
+    // verifies each hash) and installs the trees under
+    // bench/zig-out/bench-src/<name>/ for the harness's zig-cc and cmake
+    // builds. This step only delegates to that build root. The
     // dependencies stay out of this build graph on purpose: a
     // `b.dependencyLazy` call here would mark them needed at configure time,
     // and the build runner fetches every marked dependency on any invocation,

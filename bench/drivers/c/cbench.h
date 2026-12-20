@@ -1,7 +1,7 @@
 /* Shared harness for the native competitor arms (bench/README.md): the C
- * drivers (libdeflate, zlib-ng, zstd, brotli) and the C++ driver
- * (google/snappy). The driver defines impl_compress/impl_decompress, the
- * ARM/IMPL/TOOL strings, and the codec set (CBENCH_CODECS,
+ * drivers (libdeflate, zlib-ng, zstd, brotli, lz4, bzip2, liblzma) and the
+ * C++ driver (google/snappy). The driver defines impl_compress/impl_decompress,
+ * the ARM/IMPL/TOOL strings, and the codec set (CBENCH_CODECS,
  * CBENCH_CODEC_COUNT), then includes this header. Same CLI, corpus, and
  * schema-v1 JSONL as the compress driver: one process is one round of this
  * arm.
@@ -82,6 +82,9 @@ static const char *blob_ext(const char *codec)
     if (!strcmp(codec, "zstd") || !strcmp(codec, "zstd3")) return "zst";
     if (!strcmp(codec, "brotli") || !strcmp(codec, "brotli-stream")) return "br";
     if (!strcmp(codec, "flate6")) return "flate";
+    if (!strcmp(codec, "lz4")) return "lz4";
+    if (!strcmp(codec, "bzip2")) return "bz2";
+    if (!strcmp(codec, "xz")) return "xz";
     return codec;
 }
 

@@ -3,9 +3,9 @@
 A file is a meta record, one sample record per (case, implementation, sample)
 measurement, and an end record. Every benchmark driver (the Zig binary in
 bench/zig/bench_compress.zig, the Go klauspost driver, the C
-libdeflate/zlib-ng/zstd/brotli drivers, and the C++ google/snappy driver) emits this
-schema over the same hash-pinned corpus. The parser is the contract: a record
-that does not validate fails the round.
+libdeflate/zlib-ng/zstd/brotli/lz4/bzip2/liblzma drivers, and the C++
+google/snappy driver) emits this schema over the same hash-pinned corpus. The
+parser is the contract: a record that does not validate fails the round.
 """
 
 import json
@@ -27,11 +27,14 @@ SHAPES = ("text", "random", "html", "rle", "mixed", "words", "skewlit", "prose")
 SIZES = (32768, 65536)
 SHA256_HEX = r"^[0-9a-f]{64}$"
 # The cases the std competitor emits no row for. std's rows are the level-1
-# flate family and zstd decode: it ships no snappy, no brotli, and no zstd
-# encoder, and the zc arm's level and streaming rows (flate6, zstd3,
-# brotli-stream) are outside the std level-1 row set. A sample whose codec is
-# here must have no std sample; every other implementation must report it.
-STD_SKIPS = frozenset({"snappy", "brotli", "brotli-stream", "flate6", "zstd3"})
+# flate family and zstd decode: it ships no snappy, no brotli, no lz4, no
+# bzip2, no xz, and no zstd encoder, and the zc arm's level and streaming rows
+# (flate6, zstd3, brotli-stream) are outside the std level-1 row set. A sample
+# whose codec is here must have no std sample; every other implementation must
+# report it.
+STD_SKIPS = frozenset(
+    {"snappy", "brotli", "brotli-stream", "flate6", "zstd3", "lz4", "bzip2", "xz"}
+)
 
 
 class Record(BaseModel):
@@ -81,9 +84,10 @@ class Sample(Record):
     type: Literal["sample"]
     case: str
     # The codec tokens: the bare name is the codec's base row (level 1, or
-    # brotli's one-shot); a suffixed token is the second class of a codec
-    # that has one — flate6 (level 6), zstd3 (level 3), brotli-stream (the
-    # streaming Writer). The level and streaming rows are compress only.
+    # brotli's one-shot; bzip2's base row is level 9, its default); a suffixed
+    # token is the second class of a codec that has one — flate6 (level 6),
+    # zstd3 (level 3), brotli-stream (the streaming Writer). The level and
+    # streaming rows are compress only.
     codec: Literal[
         "flate",
         "gzip",
@@ -94,6 +98,9 @@ class Sample(Record):
         "flate6",
         "zstd3",
         "brotli-stream",
+        "lz4",
+        "bzip2",
+        "xz",
     ]
     direction: Literal["compress", "decompress"]
     shape: Literal["text", "random", "html", "rle", "mixed", "words", "skewlit", "prose"]

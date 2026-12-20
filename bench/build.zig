@@ -20,7 +20,7 @@ pub fn build(b: *Build) void {
         "bench-vendor",
         "Materialize the pinned bench competitor sources (zig-out/bench-src/)",
     );
-    inline for (.{ "libdeflate", "zlibng", "googlesnappy", "zstd", "brotli" }) |name| {
+    inline for (.{ "libdeflate", "zlibng", "googlesnappy", "zstd", "brotli", "lz4", "bzip2", "xz" }) |name| {
         if (b.dependencyLazy(name, .{}) catch null) |dep| {
             const install = b.addInstallDirectory(.{
                 .source_dir = dep.path("."),

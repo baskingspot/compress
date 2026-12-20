@@ -21,16 +21,19 @@ last physical core of the box, isolated through systemd
 
 | Arm | Binary | Rows | Build |
 |---|---|---|---|
-| `zc` | `zig build fleet-bench` (bench/zig/bench_compress.zig) | compress one-shots, both directions (flate, gzip, zlib at level 1; snappy blocks; zstd at levels 1 and 3; brotli at quality 3 — the one-shot and the streaming `Writer`), plus flate level 6 (`flate6`) and brotli decode (`decode.decompress`), and the in-binary `std` rows: std.compress.flate raw/gzip/zlib at `level_1`, both directions, and std.compress.zstd decode | cross-built per target: `-Dtarget=<arch>-linux-musl -Dcpu=<model>`, fast, static |
+| `zc` | `zig build fleet-bench` (bench/zig/bench_compress.zig) | compress one-shots, both directions (flate, gzip, zlib at level 1; snappy blocks; zstd at levels 1 and 3; brotli at quality 3 — the one-shot and the streaming `Writer`; lz4 frames at level 1; bzip2 at level 9; xz at level 1), plus flate level 6 (`flate6`) and brotli decode (`decode.decompress`), and the in-binary `std` rows: std.compress.flate raw/gzip/zlib at `level_1`, both directions, and std.compress.zstd decode | cross-built per target: `-Dtarget=<arch>-linux-musl -Dcpu=<model>`, fast, static |
 | `klauspost` | bench/drivers/klauspost (Go) | klauspost/compress flate, gzip, zlib at level 1 and snappy, both directions; flate at level 6 (`flate6`, the byte pin's race); zstd `EncodeAll` at SpeedFastest (level 1) and SpeedDefault (level 3) with `WithEncoderCRC(true)` (the zc one-shot's frame form) and `DecodeAll`, both directions | `go build` with GOOS=linux per arch; module pinned to v1.18.1-0.20250402062133-8df4d013ff17 |
 | `libdeflate` | bench/drivers/c/bench_libdeflate.c | libdeflate v1.26 gzip, zlib, and deflate one-shots at level 1, plus raw deflate at level 6 (`flate6`) | `zig cc -static` per target and CPU, over the pinned source tree |
 | `zlibng` | bench/drivers/c/bench_zlibng.c | zlib-ng 2.3.3 streaming API (zlib-compat, windowBits -15/15/31) at level 1, plus raw deflate at level 6 (`flate6`) | cmake (ZLIB_COMPAT, static) with a zig-cc wrapper, per target and CPU |
 | `googlesnappy` | bench/drivers/google-snappy/bench_snappy.cc | google/snappy 1.3.1 raw blocks (`snappy::RawCompress`, `RawUncompress`), both directions | cmake (static `snappy`) with zig-cc and zig-c++ wrappers, per target and CPU |
 | `zstd-c` | bench/drivers/c/bench_zstd.c | zstd v1.6.0 whole-buffer `ZSTD_compress2` at the CCtx's level-1 and level-3 parameters (the zc one-shot's frame form: content size + the XXH64 trailer; `ZSTD_compressCCtx` ignores the sticky parameters, so the first checksum-fair attempt was a no-op) and `ZSTD_decompressDCtx`, both directions | cmake (`build/cmake`, static library, no programs, tests, or threads) with a zig-cc wrapper, per target and CPU |
 | `brotli-c` | bench/drivers/c/bench_brotli.c | google/brotli v1.2.0 `BrotliDecoderCreateInstance` + `BrotliDecoderDecompressStream` over the whole stream, allocating from a pre-faulted bump arena, decode; and `BrotliEncoderCompress`'s q3 call sequence (the CLI's automatic window, the size hint, one FINISH call) over an arena instance, encode | cmake (static `brotlienc`, `brotlidec`, and `brotlicommon`, no tools or tests) with a zig-cc wrapper, per target and CPU |
+| `liblz4` | bench/drivers/c/bench_lz4.c | lz4/lz4 v1.10.0 frame API: `LZ4F_compressFrame` at level 1 with explicit preferences matching the zc one-shot's default class (64 KiB block max, independent blocks, content checksum, stored content size, no block checksum), and an `LZ4F_decompress` loop over a reused `LZ4F_dctx` | `zig cc -static` per target and CPU, over the pinned source tree |
+| `bzip2` | bench/drivers/c/bench_bzip2.c | libbzip2 1.0.8 buff-to-buff API at level 9 (`BZ2_bzBuffToBuffCompress(blockSize100k=9, verbosity=0, workFactor=0)`, `BZ2_bzBuffToBuffDecompress`), both directions | `zig cc -static` per target and CPU, over the pinned source tree |
+| `liblzma` | bench/drivers/c/bench_xz.c | xz 5.8.5 liblzma at preset 1 with CRC-64 (`lzma_easy_buffer_encode`) and `lzma_stream_buffer_decode`, both directions | cmake (static `liblzma`, no tools or docs) with a zig-cc wrapper, per target and CPU |
 | `aa` | the `zc` binary again | the A/A noise floor | none |
 
-The sources of the five native arms are pinned by release-tarball URL and hash
+The sources of the eight native arms are pinned by release-tarball URL and hash
 in `bench/build.zig.zon`, a separate build root, so that the root package and
 `zig build test` never fetch them. `zig build bench-vendor` (the root step
 delegates to `bench/build.zig`) materializes them under
@@ -40,9 +43,10 @@ harness runs that step itself and never downloads or unpacks a tarball.
 Row naming: a case is `<codec>/<direction>/<shape>/<size>`, and a codec token
 names the codec plus, when it has a second class, that class — `flate6`
 (level 6), `zstd3` (level 3), `brotli-stream` (the streaming `Writer`). The
-bare tokens are the level-1 and one-shot rows. The level and streaming rows
-are compress only: a decoder is not per-level, so there is no separate decode
-row, and their round trips ride the base codec's decoder.
+bare tokens are the level-1 and one-shot rows; bzip2's bare row is level 9,
+the CLI and library default. The level and streaming rows are compress only:
+a decoder is not per-level, so there is no separate decode row, and their
+round trips ride the base codec's decoder.
 
 zstd rows run both directions on the arms that carry the codec, at two
 levels: zc (the level-1 and level-3 one-shots), klauspost (SpeedFastest and
@@ -68,6 +72,17 @@ arena, the one-shot's own call sequence. The C decoder decodes through its
 ring buffer and copies out; the zc one-shot decodes in place. That copy is
 part of what the rows measure.
 
+lz4 rows run both directions on zc and liblz4, and bzip2 and xz rows run both
+directions on zc and their C arms (bzip2 and liblzma). lz4 is the level-1
+frame class: the zc one-shot (whose default stores the content size, 64 KiB
+independent blocks, the content checksum, and no block checksum) against
+`LZ4F_compressFrame` with those same preferences made explicit. bzip2 is the
+level-9 class (the library and CLI default): the zc one-shot against
+`BZ2_bzBuffToBuffCompress` at `blockSize100k=9`. xz is the fast-mode preset-1
+class (1 MiB dictionary, CRC-64): the zc one-shot at level 1 against
+`lzma_easy_buffer_encode` at preset 1. The decode rows of all three decode the
+pinned CLIs' reference streams.
+
 ## Corpus
 
 `bench/corpus/SHA256SUMS` is committed and is the only corpus file in git. It is
@@ -82,9 +97,11 @@ shapes that exercise zstd's Huffman path.
 
 Next to each raw file sit reference blobs: `.flate`, `.gz`, `.zz`, and `.snappy`
 from the compress encoders, `.zst` from the pinned zstd CLI (v1.5.7, from
-the flake), and `.br` from the brotli CLI (1.2.0 or newer, from the flake).
-Every arm's decompression rows decode these identical bytes. The CLI writes
-the `.zst` frames at level 1, the fast class that every arm's rows
+the flake), `.br` from the brotli CLI (1.2.0 or newer, from the flake),
+`.lz4` from the pinned lz4 CLI (v1.10.0, at level 1), `.bz2` from the pinned
+bzip2 CLI (1.0.8, at level 9), and `.xz` from the xz CLI (5.8.4 or newer, at
+preset 1). Every arm's decompression rows decode these identical bytes. The
+CLI writes the `.zst` frames at level 1, the fast class that every arm's rows
 measure, except for `words` and `skewlit`, which use level 19 so that their
 frames carry Huffman-coded literals. The frames carry XXH64 checksums, and the
 generator checks each one byte for byte with our decoder before writing it.
@@ -95,6 +112,18 @@ our decoder before writing it. Brotli has no checksum, so the check is the
 only integrity gate. On this corpus `random` and `mixed` come out as
 uncompressed meta-blocks, so their rows measure copies rather than entropy
 decoding.
+
+The `.lz4` frames are `lz4 -1 -c` at level 1, the fast class the zc one-shot
+and the liblz4 arm measure. The CLI's stdout form writes 64 KiB blocks with
+the content checksum and no content size field (the CLI's default; zc's
+one-shot stores the content size). The `.bz2` streams are `bzip2 -9 -c`, the
+level-9 default, byte-identical to the compress encoder's level-9 output. The
+`.xz` streams are `xz -1 -c`: the fast-mode preset 1 (1 MiB dictionary,
+CRC-64) that matches our level 1 and liblzma's preset 1, a class pin rather
+than byte parity. The generator decodes every one of these blobs with our
+decoder and requires the raw bytes back before writing it, and checks each
+CLI's version first (exact pins for lz4 1.10.0 and bzip2 1.0.8; the 5.8.4
+floor for xz, whose version the flake's nixpkgs does not pin).
 
 The generator compares every file it writes with `SHA256SUMS` and exits with an
 error on any difference, missing file, or extra file. The harness checks again

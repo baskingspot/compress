@@ -10,25 +10,28 @@
 //! Implementations in this binary:
 //!   - `zc`  — the compress one-shots: flate/gzip/zlib at level 1, flate at
 //!     level 6 (`flate6`), the snappy raw block codec, the zstd one-shot at
-//!     levels 1 and 3 (`zstd3`), and brotli at q3 — the one-shot and the
-//!     streaming `Writer` (`brotli-stream`) — both directions where the
+//!     levels 1 and 3 (`zstd3`), brotli at q3 — the one-shot and the
+//!     streaming `Writer` (`brotli-stream`), the lz4 frame one-shot at level
+//!     1, bzip2 at level 9, and xz at level 1 — both directions where the
 //!     codec has them. Decompression rows decode the reference blobs the
-//!     corpus generator writes (the compress encoders; the pinned zstd and
-//!     brotli CLIs for the `.zst` and `.br` streams), so every arm's decoder
-//!     sees the same bytes.
+//!     corpus generator writes (the compress encoders; the pinned zstd,
+//!     brotli, lz4, bzip2, and xz CLIs for the `.zst`, `.br`, `.lz4`, `.bz2`,
+//!     and `.xz` streams), so every arm's decoder sees the same bytes.
 //!   - `std` — std.compress.flate with Container raw/gzip/zlib at level_1
 //!     (the fast class), both directions, plus std.compress.zstd decode
 //!     (std's zstd ships no compressor, so its zstd rows stay decode only).
-//!     std ships no snappy and no brotli, and the level and streaming rows
-//!     (`flate6`, `zstd3`, `brotli-stream`) are outside its level-1 row set.
-//!     The in-binary competitor: its rows pair with the `zc` rows inside the
-//!     same process.
+//!     std ships no snappy, brotli, lz4, bzip2, or xz, and the level and
+//!     streaming rows (`flate6`, `zstd3`, `brotli-stream`) are outside its
+//!     level-1 row set. The in-binary competitor: its rows pair with the `zc`
+//!     rows inside the same process.
 //!
 //! Row naming: a codec token is the codec and, when a second class exists,
 //! its class — `flate6` (level 6), `zstd3` (level 3), `brotli-stream` (the
 //! streaming `Writer` form). The bare tokens stay the level-1 / one-shot
-//! rows. The level and streaming rows are compress only: a decoder is not
-//! per-level, so there is no separate decode row.
+//! rows: `lz4` is the level-1 frame one-shot, `bzip2` level 9 (the default),
+//! and `xz` level 1 (the fast-mode class). The level and streaming rows are
+//! compress only: a decoder is not per-level, so there is no separate decode
+//! row.
 //!
 //! The warmup pass of each cell verifies the round trip; `--check` runs the
 //! whole matrix as a correctness gate and reports one JSON line.
@@ -57,7 +60,8 @@ const std_zstd = std.compress.zstd;
 const shapes = [_][]const u8{ "text", "random", "html", "rle", "mixed", "words", "skewlit", "prose" };
 const sizes = [_]usize{ 32 * 1024, 64 * 1024 };
 const codecs = [_][]const u8{
-    "flate", "gzip", "zlib", "snappy", "zstd", "brotli", "flate6", "zstd3", "brotli-stream",
+    "flate",  "gzip",  "zlib",          "snappy", "zstd",  "brotli",
+    "flate6", "zstd3", "brotli-stream", "lz4",    "bzip2", "xz",
 };
 const directions = [_][]const u8{ "compress", "decompress" };
 const decode_only = [_][]const u8{"decompress"};
@@ -74,19 +78,24 @@ const Suite = enum { standard, quick };
 /// The blob extension of each codec's reference compressed form. The level
 /// and streaming rows share their codec's reference blob (a decoder is not
 /// per-level): `flate6` decodes the `.flate` stream, `zstd3` the `.zst`
-/// frame, `brotli-stream` the `.br` stream.
+/// frame, `brotli-stream` the `.br` stream. The lz4, bzip2, and xz rows
+/// decode the lz4/bzip2/xz CLIs' `.lz4`/`.bz2`/`.xz` reference blobs.
 fn blobExt(codec: []const u8) []const u8 {
     if (mem.eql(u8, codec, "gzip")) return "gz";
     if (mem.eql(u8, codec, "zlib")) return "zz";
     if (mem.eql(u8, codec, "zstd") or mem.eql(u8, codec, "zstd3")) return "zst";
     if (mem.eql(u8, codec, "brotli") or mem.eql(u8, codec, "brotli-stream")) return "br";
     if (mem.eql(u8, codec, "flate6")) return "flate";
+    if (mem.eql(u8, codec, "lz4")) return "lz4";
+    if (mem.eql(u8, codec, "bzip2")) return "bz2";
+    if (mem.eql(u8, codec, "xz")) return "xz";
     return codec;
 }
 
 /// Whether an implementation carries a codec at all: std ships no snappy,
-/// no brotli, and no level or streaming rows — its rows are the level-1
-/// flate family and zstd decode, the classes it can encode.
+/// no brotli, no lz4, no bzip2, no xz, and no level or streaming rows — its
+/// rows are the level-1 flate family and zstd decode, the classes it can
+/// encode.
 fn carries(impl: []const u8, codec: []const u8) bool {
     if (!mem.eql(u8, impl, "std")) return true;
     return mem.eql(u8, codec, "flate") or mem.eql(u8, codec, "gzip") or
@@ -209,6 +218,12 @@ const Bench = struct {
     /// default, a stack local at no window.
     brotli_window_16: *compress.brotli.Writer.Buffer(16),
     brotli_window_17: *compress.brotli.Writer.Buffer(17),
+    /// The bzip2 one-shot's 7,518,052-byte level-9 encode workspace, away
+    /// from the stack and reused across calls.
+    bzip2_buffer: *compress.bzip2.encode.Buffer,
+    /// The xz one-shot's 1 MiB-dictionary workspace (about 6.2 MiB), away
+    /// from the stack and reused across calls.
+    xz_buffer: *compress.xz.Writer.Buffer(1024 * 1024),
     cases: u32 = 0,
 
     fn now(bench: Bench) i96 {
@@ -264,6 +279,8 @@ pub fn main(init: std.process.Init) !void {
         .zstd_window = try arena.alloc(u8, std_zstd.default_window_len + std_zstd.block_size_max),
         .brotli_window_16 = try arena.create(compress.brotli.Writer.Buffer(16)),
         .brotli_window_17 = try arena.create(compress.brotli.Writer.Buffer(17)),
+        .bzip2_buffer = try arena.create(compress.bzip2.encode.Buffer),
+        .xz_buffer = try arena.create(compress.xz.Writer.Buffer(1024 * 1024)),
     };
     if (options.check) {
         try checkAll(&bench);
@@ -279,6 +296,9 @@ fn maxTargetLen() usize {
         compress.snappy.encode.maxCompressedLength(64 * 1024),
         compress.zstd.encode.maxCompressedLength(64 * 1024),
         compress.brotli.encode.maxCompressedLength(64 * 1024),
+        compress.lz4.encode.maxCompressedLength(64 * 1024),
+        compress.bzip2.encode.maxCompressedLength(64 * 1024),
+        compress.xz.encode.maxCompressedLength(64 * 1024),
     );
 }
 
@@ -325,6 +345,18 @@ fn compressOne(bench: *Bench, impl: []const u8, codec: []const u8, raw: []const 
             return compress.brotli.encode.compress(raw, target, .{});
         if (mem.eql(u8, codec, "brotli-stream"))
             return brotliStream(bench, raw, target);
+        if (mem.eql(u8, codec, "lz4"))
+            return compress.lz4.encode.compress(raw, target, .{});
+        if (mem.eql(u8, codec, "bzip2"))
+            return compress.bzip2.encode.compressBuffered(raw, target, bench.bzip2_buffer, .{});
+        if (mem.eql(u8, codec, "xz"))
+            return compress.xz.encode.compressBuffered(
+                1024 * 1024,
+                raw,
+                target,
+                bench.xz_buffer,
+                .{},
+            );
         return compress.snappy.encode.compressBlock(raw, target);
     }
     return stdCompress(bench, codec, raw);
@@ -382,6 +414,12 @@ fn decompressOne(bench: *Bench, impl: []const u8, codec: []const u8, blob: []con
             return compress.zstd.decode.decompress(blob, target, null);
         if (mem.eql(u8, codec, "brotli") or mem.eql(u8, codec, "brotli-stream"))
             return compress.brotli.decode.decompress(blob, target);
+        if (mem.eql(u8, codec, "lz4"))
+            return compress.lz4.decode.decompress(blob, target);
+        if (mem.eql(u8, codec, "bzip2"))
+            return compress.bzip2.decode.decompress(blob, target);
+        if (mem.eql(u8, codec, "xz"))
+            return compress.xz.decode.decompress(blob, target);
         return compress.snappy.decode.decompressBlock(blob, target);
     }
     return stdDecompress(bench, codec, blob);

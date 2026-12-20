@@ -1,14 +1,15 @@
-"""Source resolution and content-addressed cross builds for the seven arms.
+"""Source resolution and content-addressed cross builds for the ten arms.
 
 Every arm cross-builds on this host; the boxes only execute. The zc arm is
 `zig build fleet-bench` from the measured source tree. The klauspost arm is
 `go build` of bench/drivers/klauspost (go.mod pins klauspost/compress to a
-commit). The libdeflate, zlib-ng, google/snappy, zstd, and brotli arms compile
-release tarballs with `zig cc` or `zig c++`. The tarballs are pinned by
-url+hash in bench/build.zig.zon, and `zig build bench-vendor` delegates to the
-bench/ build root, which fetches them and materializes the trees under
-bench/zig-out/bench-src/. zlib-ng, google/snappy, zstd, and brotli configure
-through cmake with zig toolchain wrappers. The flake provides cmake and go.
+commit). The libdeflate, zlib-ng, google/snappy, zstd, brotli, lz4, bzip2, and
+liblzma arms compile release tarballs with `zig cc` or `zig c++`. The tarballs
+are pinned by url+hash in bench/build.zig.zon, and `zig build bench-vendor`
+delegates to the bench/ build root, which fetches them and materializes the
+trees under bench/zig-out/bench-src/. zlib-ng, google/snappy, zstd, brotli,
+and liblzma configure through cmake with zig toolchain wrappers. The flake
+provides cmake and go.
 """
 
 import errno
@@ -26,7 +27,18 @@ from ec2bench.config import Config
 from ec2bench.parallel import Outcome, parallel, progress
 from ec2bench.runs import git
 
-ARMS = ("zc", "klauspost", "libdeflate", "zlibng", "googlesnappy", "zstd-c", "brotli-c")
+ARMS = (
+    "zc",
+    "klauspost",
+    "libdeflate",
+    "zlibng",
+    "googlesnappy",
+    "zstd-c",
+    "brotli-c",
+    "liblz4",
+    "bzip2",
+    "liblzma",
+)
 # The competitor version labels, as reported in results. The content pins (the
 # release-tarball url+hash) live in bench/build.zig.zon; `zig build
 # bench-vendor` materializes the fetched trees.
@@ -35,11 +47,16 @@ ZLIBNG_VERSION = "2.3.3"
 SNAPPY_VERSION = "1.3.1"
 ZSTD_C_VERSION = "v1.6.0"
 BROTLI_C_VERSION = "v1.2.0"
+LIBLZ4_VERSION = "v1.10.0"
+BZIP2_VERSION = "1.0.8"
+# 5.8.5, not 5.8.4: the 5.8.4 LZMA2 encoder had a corruption bug
+# (GHSA-vhhh-g38j-pr8q).
+LIBLZMA_VERSION = "v5.8.5"
 # The local research checkout (~/code/klauspost-compress), pinned in go.mod.
 KLAUSPOST_VERSION = "v1.18.1-0.20250402062133-8df4d013ff17"
 # The C-arm sources, as `zig build bench-vendor` installs them (the bench
 # tool's own build root: bench/build.zig, bench/build.zig.zon).
-VENDOR_ARMS = ("libdeflate", "zlibng", "googlesnappy", "zstd", "brotli")
+VENDOR_ARMS = ("libdeflate", "zlibng", "googlesnappy", "zstd", "brotli", "lz4", "bzip2", "xz")
 VENDOR_DIR = Path("bench") / "zig-out" / "bench-src"
 
 GO_ARCHES = {"x86_64": "amd64", "arm64": "arm64"}
@@ -135,6 +152,23 @@ def tree_hash(root: Path) -> str:
         else:
             digest.update(b"dir")
     return digest.hexdigest()
+
+
+def vendor_root(source: Vendor, marker: str) -> Path:
+    """The source root inside a materialized vendor tree.
+
+    Zig's fetcher strips the tarball's top-level directory for most release
+    tarballs but leaves the `<name>-<version>/` directory on the lz4, bzip2,
+    and xz trees; the marker file names the root either way.
+    """
+    if (source.path / marker).is_file():
+        return source.path
+    roots = sorted(
+        child for child in source.path.iterdir() if child.is_dir() and (child / marker).is_file()
+    )
+    if len(roots) != 1:
+        raise ValueError(f"Cannot locate {marker} in the {source.name} vendor tree {source.path}")
+    return roots[0]
 
 
 def vendor(config: Config) -> dict[str, Vendor]:
@@ -635,6 +669,193 @@ def build_brotlic(config: Config, source: Vendor, target: str, zig_version: str)
     return Build("brotli-c", target, prefix, prefix / "bin" / "bench-brotli-c", sha_key(key_data))
 
 
+def build_liblz4(config: Config, source: Vendor, target: str, zig_version: str) -> Build:
+    """The liblz4 arm: lz4/lz4's frame API, compiling lz4.c, lz4hc.c,
+    lz4frame.c, and xxhash.c directly with zig cc."""
+    settings = config.targets[target]
+    driver = config.root / "bench" / "drivers" / "c"
+    driver_hash = hash_paths([driver / "cbench.h", driver / "bench_lz4.c"])
+    key_data = [
+        "liblz4",
+        driver_hash,
+        settings["zig_target"],
+        settings["zig_cpu"],
+        zig_version,
+        LIBLZ4_VERSION,
+        source.tree_hash,
+        "v1",
+    ]
+
+    def install(temporary: Path) -> None:
+        root = vendor_root(source, "lib/lz4frame.c")
+        (temporary / "bin").mkdir()
+        checked(
+            [
+                "zig",
+                "cc",
+                *cc_flags(settings),
+                f'-DCBENCH_TARGET="{settings["zig_target"]}"',
+                f'-DCBENCH_CPU="{settings["zig_cpu"]}"',
+                f'-DZIG_VERSION="{zig_version}"',
+                f'-DCOMPETITOR_VERSION="{LIBLZ4_VERSION}"',
+                f"-I{root}/lib",
+                str(root / "lib" / "lz4.c"),
+                str(root / "lib" / "lz4hc.c"),
+                str(root / "lib" / "lz4frame.c"),
+                str(root / "lib" / "xxhash.c"),
+                str(driver / "bench_lz4.c"),
+                "-o",
+                str(temporary / "bin" / "bench-liblz4"),
+            ],
+            config.root,
+            temporary / "build.log",
+        )
+
+    prefix = finalize(config, key_data, install)
+    return Build("liblz4", target, prefix, prefix / "bin" / "bench-liblz4", sha_key(key_data))
+
+
+def build_bzip2(config: Config, source: Vendor, target: str, zig_version: str) -> Build:
+    """The bzip2 arm: libbzip2 1.0.8's buff-to-buff API, compiling its seven
+    library translation units directly with zig cc (bzip2.c, the CLI, is not
+    part of the driver)."""
+    settings = config.targets[target]
+    driver = config.root / "bench" / "drivers" / "c"
+    driver_hash = hash_paths([driver / "cbench.h", driver / "bench_bzip2.c"])
+    key_data = [
+        "bzip2",
+        driver_hash,
+        settings["zig_target"],
+        settings["zig_cpu"],
+        zig_version,
+        BZIP2_VERSION,
+        source.tree_hash,
+        "v1",
+    ]
+
+    def install(temporary: Path) -> None:
+        root = vendor_root(source, "bzlib.h")
+        (temporary / "bin").mkdir()
+        library = (
+            "bzlib.c",
+            "blocksort.c",
+            "huffman.c",
+            "crctable.c",
+            "randtable.c",
+            "compress.c",
+            "decompress.c",
+        )
+        checked(
+            [
+                "zig",
+                "cc",
+                *cc_flags(settings),
+                f'-DCBENCH_TARGET="{settings["zig_target"]}"',
+                f'-DCBENCH_CPU="{settings["zig_cpu"]}"',
+                f'-DZIG_VERSION="{zig_version}"',
+                f'-DCOMPETITOR_VERSION="{BZIP2_VERSION}"',
+                f"-I{root}",
+                *[str(root / name) for name in library],
+                str(driver / "bench_bzip2.c"),
+                "-o",
+                str(temporary / "bin" / "bench-bzip2"),
+            ],
+            config.root,
+            temporary / "build.log",
+        )
+
+    prefix = finalize(config, key_data, install)
+    return Build("bzip2", target, prefix, prefix / "bin" / "bench-bzip2", sha_key(key_data))
+
+
+def build_liblzma(config: Config, source: Vendor, target: str, zig_version: str) -> Build:
+    """The liblzma arm: xz's cmake under a zig-cc wrapper, as for zstd; the
+    driver links the static liblzma."""
+    settings = config.targets[target]
+    driver = config.root / "bench" / "drivers" / "c"
+    driver_hash = hash_paths([driver / "cbench.h", driver / "bench_xz.c"])
+    key_data = [
+        "liblzma",
+        driver_hash,
+        settings["zig_target"],
+        settings["zig_cpu"],
+        zig_version,
+        LIBLZMA_VERSION,
+        source.tree_hash,
+        "v1",
+    ]
+
+    def install(temporary: Path) -> None:
+        root = vendor_root(source, "CMakeLists.txt")
+        # cmake wants a single compiler path: wrap the zig cc cross flags.
+        wrapper = temporary / "zig-cc"
+        wrapper.write_text(
+            '#!/bin/sh\nexec zig cc {} "$@"\n'.format(" ".join(target_flags(settings)))
+        )
+        wrapper.chmod(0o755)
+        library = temporary / "liblzma-build"
+        checked(
+            [
+                "cmake",
+                "-S",
+                str(root),
+                "-B",
+                str(library),
+                "-DCMAKE_SYSTEM_NAME=Linux",
+                "-DCMAKE_SYSTEM_PROCESSOR="
+                + ("aarch64" if settings["arch"] == "arm64" else "x86_64"),
+                f"-DCMAKE_C_COMPILER={wrapper}",
+                "-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY",
+                "-DBUILD_SHARED_LIBS=OFF",
+                "-DCMAKE_BUILD_TYPE=Release",
+                "-DXZ_NLS=OFF",
+                "-DXZ_DOC=OFF",
+                "-DXZ_TOOL_XZ=OFF",
+                "-DXZ_TOOL_XZDEC=OFF",
+                "-DXZ_TOOL_LZMADEC=OFF",
+                "-DXZ_TOOL_LZMAINFO=OFF",
+                "-DXZ_TOOL_SCRIPTS=OFF",
+            ],
+            config.root,
+            temporary / "cmake-configure.log",
+        )
+        checked(
+            [
+                "cmake",
+                "--build",
+                str(library),
+                "--target",
+                "liblzma",
+                "-j",
+                str(os.cpu_count() or 1),
+            ],
+            config.root,
+            temporary / "cmake-build.log",
+        )
+        (temporary / "bin").mkdir()
+        checked(
+            [
+                "zig",
+                "cc",
+                *cc_flags(settings),
+                f'-DCBENCH_TARGET="{settings["zig_target"]}"',
+                f'-DCBENCH_CPU="{settings["zig_cpu"]}"',
+                f'-DZIG_VERSION="{zig_version}"',
+                f'-DCOMPETITOR_VERSION="{LIBLZMA_VERSION}"',
+                f"-I{root}/src/liblzma/api",
+                str(driver / "bench_xz.c"),
+                str(library / "liblzma.a"),
+                "-o",
+                str(temporary / "bin" / "bench-liblzma"),
+            ],
+            config.root,
+            temporary / "build.log",
+        )
+
+    prefix = finalize(config, key_data, install)
+    return Build("liblzma", target, prefix, prefix / "bin" / "bench-liblzma", sha_key(key_data))
+
+
 def build_all(
     config: Config, source: Source, targets: list[str]
 ) -> tuple[dict[str, Outcome[Build]], dict[str, Vendor]]:
@@ -650,6 +871,9 @@ def build_all(
         "googlesnappy": (build_googlesnappy, "googlesnappy"),
         "zstd-c": (build_zstdc, "zstd"),
         "brotli-c": (build_brotlic, "brotli"),
+        "liblz4": (build_liblz4, "lz4"),
+        "bzip2": (build_bzip2, "bzip2"),
+        "liblzma": (build_liblzma, "xz"),
     }
 
     def build(name: str) -> Build:
@@ -678,6 +902,9 @@ def arm_revisions(source: Source) -> dict[str, str]:
         "googlesnappy": SNAPPY_VERSION,
         "zstd-c": ZSTD_C_VERSION,
         "brotli-c": BROTLI_C_VERSION,
+        "liblz4": LIBLZ4_VERSION,
+        "bzip2": BZIP2_VERSION,
+        "liblzma": LIBLZMA_VERSION,
     }
 
 
@@ -690,6 +917,9 @@ def provenance(
             "hash": source.source_hash,
             "path": str(source.path),
         },
+        # The zc build's toolchain, for the scorecard's chart stamp (the zc
+        # driver records the same `zig <version>` string in its meta record).
+        "zig_version": tool_version(["zig", "version"]),
         "competitors": {
             "klauspost": {"module": "github.com/klauspost/compress", "version": KLAUSPOST_VERSION},
             "libdeflate": {
@@ -703,6 +933,9 @@ def provenance(
             },
             "zstd": {"version": ZSTD_C_VERSION, "tree_sha256": vendors["zstd"].tree_hash},
             "brotli": {"version": BROTLI_C_VERSION, "tree_sha256": vendors["brotli"].tree_hash},
+            "lz4": {"version": LIBLZ4_VERSION, "tree_sha256": vendors["lz4"].tree_hash},
+            "bzip2": {"version": BZIP2_VERSION, "tree_sha256": vendors["bzip2"].tree_hash},
+            "xz": {"version": LIBLZMA_VERSION, "tree_sha256": vendors["xz"].tree_hash},
         },
         "builds": {
             key: {

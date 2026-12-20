@@ -35,6 +35,15 @@ Where the competitor pins came from:
   the local research checkout (`~/code/klauspost-compress`, `v1.18.0-5-g8df4d01`
   in `docs/slop/research/zstd-notes.md` §6.2), pinned in
   `bench/drivers/klauspost/go.mod`.
+- lz4/lz4 v1.10.0: the release the lz4 port's HC levels 2-12 are byte-pinned
+  to and the same version as the flake's lz4 CLI that writes the `.lz4`
+  corpus frames.
+- bzip2 1.0.8: the contract version of the bzip2 port (byte parity at levels
+  1-9) and the flake's bzip2 CLI that writes the `.bz2` corpus streams.
+- xz 5.8.5: liblzma's release for the liblzma arm. 5.8.4 has the LZMA2 encoder
+  corruption bug (GHSA-vhhh-g38j-pr8q); the flake's xz CLI is 5.8.4 or newer,
+  and the corpus generator round-trip-verifies every `.xz` stream with our
+  decoder while the anchor pins the exact bytes.
 
 ## Design decisions
 
@@ -55,8 +64,18 @@ Where the competitor pins came from:
   std rows skip them (STD_SKIPS) because std's rows are the level-1 class.
 - The corpus anchor is append-only. A new reference blob appends its rows
   after the existing ones, in the order the generator hashes them (the
-  sorted `.zst` rows, then the sorted `.br` rows), and no existing row
-  changes.
+  sorted `.zst` rows, then the sorted `.br` rows, then the sorted `.lz4`,
+  `.bz2`, and `.xz` rows), and no existing row changes.
+- The lz4, bzip2, and xz tarballs keep their `<name>-<version>/` top-level
+  directory under `bench/zig-out/bench-src/<name>/` (the older competitor
+  trees are installed with it stripped); `build.py`'s `vendor_root` resolves
+  the source root by marker file.
+- The liblz4 driver uses explicit `LZ4F_preferences_t` matching the zc
+  one-shot's default frame form, including a nonzero `contentSize` so
+  `LZ4F_compressFrame` stores the content size. libbzip2 and liblzma are
+  called through their one-shot buffered entry points (the documented
+  one-shot API; no reusable state handle is exposed for them), so their
+  per-call state allocation is part of the measured row.
 - brotli-c allocates from a bump arena (`bench_brotli.c`). The library has
   no decoder reset, and `BrotliDecoderDecompress` makes 4 to 10 malloc/free
   pairs per stream on this corpus (52 to 114 KiB, measured with a counting

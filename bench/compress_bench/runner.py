@@ -2,10 +2,10 @@
 
 Ported from fastmem_bench/runner.py: variants become arms (one per
 implementation binary: zc, klauspost, libdeflate, zlibng, googlesnappy,
-zstd-c, brotli-c, plus the aa duplicate of the zc binary for the noise floor). A run
-cross-builds every arm for every target, interleaves per-round process runs
-through the seeded balanced Latin square under CPU isolation, and analyzes
-round medians with exact rank intervals.
+zstd-c, brotli-c, liblz4, bzip2, liblzma, plus the aa duplicate of the zc
+binary for the noise floor). A run cross-builds every arm for every target,
+interleaves per-round process runs through the seeded balanced Latin square
+under CPU isolation, and analyzes round medians with exact rank intervals.
 """
 
 import secrets
@@ -33,6 +33,9 @@ ARM_TOOLS = {
     "googlesnappy": "google/snappy",
     "zstd-c": "zstd",
     "brotli-c": "google/brotli",
+    "liblz4": "lz4",
+    "bzip2": "bzip2",
+    "liblzma": "xz",
 }
 
 
@@ -293,6 +296,9 @@ def analyze_run(run_dir: Path, minimum_effect: float | None) -> None:
         "googlesnappy": manifest["competitors"].get("google-snappy", {}).get("version", "unknown"),
         "zstd-c": manifest["competitors"].get("zstd", {}).get("version", "unknown"),
         "brotli-c": manifest["competitors"].get("brotli", {}).get("version", "unknown"),
+        "liblz4": manifest["competitors"].get("lz4", {}).get("version", "unknown"),
+        "bzip2": manifest["competitors"].get("bzip2", {}).get("version", "unknown"),
+        "liblzma": manifest["competitors"].get("xz", {}).get("version", "unknown"),
     }
     arms = {arm: {"tool": ARM_TOOLS[arm], "revision": revisions[arm]} for arm in manifest["arms"]}
     write(

@@ -34,6 +34,21 @@
             .hash = "N-V-__8AAJudKgCQCuIiH6MJjAiIJHfg_tT_Ew-0vZwVkCo_",
             .lazy = true,
         },
+        .lz4 = .{
+            .url = "https://github.com/lz4/lz4/archive/refs/tags/v1.10.0.tar.gz",
+            .hash = "N-V-__8AAPaNGQCkr6ye9p69hG7Wwp3nMTTATmSM5JwhPVdN",
+            .lazy = true,
+        },
+        .bzip2 = .{
+            .url = "https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz",
+            .hash = "N-V-__8AAEg_LwBJ8ebWVuNPeqTb1yjbACcuiBCTRrK6Dp4u",
+            .lazy = true,
+        },
+        .xz = .{
+            .url = "https://github.com/tukaani-project/xz/archive/refs/tags/v5.8.5.tar.gz",
+            .hash = "N-V-__8AAF_hcAA77RiNKhKn-SMRKc0QLyRuSExsVpcJqc-6",
+            .lazy = true,
+        },
     },
     .paths = .{
         "build.zig",
