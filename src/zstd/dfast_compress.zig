@@ -85,16 +85,20 @@ pub const long_table_entries_max = 1 << 17;
 /// default row's `C`).
 pub const small_table_entries_max = 1 << 16;
 
-/// The finder's two position tables: `long` holds 8-byte-hash entries, `small`
-/// the class's `minMatch`-hash ones. Both hold frame offsets, last writer
-/// wins; the level-1 finder has only `long` and leaves `small` empty.
+/// The finder's position tables: `long` holds the fast finder's hash table,
+/// dfast's 8-byte-hash table, or the lazy family's row/hash table; `small`
+/// holds dfast's `minMatch`-hash table or the lazy family's chain/tree
+/// table; `tag` holds the row match finder's tag rows (one byte per hash
+/// entry). The level-1 finder has only `long`.
 pub const Tables = struct {
     long: []u32,
     small: []u32,
+    tag: []u8,
 
-    /// The level-1 finder's tables: only the long table; `small` stays empty.
+    /// The level-1 finder's tables: only the long table; `small` and `tag`
+    /// stay empty.
     pub fn init(long: []u32) Tables {
-        return .{ .long = long, .small = &.{} };
+        return .{ .long = long, .small = &.{}, .tag = &.{} };
     }
 };
 
@@ -1420,6 +1424,8 @@ test "the dfast finder emits sequences that reproduce the block" {
         .hash_log = 13,
         .chain_log = 12,
         .mls = 6,
+        .search_log = 1,
+        .target_length = 0,
     };
     var rng: DefaultPrng = .init(0xD0FA57);
     const random = rng.random();

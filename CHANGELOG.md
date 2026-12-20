@@ -7,6 +7,26 @@ All notable changes to compress are recorded here. The format follows
 
 ### Added
 
+- `zstd.encode.Level` gains `@"4"` through `@"10"`: the greedy, lazy, lazy2,
+  and btlazy2 encoder classes (with level 4's dfast/greedy size-class
+  crossover) across all four `clevels.h` size classes, byte-identical to the
+  pinned CLI's `zstd -4` through `zstd -10` file form up to each level's job
+  size (8 MiB at levels 3-8, 16 MiB at levels 9-10). The row and hash-chain
+  match finders, btlazy2's binary tree, the sequence cost model, the
+  by-chunks pre-splitters, and the whether-strategy switches are ported from
+  v1.5.7; levels 1-3 keep their bytes. `encode.compress` returns
+  `error.BufferRequired` for levels 4-10 (their workspaces exceed the ~2 MiB
+  stack budget), while `compressBuffered`, `compressAlloc`,
+  `Writer.streamAll`, and `Writer.streamAllAlloc` cover every implemented
+  level.
+- `zstd.encode.Buffer(max_level)` and `zstd.Writer.Buffer(max_level,
+  window_log)` extend their finder-table capacity to levels 4-10 (up to
+  about 21.6 MiB for `.@"10"`), and `Writer.defaultWindowLog` returns the
+  default row's window for every level (19, 20, 21 for levels 3-8, 22 for
+  levels 9-10). A dictionary at levels 4-10 is refused with
+  `error.DictionaryUnsupported` (including `Writer.streamAll` and
+  `Writer.streamAllAlloc`, whose error sets gain that name); levels 1-3
+  keep their dictionary parity.
 - `brotli.encode.Level` and `brotli.encode.Options`: quality classes `@"0"`
   through `@"9"` for the brotli encoder, defaulting to `@"3"` (the previous
   bytes and speed). `brotli.encode.compress`, `brotli.Writer.init`, and
@@ -72,6 +92,12 @@ All notable changes to compress are recorded here. The format follows
 
 ### Fixed
 
+- The zstd Huffman tree builder now reproduces the reference's exact bucket
+  sort and quicksort tie order, so equal-count tree descriptions match the
+  CLI byte for byte (closing the documented TE11 divergence on inputs such as
+  the prose row at level 8 and the `skewlit` sizes). Frames that previously
+  differed in the tree description decoded identically; they now also encode
+  identically.
 - The zstd fast-strategy dictionary attach scan now accepts the frame's first
   position as a match candidate, as the reference does (its virtual index is
   nonzero there), fixing level-1 and level-2 dictionary frames whose source

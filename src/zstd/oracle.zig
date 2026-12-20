@@ -14,12 +14,13 @@
 //!   zstd-oracle decode-dict <frame-file> <cap-bytes> <dict-file> > out
 //!   zstd-oracle decode-raw <frame-file> <cap-bytes> <content-file> > out
 //!
-//! `encode-oneshot` writes `zstd.encode.compress`'s frame (the exact
-//! Frame_Content_Size header); `encode-stream` writes
-//! `zstd.Writer.streamAllAlloc`'s frame (the FCS-unknown header the CLI
-//! writes over a pipe, at the level's default window). The optional `level`
-//! is the CLI's scale (1 by default; levels 1, 2, and 3 are implemented); a
-//! level-2 or level-3 `encode-stream` takes the class's window (20 or 21).
+//! `encode-oneshot` writes `zstd.encode.compressAlloc`'s frame (the exact
+//! Frame_Content_Size header, over the level-sized buffer allocated from the
+//! arena); `encode-stream` writes `zstd.Writer.streamAllAlloc`'s frame (the
+//! FCS-unknown header the CLI writes over a pipe, at the level's default
+//! window). The optional `level` is the CLI's scale (1 by default; levels
+//! 1-10 are implemented); `encode-stream` takes the class's default window
+//! (`defaultWindowLog`).
 //! `decode` writes the
 //! decoded bytes of one frame, capped at `cap-bytes`; `decode-dict` is the
 //! same with a formatted dictionary (`§5`) parsed from the third file,
@@ -87,7 +88,7 @@ pub fn main(init: std.process.Init) !u8 {
         const source = try file_reader.interface.allocRemaining(arena, .limited(max_input_len));
         if (!std.mem.eql(u8, args[1], "encode-stream-dict")) {
             const target = try arena.alloc(u8, zstd.encode.maxCompressedLength(source.len));
-            const frame_len = zstd.encode.compress(source, target, .{
+            const frame_len = zstd.encode.compressAlloc(arena, source, target, .{
                 .level = level,
                 .dict = dict,
             }) catch |err| {
@@ -116,7 +117,7 @@ pub fn main(init: std.process.Init) !u8 {
         const level = if (args.len == 4) try parseLevel(args[3]) else .@"1";
         const source = try file_reader.interface.allocRemaining(arena, .limited(max_input_len));
         const target = try arena.alloc(u8, zstd.encode.maxCompressedLength(source.len));
-        const frame_len = zstd.encode.compress(source, target, .{
+        const frame_len = zstd.encode.compressAlloc(arena, source, target, .{
             .level = level,
         }) catch |err| {
             print("zstd-oracle: {s}\n", .{@errorName(err)});
@@ -222,15 +223,15 @@ fn loadDictionary(
     return storage;
 }
 
-/// Parse a CLI-scale level argument (the implemented levels 1-3;
+/// Parse a CLI-scale level argument (the implemented levels 1-10;
 /// `Level.fromInt` refuses every other number).
 fn parseLevel(text: []const u8) !zstd.encode.Level {
     const number = std.fmt.parseInt(u8, text, 10) catch {
-        print("zstd-oracle: level must be 1, 2, or 3, got '{s}'\n", .{text});
+        print("zstd-oracle: level must be 1 through 10, got '{s}'\n", .{text});
         return error.BadLevel;
     };
     return zstd.encode.Level.fromInt(number) orelse {
-        print("zstd-oracle: level must be 1, 2, or 3, got {d}\n", .{number});
+        print("zstd-oracle: level must be 1 through 10, got {d}\n", .{number});
         return error.BadLevel;
     };
 }

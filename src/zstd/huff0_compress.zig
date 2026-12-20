@@ -188,25 +188,11 @@ pub fn buildTable(histogram: *const Histogram, source_len: u32) Error!Table {
     var nodes: NodeTable = undefined;
     fastmem.set(Node, &nodes.nodes, .{});
 
-    // The sort: decreasing count. The C's bucket sort leaves ties in an
-    // arbitrary order (its quicksort is not stable); this keeps natural
-    // symbol order among equal counts, so the same input always produces the
-    // same tree.
-    for (0..@as(usize, max_symbol) + 1) |symbol| {
-        nodes.at(@intCast(symbol)).* = .{
-            .count = histogram.counts[symbol],
-            .symbol = @intCast(symbol),
-        };
-    }
-    var index: u32 = 1;
-    while (index <= max_symbol) : (index += 1) {
-        const key = nodes.at(@intCast(index)).*;
-        var position: i32 = @intCast(index);
-        while (position > 0 and nodes.at(position - 1).count < key.count) : (position -= 1) {
-            nodes.at(position).* = nodes.at(position - 1).*;
-        }
-        nodes.at(position).* = key;
-    }
+    // `HUF_sort` (`huf_compress.c:620-663`): the C's bucket sort, whose
+    // per-bucket quicksort is not stable — the exact tie order is observable
+    // in the tree description, so it is reproduced rather than replaced by
+    // a stable sort.
+    sortNodes(&nodes, histogram, max_symbol);
 
     const non_null_rank = buildTree(&nodes, max_symbol);
     const depth = fse_compress.optimalAccuracyLog(depth_max, source_len, max_symbol, 1);
@@ -221,6 +207,126 @@ pub fn buildTable(histogram: *const Histogram, source_len: u32) Error!Table {
     };
     assignCodes(&table, &nodes, non_null_rank, max_symbol, max_bits);
     return table;
+}
+
+/// `RANK_POSITION_TABLE_SIZE` and the cutoff (`huf_compress.c:508-527`).
+const rank_position_table_size: u32 = 192;
+const rank_position_max_count_log: u32 = 32;
+const rank_position_log_buckets_begin: u32 =
+    (rank_position_table_size - 1) - rank_position_max_count_log - 1;
+const rank_position_distinct_count_cutoff: u32 =
+    rank_position_log_buckets_begin + @as(u32, highBit(rank_position_log_buckets_begin));
+
+/// `HUF_getIndex` (`huf_compress.c:529-533`): exact-count buckets below the
+/// cutoff, log2 buckets above it.
+fn hufGetIndex(count: u32) u32 {
+    if (count < rank_position_distinct_count_cutoff) return count;
+    return highBit(count) + rank_position_log_buckets_begin;
+}
+
+/// The `rankPos` scratch entry (`huf_compress.c:500-503`).
+const RankPosition = struct {
+    base: u16 = 0,
+    curr: u16 = 0,
+};
+
+/// `HUF_swapNodes` (`huf_compress.c:536-541`).
+fn swapNodes(nodes: *NodeTable, a: i32, b: i32) void {
+    const tmp = nodes.at(a).*;
+    nodes.at(a).* = nodes.at(b).*;
+    nodes.at(b).* = tmp;
+}
+
+/// `HUF_insertionSort` (`huf_compress.c:553-564`): descending by count,
+/// stable for equal counts.
+fn nodeInsertionSort(nodes: *NodeTable, low: i32, high: i32) void {
+    var index: i32 = low + 1;
+    while (index <= high) : (index += 1) {
+        const key = nodes.at(index).*;
+        var position = index - 1;
+        while (position >= low and nodes.at(position).count < key.count) : (position -= 1) {
+            nodes.at(position + 1).* = nodes.at(position).*;
+        }
+        nodes.at(position + 1).* = key;
+    }
+}
+
+/// `HUF_quickSortPartition` (`huf_compress.c:567-580`): the rightmost
+/// element is the pivot; elements strictly greater swap forward.
+fn quickSortPartition(nodes: *NodeTable, low: i32, high: i32) i32 {
+    const pivot = nodes.at(high).count;
+    var left = low - 1;
+    var scan = low;
+    while (scan < high) : (scan += 1) {
+        if (nodes.at(scan).count > pivot) {
+            left += 1;
+            swapNodes(nodes, left, scan);
+        }
+    }
+    swapNodes(nodes, left + 1, high);
+    return left + 1;
+}
+
+/// `HUF_simpleQuickSort` (`huf_compress.c:585-604`): the C's partially
+/// iterative quicksort with the insertion-sort threshold of 8.
+fn nodeSimpleQuickSort(nodes: *NodeTable, low_in: i32, high_in: i32) void {
+    if (high_in - low_in < 8) {
+        nodeInsertionSort(nodes, low_in, high_in);
+        return;
+    }
+    var low = low_in;
+    var high = high_in;
+    while (low < high) {
+        const pivot_index = quickSortPartition(nodes, low, high);
+        if (pivot_index - low < high - pivot_index) {
+            nodeSimpleQuickSort(nodes, low, pivot_index - 1);
+            low = pivot_index + 1;
+        } else {
+            nodeSimpleQuickSort(nodes, pivot_index + 1, high);
+            high = pivot_index - 1;
+        }
+    }
+}
+
+/// `HUF_sort` (`huf_compress.c:620-663`): sort the symbols by decreasing
+/// count using the C's exact bucket layout and per-bucket quicksort.
+fn sortNodes(nodes: *NodeTable, histogram: *const Histogram, max_symbol: u16) void {
+    var rank: [rank_position_table_size]RankPosition = @splat(.{});
+    const symbol_count: usize = @as(usize, max_symbol) + 1;
+    for (0..symbol_count) |symbol| {
+        const lower: usize = @intCast(hufGetIndex(histogram.counts[symbol]));
+        rank[lower].base += 1;
+    }
+    assert(rank[rank_position_table_size - 1].base == 0);
+    var n: usize = rank_position_table_size - 1;
+    while (n > 0) : (n -= 1) {
+        rank[n - 1].base +%= rank[n].base;
+        rank[n - 1].curr = rank[n - 1].base;
+    }
+    for (0..symbol_count) |symbol| {
+        const count = histogram.counts[symbol];
+        const lower: usize = @intCast(hufGetIndex(count));
+        const position: usize = rank[lower + 1].curr;
+        rank[lower + 1].curr += 1;
+        assert(position < symbol_count);
+        const node = nodes.at(@intCast(position));
+        node.count = count;
+        node.symbol = @intCast(symbol);
+    }
+    n = @intCast(rank_position_distinct_count_cutoff);
+    while (n < rank_position_table_size - 1) : (n += 1) {
+        const bucket_size: i32 = @intCast(rank[n].curr - rank[n].base);
+        const bucket_start: i32 = @intCast(rank[n].base);
+        if (bucket_size > 1) {
+            assert(bucket_start < symbol_count);
+            nodeSimpleQuickSort(nodes, bucket_start, bucket_start + bucket_size - 1);
+        }
+    }
+    // `assert(HUF_isSorted(huffNode, maxSymbolValue1))`.
+    var index: usize = 1;
+    while (index < symbol_count) : (index += 1) {
+        assert(nodes.at(@intCast(index - 1)).count >= nodes.at(@intCast(index)).count);
+    }
 }
 
 /// `HUF_buildTree` (`huf_compress.c:634-683`): merge the sorted symbols into a

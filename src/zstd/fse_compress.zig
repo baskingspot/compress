@@ -497,6 +497,33 @@ pub const Table = struct {
     /// `fse.State.update`. `destination` is the state the decoder will hold
     /// after the symbol's transition; the result is the state whose cell holds
     /// `symbol` and the bits that walk the decoder between the two.
+    /// The largest symbol this table describes (the C's `FSE_CTable` header's
+    /// `maxSymbolValue`, read by `ZSTD_getFSEMaxSymbolValue`).
+    pub fn maxSymbol(self: *const Table) u16 {
+        return self.norm.symbol_count - 1;
+    }
+
+    /// `FSE_bitCost` (`fse.h:485-500`): the approximate per-symbol bit cost
+    /// in `accuracy_log` fractional bits. The caller checks `maxSymbol()`
+    /// covers the symbol first; a symbol the table gives zero probability
+    /// returns `(tableLog + 1) << accuracy_log` (the C's "bad" cost).
+    pub fn bitCost(self: *const Table, symbol: u8, accuracy_log: u5) u32 {
+        assert(symbol < self.norm.symbol_count);
+        assert(self.norm.accuracy_log < 16);
+        assert(accuracy_log < 31 - @as(u6, self.norm.accuracy_log));
+        const transform = self.transforms[symbol];
+        const min_nb_bits: u32 = transform.delta_nb_bits >> 16;
+        const threshold: u32 = (min_nb_bits + 1) << 16;
+        const table_log: u32 = self.norm.accuracy_log;
+        const table_size: u32 = @as(u32, 1) << @intCast(table_log);
+        const delta_from_threshold: u32 = threshold -%
+            (transform.delta_nb_bits +% table_size);
+        const normalized_delta: u32 =
+            (delta_from_threshold << accuracy_log) >> @intCast(table_log);
+        const bit_multiplier: u32 = @as(u32, 1) << accuracy_log;
+        return (min_nb_bits + 1) * bit_multiplier - normalized_delta;
+    }
+
     pub fn step(self: *const Table, destination: u16, symbol: u8) Transition {
         assert(symbol < self.norm.symbol_count);
         assert(self.norm.counts[symbol] != 0);

@@ -31,6 +31,7 @@ const testing = std.testing;
 const fastmem = @import("fastmem");
 
 const repeat = @import("../repeat.zig");
+const common = @import("common.zig");
 const golden = @import("golden.zig");
 const huff0 = @import("huff0.zig");
 const huff0_compress = @import("huff0_compress.zig");
@@ -73,18 +74,27 @@ pub const State = struct {
 pub const Repeat = enum { none, check, valid };
 
 /// `ZSTD_minLiteralsToCompress` (`zstd_compress_literals.c:114-127`): the
-/// fast strategy's floor is `8 << min(9 - strategy, 3)` = 64, and 6 when the
-/// previous tree is `HUF_repeat_valid` — which only dictionary loading sets.
-fn minLiteralsToCompress(reuse: Repeat) usize {
-    return if (reuse == .valid) 6 else 64;
+/// floor is `8 << min(9 - strategy, 3)` — 64 for strategies 1-6 — and 6 when
+/// the previous tree is `HUF_repeat_valid` (a dictionary load only).
+fn minLiteralsToCompress(strategy: common.Strategy, reuse: Repeat) usize {
+    const value: u32 = @backingInt(strategy);
+    assert(value >= 1);
+    assert(value <= 9);
+    const shift: u5 = @intCast(@min(9 - value, 3));
+    return if (reuse == .valid) 6 else @as(usize, 8) << shift;
 }
 
-/// `ZSTD_minGain` (`zstd_compress_internal.h:677-683`) at the fast levels:
-/// `(srcSize >> 6) + 2`. Huffman is kept only when it beats this margin,
-/// which is also what keeps a compressed block inside a single-segment
-/// frame's Block_Maximum_Size.
-fn minGain(source_len: usize) usize {
-    return (source_len >> 6) + 2;
+/// `ZSTD_minGain` (`zstd_compress_internal.h:677-683`): `(srcSize >> minlog)
+/// + 2`, with `minlog` 6 through btopt and `strategy - 1` from btultra on.
+/// Huffman is kept only when it beats this margin, which is also what keeps
+/// a compressed block inside a single-segment frame's Block_Maximum_Size.
+fn minGain(source_len: usize, strategy: common.Strategy) usize {
+    const value: u32 = @backingInt(strategy);
+    const minlog: u5 = if (value >= @backingInt(common.Strategy.btultra))
+        @intCast(value - 1)
+    else
+        6;
+    return (source_len >> minlog) + 2;
 }
 
 /// `SUSPECT_INCOMPRESSIBLE_SAMPLE_SIZE` and `SUSPECT_INCOMPRESSIBLE_SAMPLE_RATIO`
@@ -128,18 +138,28 @@ pub fn write(
     target: []u8,
     state: *State,
     suspect_uncompressible: bool,
+    strategy: common.Strategy,
 ) Error!usize {
-    if (source.len < minLiteralsToCompress(state.repeat)) return writeRaw(source, target);
+    if (source.len < minLiteralsToCompress(strategy, state.repeat)) {
+        return writeRaw(source, target);
+    }
 
-    // `HUF_flags_preferRepeat` (`zstd_compress_literals.c:167`): at the fast
-    // level with at most 1 KiB of literals, a `valid` tree is reused before
-    // the histogram, the tree build, or the streams — the C's
-    // `HUF_compress_internal`'s first early return
+    // `HUF_flags_preferRepeat` (`zstd_compress_literals.c:167`): below lazy
+    // (fast, dfast, greedy) with at most 1 KiB of literals, a `valid` tree
+    // is reused before the histogram, the tree build, or the streams — the
+    // C's `HUF_compress_internal`'s first early return
     // (`huf_compress.c:1341-1345`). This is the dictionary's path: Treeless
     // literals from the 6-literal floor.
-    const prefer_repeat = source.len <= 1024;
+    const prefer_repeat = @backingInt(strategy) < @backingInt(common.Strategy.lazy) and
+        source.len <= 1024;
     if (prefer_repeat and state.repeat == .valid) {
-        return writeTreeless(&state.table.?, source, target);
+        return writeTreeless(
+            &state.table.?,
+            source,
+            target,
+            strategy,
+            source.len < 1024,
+        );
     }
 
     // `HUF_compress_internal`'s suspect fast path (`huf_compress.c:1366-1380`):
@@ -156,7 +176,7 @@ pub fn write(
         // "A return value of 1 signals that the alphabet consists of a single
         // symbol": RLE_Mode, or Raw when the one byte does not beat the
         // minGain margin (the C's `cLitSize == 1` path).
-        if (source.len <= minGain(source.len) + 1) return writeRaw(source, target);
+        if (source.len <= minGain(source.len, strategy) + 1) return writeRaw(source, target);
         return writeRle(source, target);
     }
     // The full-histogram bail (`huf_compress.c:1384`): no symbol carrying
@@ -171,7 +191,9 @@ pub fn write(
     if (reuse == .check and !covers(&state.table.?, &histogram)) reuse = .none;
     // "Heuristic : use existing table for small inputs" (`:1378-1381`).
     if (prefer_repeat and reuse != .none) {
-        return writeTreeless(&state.table.?, source, target);
+        const single_stream = source.len < 256 or
+            (state.repeat == .valid and source.len < 1024);
+        return writeTreeless(&state.table.?, source, target, strategy, single_stream);
     }
 
     const table = huff0_compress.buildTable(&histogram, @intCast(source.len)) catch
@@ -215,7 +237,7 @@ pub fn write(
     // "If the compressed block is larger than the uncompressed one, sending
     // the uncompressed block ... is recommended" (`§3.1.1.2.4`): the minGain
     // margin is the C's rule.
-    if (body_len >= source.len - minGain(source.len)) return writeRaw(source, target);
+    if (body_len >= source.len - minGain(source.len, strategy)) return writeRaw(source, target);
 
     const block_type: literals.BlockType = if (reused == null) .compressed else .treeless;
     // `if (repeat == HUF_repeat_valid && lhSize == 3) singleStream = 1`
@@ -242,15 +264,15 @@ fn writeTreeless(
     table: *const huff0_compress.Table,
     source: []const u8,
     target: []u8,
+    strategy: common.Strategy,
+    single_stream: bool,
 ) Error!usize {
     const header_len = compressedHeaderLength(source.len);
     if (target.len < header_len) return error.BufferTooSmall;
-    const single_stream = source.len < 256 or
-        (source.len < 1024 and table.symbol_count == huff0_compress.symbol_count_max);
     const streams_len = writeStreams2(table, source, target[header_len..], single_stream) catch
         return writeRaw(source, target);
     const body_len = streams_len;
-    if (body_len >= source.len - minGain(source.len)) return writeRaw(source, target);
+    if (body_len >= source.len - minGain(source.len, strategy)) return writeRaw(source, target);
     writeCompressedHeader(
         target[0..header_len],
         .treeless,
@@ -408,7 +430,7 @@ fn covers(table: *const huff0_compress.Table, histogram: *const huff0_compress.H
 fn expectRoundTrip(source: []const u8, expected_type: literals.BlockType) !void {
     var target: [256 * 1024]u8 = undefined;
     var state: State = .empty;
-    const written = try write(source, &target, &state, false);
+    const written = try write(source, &target, &state, false, .fast);
     const header = try literals.parseHeader(target[0..written]);
     try testing.expectEqual(expected_type, header.block_type);
     try testing.expectEqual(@as(u20, @intCast(source.len)), header.regenerated_size);
@@ -430,7 +452,7 @@ test "write's ladder picks Raw, RLE, and Compressed at the C's thresholds" {
     // The header is 2 bytes at that size (Regenerated_Size is over 31).
     var short: [63]u8 = undefined;
     for (&short, 0..) |*byte, index| byte.* = @intCast(index % 7);
-    try testing.expectEqual(@as(usize, 65), try write(&short, &target, &state, false));
+    try testing.expectEqual(@as(usize, 65), try write(&short, &target, &state, false, .fast));
     // 64: the floor is passed, and the skewed distribution compresses.
     var literals_64: [64]u8 = undefined;
     for (&literals_64, 0..) |*byte, index| byte.* = if (index % 8 == 0) 7 else 0;
@@ -440,25 +462,28 @@ test "write's ladder picks Raw, RLE, and Compressed at the C's thresholds" {
     try expectRoundTrip(repeated, .rle);
     // A two-byte input of one symbol: Raw, because the one content byte does
     // not beat minGain (the C's `cLitSize == 1` path).
-    try testing.expectEqual(@as(usize, 3), try write(&.{ 0x41, 0x41 }, &target, &state, false));
+    try testing.expectEqual(
+        @as(usize, 3),
+        try write(&.{ 0x41, 0x41 }, &target, &state, false, .fast),
+    );
     // 255 literals: one stream (Size_Format 00); 256: four (01).
     var one_stream: [255]u8 = undefined;
     for (&one_stream, 0..) |*byte, index| byte.* = @intCast(index % 11);
     var four_streams: [256]u8 = undefined;
     for (&four_streams, 0..) |*byte, index| byte.* = @intCast(index % 11);
-    const one = try write(&one_stream, &target, &state, false);
+    const one = try write(&one_stream, &target, &state, false, .fast);
     try testing.expectEqual(@as(u2, 0), (try literals.parseHeader(target[0..one])).size_format);
-    const four = try write(&four_streams, &target, &state, false);
+    const four = try write(&four_streams, &target, &state, false, .fast);
     try testing.expectEqual(@as(u2, 1), (try literals.parseHeader(target[0..four])).size_format);
     // The 4- and 5-byte headers at the 1-KiB and 16-KiB thresholds.
     var kilo: [1024]u8 = undefined;
     for (&kilo, 0..) |*byte, index| byte.* = @intCast(index % 13);
-    const kilo_len = try write(&kilo, &target, &state, false);
+    const kilo_len = try write(&kilo, &target, &state, false, .fast);
     const kilo_header = try literals.parseHeader(target[0..kilo_len]);
     try testing.expectEqual(@as(usize, 4), kilo_header.header_len);
     var sixteen: [16384]u8 = undefined;
     for (&sixteen, 0..) |*byte, index| byte.* = @intCast(index % 17);
-    const sixteen_len = try write(&sixteen, &target, &state, false);
+    const sixteen_len = try write(&sixteen, &target, &state, false, .fast);
     const wide_header = try literals.parseHeader(target[0..sixteen_len]);
     try testing.expectEqual(@as(usize, 5), wide_header.header_len);
 }
@@ -479,14 +504,14 @@ test "the suspect sample check bails before the full histogram" {
         0x41;
     var target: [256 * 1024]u8 = undefined;
     var state: State = .empty;
-    const raw_len = try write(&source, &target, &state, true);
+    const raw_len = try write(&source, &target, &state, true, .fast);
     try testing.expectEqual(
         literals.BlockType.raw,
         (try literals.parseHeader(target[0..raw_len])).block_type,
     );
     // Without the flag the same bytes take the full ladder and compress.
     state = .empty;
-    const compressed_len = try write(&source, &target, &state, false);
+    const compressed_len = try write(&source, &target, &state, false, .fast);
     try testing.expectEqual(
         literals.BlockType.compressed,
         (try literals.parseHeader(target[0..compressed_len])).block_type,
@@ -495,7 +520,7 @@ test "the suspect sample check bails before the full histogram" {
     // one byte at both ends, largest_total far over 68.
     for (&source, 0..) |*byte, index| byte.* = if (index % 2 == 0) 0x41 else @truncate(index % 7);
     state = .empty;
-    const skewed_len = try write(&source, &target, &state, true);
+    const skewed_len = try write(&source, &target, &state, true, .fast);
     try testing.expectEqual(
         literals.BlockType.compressed,
         (try literals.parseHeader(target[0..skewed_len])).block_type,
@@ -512,7 +537,7 @@ test "the flat-histogram bail keeps a treeless distribution Raw" {
     for (&source, 0..) |*byte, index| byte.* = @truncate(index % 128);
     var target: [256 * 1024]u8 = undefined;
     var state: State = .empty;
-    const written = try write(&source, &target, &state, false);
+    const written = try write(&source, &target, &state, false, .fast);
     try testing.expectEqual(
         literals.BlockType.raw,
         (try literals.parseHeader(target[0..written])).block_type,
@@ -521,7 +546,7 @@ test "the flat-histogram bail keeps a treeless distribution Raw" {
     // count 21, over the bail's 20, and the tree is attempted.
     for (source[1..6]) |*byte| byte.* = 0;
     state = .empty;
-    const past = try write(&source, &target, &state, false);
+    const past = try write(&source, &target, &state, false, .fast);
     try testing.expectEqual(
         literals.BlockType.compressed,
         (try literals.parseHeader(target[0..past])).block_type,
@@ -548,7 +573,7 @@ test "every ladder rung decodes back through the landed decoder" {
         }
         var target: [256 * 1024]u8 = undefined;
         var state: State = .empty;
-        const written = try write(source[0..length], &target, &state, false);
+        const written = try write(source[0..length], &target, &state, false, .fast);
         var decoded: [256 * 1024]u8 = undefined;
         var decode_state: literals.State = .empty;
         const section = try literals.decode(target[0..written], &decoded, &decode_state);
@@ -631,12 +656,12 @@ test "Treeless reuses the previous block's tree" {
     const second: []const u8 = first[0..2048];
     var target: [64 * 1024]u8 = undefined;
     var state: State = .empty;
-    const first_len = try write(&first, &target, &state, false);
+    const first_len = try write(&first, &target, &state, false, .fast);
     const first_header = try literals.parseHeader(target[0..first_len]);
     try testing.expectEqual(literals.BlockType.compressed, first_header.block_type);
     const first_table = state.table.?;
     var second_target: [64 * 1024]u8 = undefined;
-    const second_len = try write(second, &second_target, &state, false);
+    const second_len = try write(second, &second_target, &state, false, .fast);
     try testing.expectEqual(
         literals.BlockType.treeless,
         (try literals.parseHeader(second_target[0..second_len])).block_type,
@@ -652,7 +677,7 @@ test "Treeless reuses the previous block's tree" {
     // A Raw section leaves the tree in place: the third block still reuses
     // it.
     var third_target: [64]u8 = undefined;
-    const raw_len = try write(&.{ 1, 2, 3, 4, 5 }, &third_target, &state, false);
+    const raw_len = try write(&.{ 1, 2, 3, 4, 5 }, &third_target, &state, false, .fast);
     const raw_header = try literals.parseHeader(third_target[0..raw_len]);
     try testing.expectEqual(literals.BlockType.raw, raw_header.block_type);
     try testing.expectEqual(first_table.symbol_count, state.table.?.symbol_count);
@@ -671,7 +696,7 @@ test "a tree listing over 128 weights takes the FSE series, never Raw" {
     }
     var target: [4096]u8 = undefined;
     var state: State = .empty;
-    const written = try write(&source, &target, &state, false);
+    const written = try write(&source, &target, &state, false, .fast);
     const header = try literals.parseHeader(target[0..written]);
     try testing.expectEqual(literals.BlockType.compressed, header.block_type);
     // The tree description's first byte is the series length (< 128) in the
@@ -704,7 +729,7 @@ test "a Raw-sized target never fails the Huffman attempt" {
         }
         var state: State = .empty;
         const raw_len = rawHeaderLength(length) + length;
-        const written = try write(source[0..length], target[0..raw_len], &state, false);
+        const written = try write(source[0..length], target[0..raw_len], &state, false, .fast);
         try testing.expect(written <= raw_len);
     }
 }

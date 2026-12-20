@@ -37,6 +37,7 @@ const block = @import("block.zig");
 const common = @import("common.zig");
 const dfast_compress = @import("dfast_compress.zig");
 const Dictionary = @import("Dictionary.zig");
+const lazy_compress = @import("lazy_compress.zig");
 const literals = @import("literals.zig");
 const literals_compress = @import("literals_compress.zig");
 const match_compress = @import("match_compress.zig");
@@ -60,27 +61,66 @@ pub const max_sequences = max_block_size / match_compress.min_match_length + 1;
 pub const hash_table_max = 1 << 15;
 
 /// The finder-table capacity a level-capacity buffer needs: the long and
-/// small table entry counts for the worst frame a level <= `max_level` can
-/// run, dictionary-attach widths included. Levels 1-3 keep their fast/dfast
-/// widths: level 1 long H15 (its dictionary attach's widest class) and no
-/// small table; level 2 long H16 (the default dictionary class) + small C14
-/// (the <= 256-KiB dfast row); level 3 long H17 + small C16.
+/// small table entry counts and the row tag-table byte count for the worst
+/// frame a level <= `max_level` can run, dictionary-attach widths included.
+/// Levels 1-3 keep their fast/dfast widths: level 1 long H15 (its dictionary
+/// attach's widest class) and no small table; level 2 long H16 (the default
+/// dictionary class) + small C14 (the <= 256-KiB dfast row); level 3 long
+/// H17 + small C16. Levels 4-10 add dfast's H18/C18 pair (level 4), the row
+/// tables' hash+tag widths (H19/H20/H21/H22 at the default row for levels
+/// 5-10, capped by the captured lower levels), and the lazy chain/btlazy2
+/// chain widths (at most C18 from level 4's dfast row; the <= 16-KiB
+/// btlazy2 row's C15 fits inside it).
 pub const TableCapacity = struct {
     long_entries: usize,
     small_entries: usize,
+    tag_entries: usize,
 };
 
 /// The finder-table capacity for a level capacity (the highest level a
 /// `Buffer` serves). Comptime: the `Buffer` types size their arrays from it.
 pub fn tableCapacity(comptime max_level: u8) TableCapacity {
-    comptime assert(max_level >= 1 and max_level <= 3);
+    comptime assert(max_level >= 1 and max_level <= 10);
     return switch (max_level) {
-        1 => .{ .long_entries = 1 << 15, .small_entries = 0 },
-        2 => .{ .long_entries = 1 << 16, .small_entries = 1 << 14 },
+        1 => .{ .long_entries = 1 << 15, .small_entries = 0, .tag_entries = 0 },
+        2 => .{ .long_entries = 1 << 16, .small_entries = 1 << 14, .tag_entries = 0 },
         3 => .{
             .long_entries = dfast_compress.long_table_entries_max,
             .small_entries = dfast_compress.small_table_entries_max,
+            .tag_entries = 0,
         },
+        4 => .{ .long_entries = 1 << 18, .small_entries = 1 << 18, .tag_entries = 1 << 17 },
+        5, 6 => .{ .long_entries = 1 << 19, .small_entries = 1 << 18, .tag_entries = 1 << 19 },
+        7, 8 => .{ .long_entries = 1 << 20, .small_entries = 1 << 18, .tag_entries = 1 << 20 },
+        9 => .{ .long_entries = 1 << 21, .small_entries = 1 << 18, .tag_entries = 1 << 21 },
+        10 => .{ .long_entries = 1 << 22, .small_entries = 1 << 18, .tag_entries = 1 << 22 },
+        else => unreachable,
+    };
+}
+
+/// The live table widths a frame's parameters slice from the buffer:
+/// `long` for the fast/dfast hash table or the lazy family's row/hash
+/// table, `small` for dfast's small table or the lazy chain/btree table,
+/// `tag` for the row tag table.
+pub const TableLengths = struct {
+    long: usize,
+    small: usize,
+    tag: usize,
+};
+
+/// The table widths `params` needs (the C's `ZSTD_reset_matchState`
+/// sizing, `zstd_compress.c:1994-2049`).
+pub fn tableLengths(params: match_compress.Params) TableLengths {
+    const hash_entries: usize = @as(usize, 1) << @intCast(params.hash_log);
+    const chain_entries: usize = @as(usize, 1) << @intCast(params.chain_log);
+    return switch (params.strategy) {
+        .fast => .{ .long = hash_entries, .small = 0, .tag = 0 },
+        .dfast => .{ .long = hash_entries, .small = chain_entries, .tag = 0 },
+        .greedy, .lazy, .lazy2 => if (params.usesRow())
+            .{ .long = hash_entries, .small = 0, .tag = hash_entries }
+        else
+            .{ .long = hash_entries, .small = chain_entries, .tag = 0 },
+        .btlazy2 => .{ .long = hash_entries, .small = chain_entries, .tag = 0 },
         else => unreachable,
     };
 }
@@ -120,13 +160,13 @@ pub fn blockSize(params: match_compress.Params) usize {
     return @min(max_block_size, @as(usize, 1) << @intCast(params.window_log));
 }
 
-/// Rebase the finder's tables on a window slide: every entry that still
-/// points into the window drops by `slide`, and every entry that pointed at
-/// a dropped byte becomes zero — the tables' "no candidate" value, which the
-/// finders' candidate floors never read as a position. `slide` is at most one
-/// block, because both callers slide right after an emission (the Writer's
-/// `compact`, the one-shot's per-block base), so it fits the entries' `u32`
-/// positions.
+/// Rebase the fast/dfast finder's position tables on a window slide: every
+/// entry that still points into the window drops by `slide`, and every entry
+/// that pointed at a dropped byte becomes zero — the tables' "no candidate"
+/// value, which the finders' candidate floors never read as a position.
+/// `slide` is at most one block, because both callers slide right after an
+/// emission (the Writer's `compact`, the one-shot's per-block base), so it
+/// fits the entries' `u32` positions.
 pub fn rebaseTable(tables: Tables, slide: usize) void {
     assert(slide > 0);
     assert(slide <= max_block_size);
@@ -136,6 +176,59 @@ pub fn rebaseTable(tables: Tables, slide: usize) void {
     }
     for (tables.small) |*entry| {
         entry.* = if (entry.* >= drop) entry.* - drop else 0;
+    }
+}
+
+/// Rebase one table whose entries are virtual indices (slice position plus
+/// two): the C's `ZSTD_reduceTable` (`zstd_compress.c:2606-2655`), dropping
+/// entries below the slide plus `ZSTD_WINDOW_START_INDEX` and optionally
+/// preserving btlazy2's unsorted mark (1).
+fn rebaseVirtual(table: []u32, slide: usize, preserve_mark: bool) void {
+    const drop: u32 = @intCast(slide);
+    const threshold: u32 = drop + 2;
+    for (table) |*entry| {
+        if (preserve_mark and entry.* == 1) {
+            entry.* = 1;
+        } else if (entry.* < threshold) {
+            entry.* = 0;
+        } else {
+            entry.* -= drop;
+        }
+    }
+}
+
+/// Rebase the frame's finder tables and lazy state on a window slide of
+/// `slide` bytes. Fast and dfast entries are slice-relative positions; the
+/// lazy family's are virtual indices (the row matcher's tag rows carry no
+/// positions and stay untouched), and the binary tree preserves its unsorted
+/// mark (`ZSTD_reduceTable_btlazy2`).
+pub fn rebaseFrame(
+    state: *State,
+    tables: Tables,
+    params: match_compress.Params,
+    slide: usize,
+) void {
+    assert(slide > 0);
+    assert(slide <= max_block_size);
+    switch (params.strategy) {
+        .fast => rebaseTable(tables, slide),
+        .dfast => rebaseTable(tables, slide),
+        .greedy, .lazy, .lazy2 => {
+            rebaseVirtual(tables.long, slide, false);
+            if (params.usesRow()) {
+                // Row entries live in the hash table; the tag table holds
+                // only tag bytes and row heads, which a slide does not move.
+            } else {
+                rebaseVirtual(tables.small, slide, false);
+            }
+            state.finder.rebase(slide);
+        },
+        .btlazy2 => {
+            rebaseVirtual(tables.long, slide, false);
+            rebaseVirtual(tables.small, slide, true);
+            state.finder.rebase(slide);
+        },
+        else => unreachable,
     }
 }
 
@@ -157,6 +250,10 @@ pub const State = struct {
     /// `§3.1.1.2.1` — the frame's first block is never RLE (the zstd ≤
     /// 1.4.3 CLI compatibility rule).
     first_block: bool,
+    /// The lazy-family finder's cross-block insertion state (`nextToUpdate`,
+    /// lazy skipping); the fast and dfast finders keep everything in their
+    /// position tables.
+    finder: lazy_compress.State,
 
     /// A frame's encoding state before its first block: empty entropy tables,
     /// the §3.1.1.5 repcode seed, and the first-block rule armed.
@@ -166,6 +263,7 @@ pub const State = struct {
         .rep = sequences.repeat_offsets_start,
         .checksum = .init,
         .first_block = true,
+        .finder = lazy_compress.State.init,
     };
 
     /// Fold one Compressed or RLE block's decoded bytes — the block's source
@@ -198,7 +296,7 @@ pub fn seedFromDict(state: *State, dict: *const Dictionary) void {
         const index = @backingInt(alphabet);
         state.sequences.tables.set(alphabet, .{ .fse = &dict.sequence_tables_compress[index] });
         if (dict.sequence_repeat_valid.contains(alphabet)) {
-            state.sequences.repeat_valid.insert(alphabet);
+            state.sequences.repeat.set(alphabet, .valid);
         }
     }
     state.rep = dict.repeat_offsets;
@@ -307,6 +405,25 @@ fn scanBlock(
             block_size,
             store,
         ),
+        .greedy, .lazy, .lazy2, .btlazy2 => {
+            // The implemented levels' dictionaries are refused before a
+            // frame starts (`encode.Error.DictionaryUnsupported`), so the
+            // lazy family only runs the no-dictionary scan.
+            assert(dict.content.len == 0);
+            lazy_compress.find(
+                source,
+                block_start,
+                block_size,
+                params,
+                tables.long,
+                tables.small,
+                tables.tag,
+                &state.finder,
+                &state.rep,
+                store,
+            );
+        },
+        else => unreachable,
     }
 }
 
@@ -506,7 +623,9 @@ pub fn writeBlock(
     // alphabet's dictionary promotion (`FSE_repeat_valid`) lasts exactly one
     // block; from the second on the ladder sees `FSE_repeat_check` and never
     // selects Repeat for it.
-    state.sequences.repeat_valid.remove(.offsets);
+    if (state.sequences.repeat.get(.offsets) == .valid) {
+        state.sequences.repeat.set(.offsets, .check);
+    }
     state.first_block = false;
     return written;
 }
@@ -592,6 +711,7 @@ fn writeEntropy(
         target,
         &state.literals,
         suspect_uncompressible,
+        strategy,
     ) catch return null;
     const sequences_len = sequences_compress.write(
         target[literals_len..],
@@ -600,15 +720,21 @@ fn writeEntropy(
         strategy,
     ) catch return null;
     const compressed_size = literals_len + sequences_len;
-    if (compressed_size >= block_size - minGain(block_size)) return null;
+    if (compressed_size >= block_size - minGain(block_size, strategy)) return null;
     return compressed_size;
 }
 
-/// `ZSTD_minGain` (`zstd_compress_internal.h:677-683`) at the fast levels:
-/// `(srcSize >> 6) + 2`. The margin is also the safety that keeps a
-/// Compressed block's size under a single-segment frame's Block_Maximum_Size.
-fn minGain(source_len: usize) usize {
-    return (source_len >> 6) + 2;
+/// `ZSTD_minGain` (`zstd_compress_internal.h:677-683`): `(srcSize >> minlog)
+/// + 2`, with `minlog` 6 through btopt and `strategy - 1` from btultra on.
+/// The margin is also the safety that keeps a Compressed block's size under
+/// a single-segment frame's Block_Maximum_Size.
+fn minGain(source_len: usize, strategy: common.Strategy) usize {
+    const value: u32 = @backingInt(strategy);
+    const minlog: u5 = if (value >= @backingInt(common.Strategy.btultra))
+        @intCast(value - 1)
+    else
+        6;
+    return (source_len >> minlog) + 2;
 }
 
 /// `ZSTD_noCompressBlock` (`zstd_compress.c:4778-4790`): the 3-byte header
@@ -719,6 +845,7 @@ const Rig = struct {
         return .{
             .long = rig.long_table[0 .. @as(usize, 1) << @intCast(rig.params.hash_log)],
             .small = rig.small_table[0 .. @as(usize, 1) << @intCast(rig.params.chain_log)],
+            .tag = &.{},
         };
     }
 };

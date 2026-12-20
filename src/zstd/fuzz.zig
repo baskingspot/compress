@@ -26,7 +26,8 @@
 //! Run with `just fuzz <budget>` (safe mode only: a debug-mode fuzz run hits
 //! ziglang/zig#30655). Every target caps its per-iteration input and work
 //! (`source_max`, `encode_max`, `out_max`) so a budget run finishes. Nothing
-//! here allocates: every buffer is a stack local.
+//! here allocates: every buffer is a stack local or one of the round-trip
+//! target's two BSS finder-table buffers for the level-capacity workspace.
 //!
 //! Spec: docs/specs/rfc8878-zstd.txt (§3.1 frames, §3.1.1 the frame
 //! and its checksum, §3.1.1.1 the header, §3.1.1.2 the block chain, §3.1.1.3
@@ -2565,6 +2566,13 @@ const flush_budget: usize = 16;
 /// The round-trip Writer's sink: the one-shot bound plus the flush headroom.
 const writer_out_max: usize = encode_bound + 3 * (flush_budget + 4) + 8;
 
+/// The level-capacity finder tables for the new levels' round-trip arms:
+/// `encode.Buffer(.@"10")` is about 21.6 MiB and `Writer.Buffer(.@"10", 19)`
+/// about 22 MiB, too large for a stack local, so the fuzz target keeps one of
+/// each in the binary's BSS (the fuzzer's target functions run sequentially).
+var lazy_encode_buffer: encode.Buffer(.@"10") = undefined;
+var lazy_writer_buffer: Writer.Buffer(.@"10", Writer.default_window_log) = undefined;
+
 /// The machinery target's sink: the worst case over the window ladder — one
 /// 3-byte header per 1-KiB block region (the smallest window), one per
 /// mid-stream flush, and the final empty block.
@@ -2750,12 +2758,20 @@ fn fuzzEncodeRoundTrip(_: void, smith: *Smith) anyerror!void {
     var size = ladderSize(smith, &encode_sizes, encode_max);
     const content = smith.value(u64);
     const mode = rangeAtMost(smith, 0, 3);
-    // The implemented levels: 1 (fast), 2 (the size-class crossover), and 3
-    // (dfast). All round-trip; only the bytes differ.
-    const level: encode.Level = switch (smith.value(u8) % 3) {
+    // The implemented levels: 1 fast, 2 the size-class crossover, 3 dfast,
+    // and 4-10 the greedy/lazy/lazy2/btlazy2 classes. All round-trip; only
+    // the bytes differ.
+    const level: encode.Level = switch (smith.value(u8) % 10) {
         0 => .@"2",
         1 => .@"3",
-        else => .@"1",
+        2 => .@"1",
+        3 => .@"4",
+        4 => .@"5",
+        5 => .@"6",
+        6 => .@"7",
+        7 => .@"8",
+        8 => .@"9",
+        else => .@"10",
     };
     // Single-byte writes only where the loop stays cheap.
     if (mode == 2) size = @min(size, 4096);
@@ -2767,14 +2783,24 @@ fn fuzzEncodeRoundTrip(_: void, smith: *Smith) anyerror!void {
     try expectWriterEncodeRoundTrip(smith, source[0..size], mode, level);
 }
 
+/// The one-shot for a fuzz level: the stack form for levels 1-3 and the
+/// shared max-level buffer for levels 4-10 (whose workspaces exceed the
+/// ~2 MiB stack budget and return `error.BufferRequired` from `compress`).
+fn fuzzOneShot(source: []const u8, target: []u8, level: encode.Level) !usize {
+    if (@backingInt(level) >= 4) {
+        return encode.compressBuffered(.@"10", source, target, &lazy_encode_buffer, .{
+            .level = level,
+        });
+    }
+    return encode.compress(source, target, .{ .level = level });
+}
+
 /// The one-shot's frame for `source`: the bound, the trailer, identity at the
 /// exact cap and with slack, and a Smith-chosen smaller cap.
 fn expectOneShotEncodeRoundTrip(smith: *Smith, source: []const u8, level: encode.Level) !void {
     var compressed: [encode_bound]u8 = undefined;
     const bound = encode.maxCompressedLength(source.len);
-    const written = try encode.compress(source, compressed[0..bound], .{
-        .level = level,
-    });
+    const written = try fuzzOneShot(source, compressed[0..bound], level);
     try testing.expect(written <= bound);
     try expectTrailerConsistent(compressed[0..written], written, source, true);
 
@@ -2795,7 +2821,7 @@ fn expectOneShotEncodeRoundTrip(smith: *Smith, source: []const u8, level: encode
     // the cap held.
     const cap = rangeAtMost(smith, 0, written);
     sentinel.fill(&compressed);
-    if (encode.compress(source, compressed[0..cap], .{ .level = level })) |short| {
+    if (fuzzOneShot(source, compressed[0..cap], level)) |short| {
         // A successful emission writes its frame into the target's front; a
         // block whose entropy attempt fails partway can leave bytes past the
         // returned length inside the target (the C's encoder does the same),
@@ -2823,14 +2849,13 @@ fn expectWriterEncodeRoundTrip(
 ) !void {
     var out: [writer_out_max]u8 = undefined;
     var fw: Io.Writer = .fixed(&out);
-    var buffer: Writer.Buffer(.@"3", Writer.default_window_log) = undefined;
 
     // The empty writer: the header, one raw zero-size Last_Block, and the
     // checksum — 13 bytes that decode to nothing.
     {
         var empty: [32]u8 = undefined;
         var efw: Io.Writer = .fixed(&empty);
-        var ew: Writer = .init(.@"3", Writer.default_window_log, &efw, &buffer, .{
+        var ew: Writer = .init(.@"10", Writer.default_window_log, &efw, &lazy_writer_buffer, .{
             .level = level,
         });
         try ew.finish();
@@ -2842,7 +2867,7 @@ fn expectWriterEncodeRoundTrip(
         try sentinel.expect(&nothing, 0);
     }
 
-    var w: Writer = .init(.@"3", Writer.default_window_log, &fw, &buffer, .{
+    var w: Writer = .init(.@"10", Writer.default_window_log, &fw, &lazy_writer_buffer, .{
         .level = level,
     });
     var pos: usize = 0;
