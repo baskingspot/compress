@@ -41,8 +41,7 @@ pub const dist_model_end = 14;
 /// The low alignment bits use the 4-bit reverse `AlignDecoder`.
 pub const align_bits = 4;
 
-pub const Error = error{
-    BadLzmaProperties,
+pub const DecodeError = error{
     CompressedSizeMismatch,
     BadMatchDistance,
 };
@@ -180,7 +179,7 @@ pub const State = struct {
         rc: *range.Decoder,
         comptime Sink: type,
         sink: *const Sink,
-    ) Error!Decoded {
+    ) DecodeError!Decoded {
         const produced = sink.producedSinceReset();
         const pos_state: usize = @intCast(produced & posMask(self.pb));
         const state2: usize = @as(usize, self.state) * pos_states_max + pos_state;
@@ -202,7 +201,7 @@ pub const State = struct {
         comptime Sink: type,
         sink: *const Sink,
         produced: u64,
-    ) Error!Decoded {
+    ) DecodeError!Decoded {
         const prev_byte: u32 = if (produced == 0) 0 else sink.get(0);
         const pos_lp: u64 = (produced & posMask(self.lp)) << @intCast(self.lc);
         const prev_bits: u32 = if (self.lc == 0) 0 else prev_byte >> @intCast(8 - self.lc);
@@ -240,7 +239,7 @@ pub const State = struct {
         rc: *range.Decoder,
         produced: u64,
         pos_state: usize,
-    ) Error!Decoded {
+    ) DecodeError!Decoded {
         self.reps[3] = self.reps[2];
         self.reps[2] = self.reps[1];
         self.reps[1] = self.reps[0];
@@ -262,7 +261,7 @@ pub const State = struct {
         produced: u64,
         pos_state: usize,
         state2: usize,
-    ) Error!Decoded {
+    ) DecodeError!Decoded {
         // "There cannot be a match if we haven't produced any output".
         if (produced == 0) return error.BadMatchDistance;
         if (try rc.decodeBit(&self.probs.is_rep_g0[self.state]) == 0) {
@@ -299,7 +298,7 @@ pub const State = struct {
     /// then either the slot itself (< 4), a reverse tree (`posSlot` 4..13),
     /// or direct bits plus the 4-bit reverse align tree (>= 14). Returns the
     /// zero-based distance; 0xFFFFFFFF is the end marker.
-    fn decodeDistance(self: *State, rc: *range.Decoder, len0: u32) Error!u32 {
+    fn decodeDistance(self: *State, rc: *range.Decoder, len0: u32) DecodeError!u32 {
         const len_state: usize = @intCast(@min(len0, 3));
         const pos_slot = try rc.decodeBitTree(self.probs.pos_slot[len_state][0..], 6);
         if (pos_slot < dist_model_start) return pos_slot;

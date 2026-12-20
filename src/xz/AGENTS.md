@@ -148,7 +148,7 @@ succeeds with the first Stream's output while `streamAll` fails `ReadFailed`
 | `bad-1-lzma2-3` | `BadLzmaProperties` | `ReadFailed` |
 | `bad-1-lzma2-{4,5,8}` | `BadLzma2Reset` | `ReadFailed` |
 | `bad-1-lzma2-6` | `BadLzma2Control` | `ReadFailed` |
-| `bad-1-lzma2-7` | `UnexpectedEopm` | `ReadFailed` |
+| `bad-1-lzma2-7` | `CorruptInput` (LZMA EOPM after the chunk's usz; liblzma's `allow_eopm = false` end check) | `ReadFailed` |
 | `bad-1-lzma2-{9,10,11}` | `WrongBlockSize` | `ReadFailed` |
 | `bad-1-stream_flags-1` | `WrongStreamFlags` | `ReadFailed` |
 | `bad-1-stream_flags-2` | `WrongStreamHeaderChecksum` | `ReadFailed` |
