@@ -148,7 +148,11 @@ headings cited by name; the frame spec has no numbered sections).
 - Spec citations name `docs/specs/lz4-frame-format.md` headings (for example
   `"Frame Descriptor — Header Checksum"`, `"Data Blocks — Block Size"`,
   `"Skippable Frames — Magic Number"`), and block tests cite
-  `docs/specs/lz4-block-format.md`.
+  `docs/specs/lz4-block-format.md`. The research note's §7.1 hand fixtures
+  carry two typos that the spec resolves: the linked/independent headers
+  omit the FLG version bits (valid linked is `40 40 c0`, independent
+  `60 40 82`), and the compressed literal block's size word is 12 (`0x0c`,
+  token + 11 literals), not 11.
 - `just lz4-oracle` runs block rows against pierrec/lz4 v4.1.34, liblz4
   (through Python `lz4` 4.4.5), and lz4_flex 0.14.2, and extends to frames and
   HC parity against the pinned C liblz4 1.10.0 seat plus Python/Go/Rust/CLI
