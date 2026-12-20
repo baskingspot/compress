@@ -14,10 +14,14 @@ const testing = std.testing;
 
 pub const decode = @import("decode.zig");
 pub const encode = @import("encode.zig");
+pub const Reader = @import("Reader.zig");
+pub const Writer = @import("Writer.zig");
 
 test {
     _ = encode;
     _ = decode;
+    _ = @import("Reader.zig");
+    _ = @import("Writer.zig");
     _ = @import("xxh32.zig");
     _ = @import("frame.zig");
     _ = @import("golden.zig");

@@ -3,6 +3,8 @@
 //! a view are virtual: 0 is the start of history (or the source when history
 //! is empty) and the current block starts at `blockStart()`.
 
+const fastmem = @import("fastmem");
+
 const common = @import("common.zig");
 const readInt = common.readInt;
 
@@ -125,3 +127,32 @@ pub const HistoryView = struct {
         }
     }
 };
+
+/// Append `bytes` to the kept 64 KiB history in `history`, dropping the
+/// oldest bytes when the total exceeds the buffer. `history_len` tracks how
+/// many of `history` are in use (0..history.len). `bytes` must not overlap
+/// `history`.
+pub fn updateHistory(history: []u8, history_len: *usize, bytes: []const u8) void {
+    const cap = history.len;
+    if (bytes.len >= cap) {
+        if (cap > 0) {
+            fastmem.copy(u8, history[0..cap], bytes[bytes.len - cap ..]);
+        }
+        history_len.* = cap;
+        return;
+    }
+    const old = history_len.*;
+    const total = old + bytes.len;
+    if (total <= cap) {
+        fastmem.copy(u8, history[old..][0..bytes.len], bytes);
+        history_len.* = total;
+        return;
+    }
+    const drop = total - cap;
+    const keep = old - drop;
+    if (keep > 0) {
+        fastmem.move(u8, history[0..keep], history[drop..old]);
+    }
+    fastmem.copy(u8, history[keep..][0..bytes.len], bytes);
+    history_len.* = cap;
+}

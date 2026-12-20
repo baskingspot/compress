@@ -68,6 +68,22 @@ pub const Params = struct {
     pattern_analysis: bool = false,
 };
 
+/// Map a numeric liblz4 frame/CLI level to its block strategy parameters.
+pub fn paramsForLevel(level: u8) Params {
+    return switch (level) {
+        1 => .{ .strategy = .fast },
+        2 => .{ .strategy = .lz4mid },
+        3 => .{ .strategy = .hash_chain, .searches = 4 },
+        4 => .{ .strategy = .hash_chain, .searches = 8 },
+        5 => .{ .strategy = .hash_chain, .searches = 16 },
+        6 => .{ .strategy = .hash_chain, .searches = 32 },
+        7 => .{ .strategy = .hash_chain, .searches = 64 },
+        8 => .{ .strategy = .hash_chain, .searches = 128 },
+        9 => .{ .strategy = .hash_chain, .searches = 256, .pattern_analysis = true },
+        else => unreachable,
+    };
+}
+
 /// Hash the low six bytes of `word` into a position-table index.
 inline fn hash6(word: u64) usize {
     return @intCast((word << 16) *% prime6bytes >> 48);

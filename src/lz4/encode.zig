@@ -152,17 +152,7 @@ pub const Buffer = struct {
 
 /// Map a public level onto the block encoder's parameters.
 fn paramsFor(level: Level) block_encode.Params {
-    return switch (level) {
-        .@"1" => .{ .strategy = .fast },
-        .@"2" => .{ .strategy = .lz4mid },
-        .@"3" => .{ .strategy = .hash_chain, .searches = 4 },
-        .@"4" => .{ .strategy = .hash_chain, .searches = 8 },
-        .@"5" => .{ .strategy = .hash_chain, .searches = 16 },
-        .@"6" => .{ .strategy = .hash_chain, .searches = 32 },
-        .@"7" => .{ .strategy = .hash_chain, .searches = 64 },
-        .@"8" => .{ .strategy = .hash_chain, .searches = 128 },
-        .@"9" => .{ .strategy = .hash_chain, .searches = 256, .pattern_analysis = true },
-    };
+    return block_encode.paramsForLevel(@backingInt(level));
 }
 
 /// Compress `source` into `target` as one complete LZ4 frame and return its

@@ -60,10 +60,10 @@ headings cited by name; the frame spec has no numbered sections).
   last 64 KiB history in `Writer.Buffer`.
 - Buffers are fixed maximum-envelope types (no comptime block-size
   parameter): `Reader.Buffer` = 4 MiB compressed staging + 4 MiB decoded
-  serving region + 64 KiB history (~8.1 MiB); `Writer.Buffer` = 4 MiB block
-  assembly + 4 MiB compressed staging + 64 KiB history + encoder scratch
-  (~8.5 MiB); `encode.Buffer` = 4 MiB block staging + encoder scratch
-  (4.25 MiB). The encoder scratch is a union of the fast tables (139,264 B)
+  serving region + 64 KiB history, 8,454,144 bytes; `Writer.Buffer` = 4 MiB
+  block assembly + 4 MiB compressed staging + 64 KiB history + encoder scratch,
+  8,716,296 bytes; `encode.Buffer` = 4 MiB block staging + encoder scratch,
+  4,456,456 bytes. The three sizes are pinned by tests. The encoder scratch is a union of the fast tables (139,264 B)
   and the HC state (hash 128 KiB + chain 128 KiB + a 4-byte cursor, 262,152 B
   as a union variant). `encode.compress` dispatches on `options.block_size` to
   per-size `noinline` helpers so only the chosen size's staging array is on

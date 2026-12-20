@@ -54,9 +54,10 @@ fn roundTripFrame(gpa: std.mem.Allocator, source: []const u8) !void {
 ```
 
 Streaming, through the `std.Io` interfaces. The named buffer types are large
-(about 8.1 MiB for `Reader.Buffer` and 8.5 MiB for `Writer.Buffer`): keep them
-in static or heap storage, not on the stack. The `streamAll` pumps take the
-buffer so they stack only the small writer or reader state:
+(8,454,144 bytes for `Reader.Buffer` and 8,716,296 bytes for
+`Writer.Buffer`): keep them in static or heap storage, not on the stack. The
+one-call pumps take the buffer so they stack only the small writer or reader
+state:
 
 ```zig
 const std = @import("std");
@@ -184,13 +185,14 @@ lz4.decode.DecompressError = error{
 // failed writer returns error.WriteFailed forever). Content size is always
 // omitted (the streaming length is unknown).
 lz4.Writer.Buffer // 4 MiB block assembly + 4 MiB compressed staging + 64 KiB linked
-    // history + encoder state (~8.5 MiB)
+    // history + encoder state (8,716,296 bytes)
 lz4.Writer.init(output: *Io.Writer, buffer: *Buffer, options: encode.Options) Writer
 lz4.Writer.initInPlace(w: *Writer, output: *Io.Writer, buffer: *Buffer,
     options: encode.Options) void
 lz4.Writer.finish(w: *Writer) Io.Writer.Error!void
 lz4.Writer.streamAll(in: *Io.Reader, out: *Io.Writer, buffer: *Buffer,
     options: encode.Options) Io.Reader.StreamRemainingError!usize
+    // returns the input bytes consumed; finish runs before returning
 
 // Streaming decode: one Reader decodes one standard frame, skipping leading
 // skippable frames, consuming exactly through the footer and leaving the next
@@ -199,7 +201,7 @@ lz4.Writer.streamAll(in: *Io.Reader, out: *Io.Writer, buffer: *Buffer,
 // larger than the 4 MiB serving region, or one that would need a fresh block
 // beside unconsumed bytes, fails with StreamTooLong.
 lz4.Reader.Buffer // 4 MiB compressed block staging + 4 MiB decoded serving region
-    // + 64 KiB linked history (~8.1 MiB)
+    // + 64 KiB linked history (8,454,144 bytes)
 lz4.Reader.init(input: *Io.Reader, buffer: *Buffer) Reader
 lz4.Reader.reader: Io.Reader // read through `&r.reader`
 lz4.Reader.err: ?Error // sticky detail after error.ReadFailed
@@ -211,7 +213,8 @@ lz4.Reader.Error = error{
 };
 lz4.Reader.streamFrame(in: *Io.Reader, out: *Io.Writer, buffer: *Buffer)
     Io.Reader.StreamRemainingError!usize
-    // decodes one standard frame, skipping leading skippable frames
+    // decodes one standard frame, skipping leading skippable frames; returns
+    // the decoded bytes and leaves the next byte unread
 lz4.Reader.streamAll(in: *Io.Reader, out: *Io.Writer, buffer: *Buffer)
     Io.Reader.StreamRemainingError!usize
     // walks every frame and skippable frame to EOF; empty input and
