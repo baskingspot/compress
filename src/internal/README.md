@@ -13,6 +13,8 @@ Code moves here when a second codec needs it, not before.
 
 - `sentinel.zig`: the byte pattern decode tests pre-fill output buffers with,
   and the check that a decode did not write past its decoded length.
+- `crc32.zig`: the slice-by-16 CRC-32 kernel (ISO 3309, reflected
+  `0xEDB88320`) that gzip and xz share for their checksums and metadata CRCs.
 - `match.zig`: the overlapping LZ77 match copy (`copyMatch`) that snappy and
   LZ4 decode share, with the SIMD pattern path for offsets of 16 or less.
 - `reader.zig`: the `Io.Reader` lifecycle (`State`, `guard`, `fail`) and the

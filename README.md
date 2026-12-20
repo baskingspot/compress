@@ -5,7 +5,7 @@
   </picture>
 </h1>
 
-Compression codecs in pure Zig: Snappy, LZ4, DEFLATE, gzip, zlib, Zstandard, and Brotli.
+Compression codecs in pure Zig: Snappy, LZ4, DEFLATE, gzip, zlib, Zstandard, Brotli, and xz.
 
 `compress` is one Zig module with a namespace per codec. The caller owns
 every buffer, and the default APIs do not allocate: zstd's streaming
@@ -29,6 +29,7 @@ large for a stack. Streaming goes through `std.Io`. The module imports only
 | [`zlib`](src/zlib/README.md)     | zlib, RFC 1950, over `flate` | encode, decode, streaming, preset dictionary          |
 | [`zstd`](src/zstd/README.md)     | Zstandard, RFC 8878          | encode (levels 1, 3), decode, streaming, dictionaries |
 | [`brotli`](src/brotli/README.md) | Brotli, RFC 7932             | encode (quality 3), decode, streaming                 |
+| [`xz`](src/xz/README.md)         | xz, LZMA2                    | decode, streaming                                     |
 
 Not implemented:
 
