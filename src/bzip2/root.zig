@@ -1,0 +1,22 @@
+//! bzip2 decoder in pure Zig. The decoder lands in layers: the checksum
+//! kernel (`crc32.zig`), the MSB-first bit reader (`bits.zig`), the format
+//! constants (`common.zig`), then the framing and Huffman layers, the block
+//! pipeline, the one-shot `decode`, and the streaming `Reader`. Imports only
+//! `std` and `fastmem`; no heap allocation on any decode path.
+//!
+//! bzip2 has no published specification; the contract is libbzip2 1.0.8's
+//! source (see `docs/specs/README.md`). API: README.md.
+
+const std = @import("std");
+const testing = std.testing;
+
+const bits = @import("bits.zig");
+const common = @import("common.zig");
+const crc32 = @import("crc32.zig");
+
+test {
+    _ = bits;
+    _ = common;
+    _ = crc32;
+    testing.refAllDecls(@This());
+}

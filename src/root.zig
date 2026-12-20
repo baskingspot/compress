@@ -1,4 +1,5 @@
-//! Compression codecs in pure Zig: Snappy, LZ4, DEFLATE, gzip, zlib, Zstandard, and Brotli.
+//! Compression codecs in pure Zig: Snappy, LZ4, DEFLATE, gzip, zlib, Zstandard, Brotli,
+//! and bzip2.
 //!
 //! One module; each codec is a namespace under it. Codecs import only `std`
 //! and `fastmem`, plus the shared `src/internal/` by relative import (gzip and
@@ -8,6 +9,12 @@
 const std = @import("std");
 const testing = std.testing;
 
+/// bzip2: one-shot `decode.decompress` and the streaming `Reader` over
+/// caller-owned buffers, no heap allocation. The encoder lands later; the
+/// decoder reads levels 1-9, including randomized blocks. API:
+/// `src/bzip2/README.md`. Format: no vendored spec; libbzip2 1.0.8 is the
+/// contract (`docs/specs/README.md`).
+pub const bzip2 = @import("bzip2/root.zig");
 /// brotli (RFC 7932): one-shot `encode.compress` and `decode.decompress`, and
 /// the streaming `Reader` and `Writer`. Caller-owned buffers, no heap
 /// allocation. API: `src/brotli/README.md`. Format:
@@ -47,6 +54,7 @@ pub const zlib = @import("zlib/root.zig");
 pub const zstd = @import("zstd/root.zig");
 
 test {
+    _ = bzip2;
     _ = brotli;
     _ = flate;
     _ = snappy;
