@@ -191,6 +191,86 @@ pub fn decideOverLiteralContextModeling(
     return decision;
 }
 
+/// The reference's `BrotliParseAsUTF8`: decode one UTF-8 sequence at
+/// `window[start..]` within `size` bytes, or a symbol above the Unicode
+/// range for an invalid byte. Returns the symbol and bytes consumed.
+fn parseAsUtf8(window: hasher.Window, start: usize, size: usize) struct {
+    symbol: u32,
+    bytes_read: usize,
+} {
+    const b0 = window.get(start);
+    if ((b0 & 0x80) == 0) {
+        if (b0 > 0) return .{ .symbol = b0, .bytes_read = 1 };
+    }
+    if (size > 1 and (b0 & 0xE0) == 0xC0) {
+        const b1 = window.get(start + 1);
+        if ((b1 & 0xC0) == 0x80) {
+            const symbol: u32 = ((@as(u32, b0 & 0x1F) << 6) | @as(u32, b1 & 0x3F));
+            if (symbol > 0x7F) return .{ .symbol = symbol, .bytes_read = 2 };
+        }
+    }
+    if (size > 2 and (b0 & 0xF0) == 0xE0) {
+        const b1 = window.get(start + 1);
+        const b2 = window.get(start + 2);
+        if ((b1 & 0xC0) == 0x80 and (b2 & 0xC0) == 0x80) {
+            const symbol: u32 = ((@as(u32, b0 & 0x0F) << 12) |
+                (@as(u32, b1 & 0x3F) << 6) | @as(u32, b2 & 0x3F));
+            if (symbol > 0x7FF) return .{ .symbol = symbol, .bytes_read = 3 };
+        }
+    }
+    if (size > 3 and (b0 & 0xF8) == 0xF0) {
+        const b1 = window.get(start + 1);
+        const b2 = window.get(start + 2);
+        const b3 = window.get(start + 3);
+        if ((b1 & 0xC0) == 0x80 and (b2 & 0xC0) == 0x80 and (b3 & 0xC0) == 0x80) {
+            const symbol: u32 = ((@as(u32, b0 & 0x07) << 18) |
+                (@as(u32, b1 & 0x3F) << 12) | (@as(u32, b2 & 0x3F) << 6) |
+                @as(u32, b3 & 0x3F));
+            if (symbol > 0xFFFF and symbol <= 0x10FFFF) {
+                return .{ .symbol = symbol, .bytes_read = 4 };
+            }
+        }
+    }
+    return .{ .symbol = 0x110000 | @as(u32, b0), .bytes_read = 1 };
+}
+
+/// The reference's `BrotliIsMostlyUTF8`: is at least `min_fraction` of the
+/// `length` bytes at `start` valid UTF-8?
+pub fn isMostlyUtf8(
+    window: hasher.Window,
+    start: usize,
+    length: usize,
+    min_fraction: f64,
+) bool {
+    var size_utf8: usize = 0;
+    var i: usize = 0;
+    while (i < length) {
+        const parsed = parseAsUtf8(window, start + i, length - i);
+        i += parsed.bytes_read;
+        if (parsed.symbol < 0x110000) size_utf8 += parsed.bytes_read;
+    }
+    return @as(f64, @floatFromInt(size_utf8)) >
+        min_fraction * @as(f64, @floatFromInt(length));
+}
+
+/// The reference's `kMinUTF8Ratio`.
+pub const min_utf8_ratio: f64 = 0.75;
+
+/// The reference's `ChooseContextMode`: at q10 and above, a meta-block that
+/// is not mostly UTF-8 uses the SIGNED context mode; every other quality
+/// (and a mostly-UTF-8 block) uses UTF8. Returns the 2-bit wire mode.
+pub fn chooseContextMode(
+    quality: u4,
+    window: hasher.Window,
+    start: usize,
+    length: usize,
+) u2 {
+    if (quality >= 10 and !isMostlyUtf8(window, start, length, min_utf8_ratio)) {
+        return 3;
+    }
+    return 2;
+}
+
 /// The reference's `MapStaticContexts`: replicate a static map across the
 /// literal block types, offsetting each type's context values into its own
 /// histogram range.

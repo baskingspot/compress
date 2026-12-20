@@ -4,7 +4,7 @@
 //! admits 1.2.0 up): the decode direction (the driver is
 //! scripts/brotli_oracle.py) and, since the encoder landed, the encode
 //! direction — the one-shot against the CLI's file form, byte for byte, for
-//! every implemented quality q0..q3. A test tool, not part of the codec: it
+//! every implemented quality q0..q11. A test tool, not part of the codec: it
 //! allocates freely, from an arena.
 //!
 //! Usage:
@@ -18,8 +18,8 @@
 //! through `brotli.Reader.streamAll` with a `Buffer(window-wbits)`: every
 //! concatenated stream is decoded, and the reader's ring, window cap, and
 //! input seams are the ones under test. `encode` writes the one-shot
-//! encoder's stream for the input file at the numeric quality (0..3; an
-//! unimplemented quality prints its refusal and exits 1). `encode-stream`
+//! encoder's stream for the input file at the numeric quality (0..11; a
+//! quality outside the range prints its refusal and exits 1). `encode-stream`
 //! writes the streaming `Writer`'s stream at the window and quality. Exits 1
 //! on a usage or codec error and prints the error name to stderr.
 

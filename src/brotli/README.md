@@ -4,11 +4,12 @@ Brotli ([RFC 7932][rfc7932]) in pure Zig: a complete decoder — the stream
 header, the meta-block ladder, the canonical prefix codes in both tree forms,
 the block-switch and context-modeling layers, and the format's built-in static
 dictionary with its 121 word transforms — plus encoders at the reference's
-`q0` through `q9` classes, and `std.Io` streaming forms of both. It is the
+`q0` through `q11` classes, and `std.Io` streaming forms of both. It is the
 codec behind the `br` HTTP content encoding. This is the `compress.brotli`
 namespace; it imports only `std` and `fastmem`. The decoder and the `q0`-`q3`
-encoders allocate nothing; the `q4`-`q9` encoders allocate their setup state
-from a caller-provided allocator and free it before returning.
+encoders allocate nothing; the `q4`-`q11` encoders allocate their working
+state from a caller-provided allocator and free it by the time `compress`
+returns or the writer finishes.
 
 The format is vendored at `docs/specs/rfc7932-brotli.txt`; `§` cites
 in this directory are sections of that file.
@@ -16,9 +17,7 @@ in this directory are sections of that file.
 The namespace is exactly `{Reader, Writer, encode, decode}`: one-shot
 `brotli.encode.compress` and `brotli.decode.decompress`, and the streaming
 `brotli.Writer` and `brotli.Reader`. The decoder came first and is the fuller
-surface; the encoder implements the reference's `q0` through `q9` classes.
-The reference's `q10` and `q11` (the optimal-parse zopfli encoders) are not
-representable in `encode.Level`.
+surface; the encoder implements the reference's `q0` through `q11` classes.
 
 ## Usage
 
@@ -125,13 +124,14 @@ brotli.Reader.streamAll(comptime window_wbits: usize, in: *Io.Reader, out: *Io.W
 ## Encoding
 
 `brotli.encode` (one-shot) and `brotli.Writer` (streaming) are the encoder's
-two names. The implemented classes are the reference's `q0` through `q9`:
+two names. The implemented classes are the reference's `q0` through `q11`:
 the two fragment compressors, the quickly hashers with static or trivial
-trees, the block-splitting greedy encoder, and the chain-hasher qualities with
-context modeling. `q0`-`q3` are zero-allocation and take a caller-owned
-`Buffer` for the streaming form; `q4`-`q9` allocate their setup state from
-`Options.allocator` (required at those levels) and free it before the call
-returns — or in `Writer.finish` / `Writer.deinit`.
+trees, the block-splitting greedy encoder, the chain-hasher qualities with
+context modeling, and the optimal-parse zopfli qualities with clustered
+block splitting and context maps. `q0`-`q3` are zero-allocation and take a
+caller-owned `Buffer` for the streaming form; `q4`-`q11` allocate their
+working state from `Options.allocator` (required at those levels) and free it
+by the time the call returns — or in `Writer.finish` / `Writer.deinit`.
 
 ```text
 const brotli = @import("compress").brotli; // the encoder's two names: `encode`, `Writer`
@@ -140,35 +140,39 @@ const brotli = @import("compress").brotli; // the encoder's two names: `encode`,
 brotli.encode.Level = enum(u8) {
     @"0" = 0, @"1" = 1, @"2" = 2, @"3" = 3,
     @"4" = 4, @"5" = 5, @"6" = 6, @"7" = 7, @"8" = 8, @"9" = 9,
+    @"10" = 10, @"11" = 11,
 };
 brotli.encode.Level.fromInt(number: u8) ?Level
-    // the level for a numeric quality, or null when this encoder does not
-    // implement it (q10 and q11 are null); a literal needs no conversion
+    // the level for a numeric quality 0..11, or null above 11; a literal
+    // needs no conversion
 brotli.encode.Options = struct {
     level: Level = .@"3",                 // `.{}` is quality 3
-    allocator: ?std.mem.Allocator = null, // required for q4..q9; q0..q3 allocate nothing
+    allocator: ?std.mem.Allocator = null, // required for q4..q11; q0..q3 allocate nothing
 };
     // `.{}` is quality 3: the existing bytes and speed are preserved.
-    // q4..q9 return AllocatorRequired when allocator is null.
+    // q4..q11 return AllocatorRequired when allocator is null.
 
 brotli.encode.Error = error{ BufferTooSmall, AllocatorRequired, OutOfMemory };
 // One-shot encode: one stream, header through last byte. `target` is a cap;
 // the return value is the compressed length.
 brotli.encode.compress(source: []const u8, target: []u8, options: Options) Error!usize
     // BufferTooSmall: `target` cannot hold the stream
-    // AllocatorRequired: q4..q9 with no allocator
-    // OutOfMemory: q4..q9 setup allocation failed
+    // AllocatorRequired: q4..q11 with no allocator
+    // OutOfMemory: a q4..q11 allocation failed
 brotli.encode.maxCompressedLength(input_len: usize) usize
-    // input_len + 5 * (input_len >> 14) + 7 — the worst case over q0..q9:
+    // input_len + 5 * (input_len >> 14) + 7 — the worst case over q0..q11:
     // a meta-block that does not shrink is stored uncompressed, and every
     // meta-block but the last holds at least one full input block, so at
     // most five bytes of header land per 16 KiB
 // Streaming encode: one `Writer` writes one stream; `finish` is required.
 // You own the `Buffer`: the history ring, the hash table, the delayed
 // commands, the tree-build scratch, and the I/O windows for q0..q3 (the
-// fragment classes reuse those regions for their own scratch). At q4..q9 the
-// encoder state is allocated from `Options.allocator` at `init`; the
-// `Buffer` supplies the input staging and output window.
+// fragment classes reuse those regions for their own scratch). At q4..q11 the
+// encoder state is allocated from `Options.allocator` at `init` (q10/q11 also
+// allocate per-input-block and per-meta-block working buffers as they
+// encode); the `Buffer` supplies the input staging and output window. An
+// allocation failure inside an Io.Writer call surfaces as WriteFailed and
+// poisons the writer.
 brotli.Writer.Buffer(comptime window_wbits: usize) type
     // { ring: [(1 << (lgwin + 1)) + 16384]u8 — the reference's ring (twice
     //   the window, so a match at the window bound is resident) plus a
@@ -184,14 +188,14 @@ brotli.Writer.DefaultBuffer // Buffer(22): 9,097,172 bytes (about 8.7 MiB)
 brotli.Writer.init(comptime window_wbits: usize, output: *Io.Writer,
     buffer: *Buffer(window_wbits), options: encode.Options)
     error{ AllocatorRequired, OutOfMemory }!Writer
-    // write through `&w.writer`, then call `finish`; q4..q9 allocate here
+    // write through `&w.writer`, then call `finish`; q4..q11 allocate here
 brotli.Writer.writer: Io.Writer
 brotli.Writer.finish(w: *Writer) Io.Writer.Error!void
     // writes the last meta-block; the stream is incomplete without it;
-    // frees the q4..q9 setup state on every return path
+    // frees the q4..q11 working state on every return path
 brotli.Writer.deinit(w: *Writer) void
-    // frees the q4..q9 setup state for a writer abandoned or failed before
-    // `finish`; a no-op after `finish` and for q0..q3
+    // frees the q4..q11 working state for a writer abandoned or failed
+    // before `finish`; a no-op after `finish` and for q0..q3
 brotli.Writer.streamAll(comptime window_wbits: usize, in: *Io.Reader, out: *Io.Writer,
     buffer: *Buffer(window_wbits), options: encode.Options)
     error{ ReadFailed, WriteFailed, AllocatorRequired, OutOfMemory }!usize
@@ -212,32 +216,44 @@ The quality scale is the reference's, `q0` through `q11`:
   `H5`/`H6` (q7-q9); q7 admits the 3-context map, q9 raises `lgblock` to
   `min(18, lgwin)` above a 16-bit window and widens the sparse-search spree
   to 512 bytes — implemented.
-- `q10`: zopfli with the clustering split.
-- `q11`: zopfli, 5 candidates.
+- `q10`: the optimal-parse encoder: the `H10` binary-tree hasher, zopfli
+  dynamic programming with one start candidate and 150-byte copy limit, the
+  high-quality block splitter (3 refinement iterations plus histogram
+  clustering), clustered literal and distance context maps in UTF8 or SIGNED
+  mode, the `NPOSTFIX`/`NDIRECT` distance-parameter search, and the full
+  static-dictionary LUT with all transforms — implemented.
+- `q11`: the same stack with five start candidates, a 325-byte copy limit,
+  two zopfli passes (literal costs, then the command histogram model), a
+  64-byte short-match lookback, and 10 splitter iterations — implemented.
 
-`encode.Level` carries exactly `q0`-`q9`; `Level.fromInt` returns `null`
-for `q10` and `q11`.
+`encode.Level` carries all twelve tags `q0`-`q11`; `Level.fromInt` returns
+`null` only above 11.
 
 The one-shot is byte-identical to the pinned CLI's file form at `brotli -q N`
-for every implemented quality `N` in 0..9 — the window sized to the input,
-which is the CLI's own automatic-window rule (the smallest `lgwin` in 10..24
-whose `(1 << lgwin) - 16` window holds the whole input), with the CLI's
-512-KiB read loop and size hint. At `q0` and `q1` the stream header's window
-is forced to at least 18 (`max(lgwin, 18)`), so the empty input is the single
-byte `33` and a one-byte input is `03 00 80 41 03`; `q2` through `q9` keep
-the automatic window (`a1 01` for empty). The pin is asserted per row by the
+for every quality `N` in 0..11 — the window sized to the input, which is the
+CLI's own automatic-window rule (the smallest `lgwin` in 10..24 whose
+`(1 << lgwin) - 16` window holds the whole input), with the CLI's 512-KiB
+read loop and size hint. At `q0` and `q1` the stream header's window is forced
+to at least 18 (`max(lgwin, 18)`), so the empty input is the single byte `33`
+and a one-byte input is `03 00 80 41 03`; `q2` through `q11` keep the
+automatic window (`a1 01` for empty). The pin is asserted per row by the
 oracle, over every conformance shape, the corpus shapes, the empty input, the
-small-window and ≥1-MiB hasher branches, and a size ladder of 22 boundaries (the window steps, the meta-block cadence, and
-their neighbours); two runs of the same input are identical. The Go port
-diverges from the C at `q0`-`q4` and on the large-file `H6` branch, so the C
-is the port's algorithm source of record. A `Writer` flushes at its own
-buffer boundaries, so its streams are valid-stream, not byte-pinned: the
-pinned CLI, the Go port, and this package's decoder all decode them. At `q0`
-and `q1` the `Writer` processes its 16-KiB staging blocks through the
-fragment compressor and forces the header window to at least 18 as well. At
-`q4`-`q9` the one-shot sets the size hint to the input length (capped at
-`1 << 30`) and picks the hasher by quality, window, and hint; the `Writer` has
-no size hint, so its stream is valid but not byte-pinned.
+small-window and ≥1-MiB hasher branches, and a size ladder of 22 boundaries
+(the window steps, the meta-block cadence, and their neighbours); two runs of
+the same input are identical. The Go port diverges from the C at `q0`-`q4`
+and on the large-file `H6` branch, so the C is the port's algorithm source of
+record. A `Writer` flushes at its own buffer boundaries, so its streams are
+valid-stream, not byte-pinned: the pinned CLI, the Go port, and this
+package's decoder all decode them. At `q0` and `q1` the `Writer` processes its
+16-KiB staging blocks through the fragment compressor and forces the header
+window to at least 18 as well. At `q4`-`q9` the one-shot sets the size hint
+to the input length (capped at `1 << 30`) and picks the hasher by quality,
+window, and hint; the `Writer` has no size hint, so its stream is valid but
+not byte-pinned. `q10` and `q11` select `H10` regardless of the hint; the
+one-shot's stream is byte-pinned to the CLI's file form across the branch
+matrix (8 KiB, 64 KiB prose and words, the RFC text, ≥1 MiB mixed and prose,
+empty, random, and boundary sizes), while the `Writer` streams are
+valid-stream-only as at every quality.
 
 The pin is the CLI, and the CLI's file form is not always the reference
 *library*'s one-shot. Two corners, both the CLI's, both followed here:
@@ -256,25 +272,42 @@ The pin is the CLI, and the CLI's file form is not always the reference
 ## Behavior
 
 - **Buffers.** You own every buffer. `q0`-`q3` and the decoder allocate
-  nothing; `q4`-`q9` allocate their encoder setup state from
-  `Options.allocator` and free every allocation before `compress` returns,
-  before `Writer.finish` returns on every path, or in `Writer.deinit` for an
+  nothing; `q4`-`q11` allocate their working state from `Options.allocator`
+  and free every allocation before `compress` returns, before
+  `Writer.finish` returns on every path, or in `Writer.deinit` for an
   abandoned writer. At `q4`-`q9` the setup allocation is dominated by the
   hasher table (from `0.5 MiB` at `q5`/`H40` to `32 MiB` at `q9`/`H6`, with
   `H54` `4 MiB` at `q4`), the splitter/histogram scratch (about `1.1 MiB`),
   and the command buffer (`20` bytes per `maxMetaBlockSize / 8` commands
-  plus one input block's worth). The `Writer.Buffer` regions at `q4`-`q9`
-  supply only the 16-KiB staging block and the 64-KiB output window; the
-  streaming state also allocates the history ring
+  plus one input block's worth). At `q10` and `q11` the allocation grows:
+  the `H10` hasher is `512 KiB` of buckets plus a `u32` forest of twice the
+  node count — `2 * min(1 << lgwin, input_len)` nodes when the one-shot's
+  input fits one input block, otherwise `2 * (1 << lgwin)` nodes (`32 MiB` at
+  window 22, `128 MiB` at window 24) — and the optimal-parse path adds
+  per-input-block zopfli state (16-byte nodes and float literal costs for the
+  whole block, up to a 256-KiB input block; q11 also holds each position's
+  match list, initially eight bytes per match), per-meta-block splitter and
+  clustering scratch proportional to the meta-block (tens of MiB on a ~1 MiB
+  meta-block, with the literal switch bitmap at up to 13 bytes per literal
+  and up to 16,384 literal context histograms of 256 counts; hundreds of MiB
+  at the 16-MiB maximum meta-block), and the clustered histograms and context
+  maps for emission. All of it comes from `Options.allocator` (no hidden
+  allocator), with `compress` freeing it before returning and a `Writer`
+  freeing it in `finish` or `deinit`; the per-input-block zopfli arrays and
+  per-meta-block splitter/clustering arrays are allocated as each block is
+  encoded and freed before the next. The `Writer.Buffer` regions at
+  `q4`-`q11` supply only the
+  16-KiB staging block and the 64-KiB output window; the streaming state also
+  allocates the history ring
   (`1 << (1 + max(lgwin, lgblock))` bytes: 8 MiB at the default window, 32 MiB
   at window 24). `decompress` writes only into `target`,
   leaves the bytes past the returned length untouched, and returns
   `error.BufferTooSmall` before any write that would pass the end. `compress`
   writes only into `target`, leaves the bytes past the returned length
   untouched, and returns `error.BufferTooSmall` when the stream would not fit;
-  a target of `maxCompressedLength(input.len)` always fits. At `q4`-`q9`
+  a target of `maxCompressedLength(input.len)` always fits. At `q4`-`q11`
   `compress` returns `error.AllocatorRequired` when `options.allocator` is
-  null and `error.OutOfMemory` when setup allocation fails. A `Reader` keeps
+  null and `error.OutOfMemory` when an allocation fails. A `Reader` keeps
   the sliding window and the meta-block trees in the `Buffer` you give it: a
   `(1 << window_wbits)`-byte history ring — the window bound is
   `(1 << window_wbits) - 16` (§9.1) — plus the tree region. The default
@@ -315,7 +348,18 @@ The pin is the CLI, and the CLI's file form is not always the reference
   greedy entropy splitter, optimize the histogram counts for RLE, and emit
   block switches, context modes (UTF8), and context maps through
   `BrotliStoreMetaBlock`; a meta-block no longer flushes on a symbol budget,
-  only on the window's meta-block bound or stream end.
+  only on the window's meta-block bound or stream end. `q10` and `q11`
+  replace the greedy matcher and splitter with the optimal-parse path: `H10`
+  finds every match (short 2-byte lookback, binary-tree matches, and the full
+  static dictionary), zopfli dynamic programming chooses each position's
+  insert-and-copy commands (one pass at `q10`, two at `q11`), the
+  high-quality splitter refines the initial histograms (3 iterations at
+  `q10`, 10 at `q11`) and clusters each category's histograms, literal and
+  distance contexts are clustered into their own maps (UTF8 or SIGNED chosen
+  per meta-block), `NPOSTFIX`/`NDIRECT` are searched for the cheapest
+  distance coding and the commands' distance prefixes recomputed, and the
+  emission writes the general distance alphabet, per-type context modes, and
+  both context maps.
   `q0` runs the reference's one-pass fragment compressor (98,304-byte first
   blocks, then 65,536-byte blocks merged while the sample says they fit, up
   to a 1-MiB meta-block) and `q1` its two-pass fragment compressor (128-KiB
@@ -384,7 +428,12 @@ The pin is the CLI, and the CLI's file form is not always the reference
   so `compress`'s stack stays KiB-scale; the setup allocation is about
   3.5 MiB at `q4` on a 64-KiB input (`H4`), about 4.5 MiB at `q5` (`H58`),
   and about 48 MiB at `q9` on a ≥1-MiB input (`H6`'s 32-MiB table and the
-  14-MiB command buffer).
+  14-MiB command buffer). At `q10`/`q11` the `H10` hasher's forest is the
+  bulk of the setup state (`32 MiB` at window 22, `128 MiB` at window 24,
+  or `2 * min(1 << lgwin, input_len)` nodes when the one-shot input fits one
+  input block), and the zopfli and splitter/clustering working arrays are
+  heap-allocated from the same allocator as the meta-blocks are encoded, so
+  the stack stays KiB-scale there too.
 - **Reader input.** `input` needs a buffer of at least 4 bytes (the widest
   field the bit reader assembles is 24 bits); `Io.Reader.fixed` always
   qualifies. A contiguous `peek` or `take` is served up to the history ring's
@@ -392,10 +441,13 @@ The pin is the CLI, and the CLI's file form is not always the reference
 
 ## Limitations
 
-- **Encoder: qualities 0-9 only.** The reference's `q10` and `q11` are the
-  optimal-parse zopfli encoders, not representable in `encode.Level`;
-  `Level.fromInt` returns `null` for them. `q4`-`q9` require an allocator in
-  `encode.Options`; `q0`-`q3` allocate nothing.
+- **Encoder: qualities 0-11.** `q4`-`q11` require an allocator in
+  `encode.Options`; `q0`-`q3` allocate nothing. The optimal-parse qualities
+  are slow by design — the reference's own curve is roughly 10-30x slower
+  than `q9` — and their working memory grows with the meta-block size (see
+  the Buffers and Stack notes above). A `Writer` whose allocator fails
+  during a write, `flush`, or `finish` reports `WriteFailed` and is poisoned;
+  `compress` reports the specific `error.OutOfMemory` instead.
 - **No dictionary-supplying API.** The built-in dictionary ships
   unconditionally — any stream can reference it, so there is nothing to
   configure — and a custom or shared dictionary is outside RFC 7932: a stream
@@ -433,11 +485,12 @@ quality sweep (eight inputs × qualities 0..11), its window, file, metadata,
 and trailing-byte rows, and the Go port's own 40 streams, with the truncation
 and corruption batteries asserting the references' verdicts. Encode: our
 one-shot's stream is byte-identical to the CLI's file form at every
-implemented quality (q0-q9) on every row — the conformance shapes, the
+implemented quality (q0-q11) on every row — the conformance shapes, the
 corpus shapes, the small-window branch (8 KiB and smaller files), the
-≥1-MiB size-hint branch, and the 22-size boundary ladder — and every stream
-our encoder writes — one-shot and `Writer`, every implemented quality and
-window — is decoded by the CLI, the Go reference, and our own decoder.
+≥1-MiB size-hint branch, and the 22-size boundary ladder (a reduced boundary
+set at the slower q10/q11) — and every stream our encoder writes — one-shot
+and `Writer`, every implemented quality and window — is decoded by the CLI,
+the Go reference, and our own decoder.
 `just bench` runs the local benchmarks; local numbers are not performance
 claims.
 

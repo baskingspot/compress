@@ -67,6 +67,7 @@ pub const HasherKind = enum {
     h42,
     h58,
     h68,
+    h10,
 };
 
 /// The resolved `BrotliHasherParams`.
@@ -79,8 +80,12 @@ pub const HasherSpec = struct {
 
 /// The reference's `ChooseHasher` at `quality.h` v1.2.1, with
 /// `BROTLI_MAX_SIMD_QUALITY` 6 (GCC/Clang on x86_64 and aarch64: the
-/// `__builtin_ctzll` branch, no MSVC `_M_X64`). Only `q4`..`q9` call it.
+/// `__builtin_ctzll` branch, no MSVC `_M_X64`). `q4`..`q11` call it; above
+/// `q9` it selects `H10` (the binary-tree hasher).
 pub fn chooseHasher(quality: u4, lgwin: u6, size_hint: usize) HasherSpec {
+    if (quality > 9) {
+        return .{ .kind = .h10, .bucket_bits = 17, .block_bits = 0, .num_last_distances = 0 };
+    }
     if (quality == 4 and size_hint >= (1 << 20)) {
         return .{ .kind = .h54, .bucket_bits = 20, .block_bits = 0, .num_last_distances = 0 };
     }
@@ -115,3 +120,42 @@ pub fn chooseHasher(quality: u4, lgwin: u6, size_hint: usize) HasherSpec {
         .num_last_distances = num_last,
     };
 }
+
+/// The reference's `BrotliDistanceParams`: the distance-coding parameters of
+/// one meta-block (`NPOSTFIX`/`NDIRECT`, the alphabet sizes, and the maximum
+/// representable distance).
+pub const DistanceParams = struct {
+    distance_postfix_bits: u5,
+    num_direct_distance_codes: u8,
+    alphabet_size_max: u32,
+    alphabet_size_limit: u32,
+    max_distance: usize,
+};
+
+/// The reference's `BROTLI_DISTANCE_ALPHABET_SIZE(npostfix, ndirect, 24)`.
+pub fn distanceAlphabetSize(npostfix: u5, ndirect: u32) u32 {
+    const shift: u5 = @intCast(@as(u6, npostfix) + 1);
+    return 16 + ndirect + (@as(u32, 24) << shift);
+}
+
+/// The reference's `BrotliInitDistanceParams` for the default
+/// (non-large-window) format.
+pub fn initDistanceParams(npostfix: u5, ndirect: u32) DistanceParams {
+    const alphabet = distanceAlphabetSize(npostfix, ndirect);
+    const high_shift: u6 = @intCast(24 + @as(u6, npostfix) + 2);
+    const low_shift: u6 = @intCast(@as(u6, npostfix) + 2);
+    const max_distance = ndirect +
+        (@as(u64, 1) << high_shift) - (@as(u64, 1) << low_shift);
+    return .{
+        .distance_postfix_bits = npostfix,
+        .num_direct_distance_codes = @intCast(ndirect),
+        .alphabet_size_max = alphabet,
+        .alphabet_size_limit = alphabet,
+        .max_distance = @intCast(max_distance),
+    };
+}
+
+/// The reference's `ChooseDistanceParams` for the default generic mode: the
+/// stream starts at NPOSTFIX 0, NDIRECT 0; the q10/q11 meta-block builder
+/// searches the distance parameters on a per-meta-block copy.
+pub const default_distance_params: DistanceParams = initDistanceParams(0, 0);

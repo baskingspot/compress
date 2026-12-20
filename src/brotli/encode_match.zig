@@ -379,7 +379,7 @@ pub fn copyLengthCode(copylen: usize) u16 {
 
 /// The reference's `CombineLengthCodes`: §5's 704-symbol table position, the
 /// 64 short codes included.
-fn combineLengthCodes(inscode: u16, copycode: u16, use_last_distance: bool) u16 {
+pub fn combineLengthCodes(inscode: u16, copycode: u16, use_last_distance: bool) u16 {
     const bits64: u16 = (copycode & 0x7) | ((inscode & 0x7) << 3);
     if (use_last_distance and inscode < 8 and copycode < 16) {
         return if (copycode < 8) bits64 else bits64 | 64;
@@ -398,21 +398,68 @@ pub fn lengthCode(insertlen: usize, copylen: usize, use_last_distance: bool) u16
     );
 }
 
+/// The encoded distance prefix: §4's distance symbol (the low 10 bits) and
+/// its extra bits (the high 6 bits are the extra-bit count).
+pub const DistanceCode = struct { code: u16, extra: u32 };
+
 /// The reference's `PrefixEncodeCopyDistance` at NPOSTFIX 0 and NDIRECT 0:
 /// §4's distance symbol (the low 10 bits of the result) and its extra bits
 /// (the high 6 bits are the extra-bit count).
-pub fn prefixEncodeCopyDistance(distance_code: usize) struct { code: u16, extra: u32 } {
-    if (distance_code < 16) return .{ .code = @intCast(distance_code), .extra = 0 };
-    const dist = 4 + (distance_code - 16);
+pub fn prefixEncodeCopyDistance(distance_code: usize) DistanceCode {
+    return prefixEncodeCopyDistanceGeneral(distance_code, 0, 0);
+}
+
+/// The reference's `PrefixEncodeCopyDistance` for any `NPOSTFIX`/`NDIRECT`:
+/// `distance_code` is the intermediate code (a short code below 16, or the
+/// actual distance plus 15). Returns §4's distance symbol (low 10 bits) and
+/// its extra bits (high 6 bits are the extra-bit count).
+pub fn prefixEncodeCopyDistanceGeneral(
+    distance_code: usize,
+    num_direct_codes: u32,
+    postfix_bits: u5,
+) DistanceCode {
+    const direct: usize = num_direct_codes;
+    const short_direct: usize = 16 + direct;
+    if (distance_code < short_direct) return .{ .code = @intCast(distance_code), .extra = 0 };
+    const postfix_shift: u6 = @intCast(@as(u6, postfix_bits) + 2);
+    const dist = (@as(usize, 1) << postfix_shift) +
+        (distance_code - 16 - direct);
     const bucket = log2FloorNonZero(dist) - 1;
+    const postfix_mask = (@as(usize, 1) << postfix_bits) - 1;
+    const postfix = dist & postfix_mask;
     const prefix = (dist >> @intCast(bucket)) & 1;
     const offset = (2 + prefix) << @intCast(bucket);
-    const nbits = bucket;
+    const nbits = bucket - @as(u32, postfix_bits);
+    const symbol: u32 = @intCast(
+        (@as(u64, nbits) << 10) |
+            (16 + num_direct_codes +
+                ((2 * (nbits - 1) + prefix) << postfix_bits) + postfix),
+    );
     return .{
-        .code = @intCast((nbits << 10) |
-            (16 + ((2 * (nbits - 1) + prefix) << 0))),
-        .extra = @intCast(dist - offset),
+        .code = @intCast(symbol),
+        .extra = @intCast((dist - offset) >> postfix_bits),
     };
+}
+
+/// The reference's `CommandRestoreDistanceCode`: the intermediate distance
+/// code for a command (`distance + 15` for a plain code, or the short code
+/// below `16 + num_direct_codes`).
+pub fn restoreDistanceCodeGeneral(
+    cmd: Command,
+    num_direct_codes: u32,
+    postfix_bits: u5,
+) usize {
+    const dcode: u32 = cmd.dist_prefix & 0x3FF;
+    if (@as(usize, dcode) < 16 + @as(usize, num_direct_codes)) return dcode;
+    const nbits: u32 = cmd.dist_prefix >> 10;
+    const extra: u32 = cmd.dist_extra;
+    const postfix_mask: u32 = (@as(u32, 1) << postfix_bits) - 1;
+    const hcode: u32 = (dcode - num_direct_codes - 16) >> postfix_bits;
+    const lcode: u32 = (dcode - num_direct_codes - 16) & postfix_mask;
+    const offset: u32 = ((2 + (hcode & 1)) << @intCast(nbits)) - 4;
+    const restored: u32 = ((offset + extra) << postfix_bits) + lcode +
+        num_direct_codes + 16;
+    return restored;
 }
 
 /// The reference's `ComputeDistanceCode`: the §4 short code when the distance
@@ -459,7 +506,20 @@ fn initCommandWithDelta(
     distance_code: usize,
     out: *Command,
 ) void {
-    const dist = prefixEncodeCopyDistance(distance_code);
+    initCommandGeneral(insertlen, copylen, copylen_code_delta, distance_code, 0, 0, out);
+}
+
+/// The reference's `InitCommand` for any `NPOSTFIX`/`NDIRECT`.
+pub fn initCommandGeneral(
+    insertlen: usize,
+    copylen: usize,
+    copylen_code_delta: i32,
+    distance_code: usize,
+    num_direct_codes: u32,
+    postfix_bits: u5,
+    out: *Command,
+) void {
+    const dist = prefixEncodeCopyDistanceGeneral(distance_code, num_direct_codes, postfix_bits);
     const code_len: usize = @intCast(@as(i64, @intCast(copylen)) + copylen_code_delta);
     out.insert_len = @intCast(insertlen);
     out.copy_len = @intCast(copylen);
@@ -467,6 +527,15 @@ fn initCommandWithDelta(
     out.dist_prefix = dist.code;
     out.dist_extra = dist.extra;
     out.cmd_prefix = lengthCode(insertlen, code_len, (dist.code & 0x3FF) == 0);
+}
+
+/// The reference's `CommandDistanceContext`: the §7.2 distance context ID
+/// from the command code.
+pub fn commandDistanceContext(cmd: Command) u32 {
+    const r = cmd.cmd_prefix >> 6;
+    const c = cmd.cmd_prefix & 7;
+    if ((r == 0 or r == 2 or r == 4 or r == 7) and c <= 2) return c;
+    return 3;
 }
 
 /// The reference's `InitInsertCommand`: an insert-only command, whose copy is

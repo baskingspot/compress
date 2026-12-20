@@ -7,6 +7,15 @@ All notable changes to compress are recorded here. The format follows
 
 ### Added
 
+- `brotli.encode.Level` gains `@"10"` and `@"11"`: the reference's optimal-parse
+  zopfli classes (the H10 binary-tree hasher, the zopfli dynamic program with
+  one or five start candidates and one or two passes, the high-quality
+  cluster/map block splitter, the NPOSTFIX/NDIRECT search, and the full
+  static-dictionary lookup), byte-identical to the pinned CLI's file form like
+  q0-q9. `Options.allocator` is now required for q4-q11; q10/q11 allocate
+  per-input-block and per-meta-block working arrays from it and free them
+  before `compress` returns or in `Writer.finish`/`Writer.deinit`. The
+  q4-q9 levels' bytes and allocations are unchanged.
 - `zstd.encode.Level` gains `@"11"` and `@"12"`: lazy2 in the default size
   class, btlazy2 in the <= 256 KiB and <= 128 KiB classes, and the `btopt`
   optimal parser (with level 12's minMatch 3 HC3 table) in the <= 16 KiB

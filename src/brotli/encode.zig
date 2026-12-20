@@ -1,9 +1,10 @@
-//! brotli (RFC 7932) encoder at the reference's `q0` through `q9` classes:
+//! brotli (RFC 7932) encoder at the reference's `q0` through `q11` classes:
 //! the two fragment compressors (q0/q1), the quickly hasher's static and
-//! trivial emissions (q2/q3), and the greedy block-splitting stack (q4-q9,
-//! `encode_high.zig`). The one-shot `compress` is byte-identical to the
-//! pinned reference CLI's file form at every implemented quality (window
-//! sized to the input); `Writer.zig` is the streaming form.
+//! trivial emissions (q2/q3), the greedy block-splitting stack (q4-q9), and
+//! the optimal-parse zopfli stack (q10/q11), all in `encode_high.zig` for
+//! q4+. The one-shot `compress` is byte-identical to the pinned reference
+//! CLI's file form at every implemented quality (window sized to the input);
+//! `Writer.zig` is the streaming form.
 //!
 //! Ported from google/brotli v1.2.0 `c/enc/encode.c`, `c/enc/brotli_bit_stream.c`,
 //! `c/enc/command.h`, and `c/enc/entropy_encode.c` (`THIRD_PARTY.md`); the C
@@ -51,15 +52,15 @@ pub const distance_alphabet_size = 16 + 48;
 pub const Error = error{
     /// `target` cannot hold the stream.
     BufferTooSmall,
-    /// A `q4`-`q9` level needs `Options.allocator`.
+    /// A `q4`-`q11` level needs `Options.allocator`.
     AllocatorRequired,
-    /// A `q4`-`q9` setup allocation failed.
+    /// A `q4`-`q11` working allocation failed.
     OutOfMemory,
 };
 
 /// The compression classes this encoder implements, named by the
 /// reference's quality numbers. A tag is present only when its class is
-/// ported and pinned; the reference's q10 and q11 are not representable.
+/// ported and pinned.
 pub const Level = enum(u8) {
     /// The one-pass fragment compressor (a snappy adaptation).
     @"0" = 0,
@@ -77,6 +78,12 @@ pub const Level = enum(u8) {
     @"7" = 7,
     @"8" = 8,
     @"9" = 9,
+    /// The optimal-parse encoder: H10, zopfli with one candidate, the HQ
+    /// block splitter and clustered context maps.
+    @"10" = 10,
+    /// The optimal-parse encoder with five candidates, two zopfli passes,
+    /// and the 10-iteration splitter.
+    @"11" = 11,
 
     /// The level for a numeric quality, or `null` when this encoder does not
     /// implement it. Use this at a boundary where the number comes from
@@ -91,8 +98,8 @@ pub const Level = enum(u8) {
 pub const Options = struct {
     /// The compression class. `.{}` is quality 3.
     level: Level = .@"3",
-    /// The setup allocator for `q4`-`q9`; `q0`-`q3` allocate nothing and
-    /// ignore it. Required at `q4`-`q9` (`error.AllocatorRequired`).
+    /// The working allocator for `q4`-`q11`; `q0`-`q3` allocate nothing and
+    /// ignore it. Required at `q4`-`q11` (`error.AllocatorRequired`).
     // ast-grep-ignore: public-struct-field-default -- optional allocator: null is the q0-q3 default
     allocator: ?Allocator = null,
 };
@@ -147,6 +154,8 @@ pub fn compress(source: []const u8, target: []u8, options: Options) Error!usize 
         .@"7" => return compressHigh(source, target, options, 7),
         .@"8" => return compressHigh(source, target, options, 8),
         .@"9" => return compressHigh(source, target, options, 9),
+        .@"10" => return compressHigh(source, target, options, 10),
+        .@"11" => return compressHigh(source, target, options, 11),
     }
 }
 
@@ -172,7 +181,7 @@ fn compressHigh(
     ) catch return error.OutOfMemory;
     defer state.deinit();
     storeWindowBits(&state.writer, lgwin) catch |err| return oneShotError(err);
-    state.run(source.len) catch |err| return oneShotError(err);
+    state.run(source.len) catch |err| return highOneShotError(err);
     assert(state.writer.pending_len == 0);
     return state.writer.bytePos();
 }
@@ -211,6 +220,14 @@ fn oneShotError(err: EmitError) Error {
     return switch (err) {
         error.BufferTooSmall => error.BufferTooSmall,
         error.WriteFailed => unreachable,
+    };
+}
+
+fn highOneShotError(err: high.HighError) Error {
+    return switch (err) {
+        error.BufferTooSmall => error.BufferTooSmall,
+        error.WriteFailed => unreachable,
+        error.OutOfMemory => error.OutOfMemory,
     };
 }
 
@@ -881,6 +898,37 @@ test "a one-byte input is stored uncompressed" {
     try testing.expectEqualSlices(u8, &fragment_bytes, target[0..written]);
 }
 
+test "q10/q11 pin the CLI's empty and one-byte bytes and the target cap" {
+    // RFC 7932 §9.1, §9.2 — WBITS 10 plus the empty last meta-block, and the
+    // uncompressed one-byte meta-block, at the optimal-parse qualities.
+    var target: [16]u8 = @splat(0);
+    for ([_]Level{ .@"10", .@"11" }) |level| {
+        var written = try compress("", &target, .{
+            .level = level,
+            .allocator = testing.allocator,
+        });
+        try testing.expectEqualSlices(u8, &.{ 0xa1, 0x01 }, target[0..written]);
+        written = try compress("A", &target, .{
+            .level = level,
+            .allocator = testing.allocator,
+        });
+        try testing.expectEqualSlices(
+            u8,
+            &.{ 0x21, 0x00, 0x00, 0x04, 0x41, 0x03 },
+            target[0..written],
+        );
+        var tiny: [4]u8 = @splat(0xA5);
+        try testing.expectError(
+            error.BufferTooSmall,
+            compress("hello world, hello world", &tiny, .{
+                .level = level,
+                .allocator = testing.allocator,
+            }),
+        );
+        for (tiny) |byte| try testing.expectEqual(@as(u8, 0xA5), byte);
+    }
+}
+
 test "the quality level enum and its numeric boundary" {
     try testing.expectEqual(@as(?Level, .@"0"), Level.fromInt(0));
     try testing.expectEqual(@as(?Level, .@"1"), Level.fromInt(1));
@@ -892,17 +940,18 @@ test "the quality level enum and its numeric boundary" {
     try testing.expectEqual(@as(?Level, .@"7"), Level.fromInt(7));
     try testing.expectEqual(@as(?Level, .@"8"), Level.fromInt(8));
     try testing.expectEqual(@as(?Level, .@"9"), Level.fromInt(9));
-    try testing.expectEqual(@as(?Level, null), Level.fromInt(10));
-    try testing.expectEqual(@as(?Level, null), Level.fromInt(11));
+    try testing.expectEqual(@as(?Level, .@"10"), Level.fromInt(10));
+    try testing.expectEqual(@as(?Level, .@"11"), Level.fromInt(11));
+    try testing.expectEqual(@as(?Level, null), Level.fromInt(12));
     try testing.expectEqual(@as(?Level, null), Level.fromInt(255));
     const default_options: Options = .{};
     try testing.expectEqual(@as(Level, .@"3"), default_options.level);
     try testing.expectEqual(@as(?Allocator, null), default_options.allocator);
 }
 
-test "q4-q9 without an allocator is AllocatorRequired" {
+test "q4-q11 without an allocator is AllocatorRequired" {
     var target: [256]u8 = @splat(0);
-    for ([_]Level{ .@"4", .@"5", .@"6", .@"7", .@"8", .@"9" }) |level| {
+    for ([_]Level{ .@"4", .@"5", .@"6", .@"7", .@"8", .@"9", .@"10", .@"11" }) |level| {
         try testing.expectError(
             error.AllocatorRequired,
             compress("hello world", &target, .{ .level = level }),
@@ -922,6 +971,8 @@ test "the one-shot matches the pinned CLI rows at every implemented level" {
         .{ .level = .@"7", .stream = golden.cli_golden_q7 },
         .{ .level = .@"8", .stream = golden.cli_golden_q8 },
         .{ .level = .@"9", .stream = golden.cli_golden_q9 },
+        .{ .level = .@"10", .stream = golden.cli_golden_q10 },
+        .{ .level = .@"11", .stream = golden.cli_golden_q11 },
     };
     for (rows) |row| {
         const cap = maxCompressedLength(row.stream.plain.len);
@@ -956,11 +1007,13 @@ test "the q2 fresh-tree row matches the CLI" {
     try testing.expectEqualSlices(u8, row.plain, plain[0..decoded]);
 }
 
-test "the 64-KiB splitter/context anchors match the CLI at q4, q5, and q9" {
+test "the 64-KiB splitter/context anchors match the CLI at q4, q5, q9, q10, and q11" {
     const rows = [_]struct { level: Level, stream: golden.Stream }{
         .{ .level = .@"4", .stream = golden.cli_golden_q4_anchor },
         .{ .level = .@"5", .stream = golden.cli_golden_q5_anchor },
         .{ .level = .@"9", .stream = golden.cli_golden_q9_anchor },
+        .{ .level = .@"10", .stream = golden.cli_golden_q10_anchor },
+        .{ .level = .@"11", .stream = golden.cli_golden_q11_anchor },
     };
     for (rows) |row| {
         const cap = maxCompressedLength(row.stream.plain.len);
@@ -982,7 +1035,7 @@ test "the 64-KiB splitter/context anchors match the CLI at q4, q5, and q9" {
     }
 }
 
-test "the >=1-MiB size-hint rows match the CLI's SHA-256 pins at q4-q9" {
+test "the >=1-MiB size-hint rows match the CLI's SHA-256 pins at q4-q11" {
     const source = try testing.allocator.alloc(u8, golden.big_prose_len);
     defer testing.allocator.free(source);
     golden.fillBigProse(source);
@@ -1012,26 +1065,29 @@ test "the >=1-MiB size-hint rows match the CLI's SHA-256 pins at q4-q9" {
     }
 }
 
-test "q4-q9 setup allocation failures return OutOfMemory and free everything" {
+test "q4-q11 working allocation failures return OutOfMemory and free everything" {
     const source = "hello world, hello world, hello world";
     var target: [512]u8 = undefined;
-    // Enough indices to cross every allocation site in the q4 state; a
-    // failure is always OutOfMemory (or a later success), never a leak.
-    for (0..40) |fail_index| {
-        var failing: testing.FailingAllocator = .init(
-            testing.allocator,
-            .{ .fail_index = fail_index },
-        );
-        const result = compress(source, &target, .{
-            .level = .@"4",
-            .allocator = failing.allocator(),
-        });
-        if (result) |written| {
-            try testing.expect(written > 0);
-        } else |err| {
-            try testing.expectEqual(error.OutOfMemory, err);
+    // Enough indices to cross every allocation site in the setup and the
+    // q10/q11 optimal-parse state; a failure is always OutOfMemory (or a
+    // later success), never a leak.
+    for ([_]Level{ .@"4", .@"10", .@"11" }) |level| {
+        for (0..64) |fail_index| {
+            var failing: testing.FailingAllocator = .init(
+                testing.allocator,
+                .{ .fail_index = fail_index },
+            );
+            const result = compress(source, &target, .{
+                .level = level,
+                .allocator = failing.allocator(),
+            });
+            if (result) |written| {
+                try testing.expect(written > 0);
+            } else |err| {
+                try testing.expectEqual(error.OutOfMemory, err);
+            }
+            try testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
         }
-        try testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
     }
 }
 test "the window is sized to the input" {
@@ -1054,7 +1110,10 @@ test "round trip: shapes through the one-shot at every level" {
         repeat.repeatString("\x5a", 3000),
         "abcabcabcabcabcabc",
     };
-    for ([_]Level{ .@"0", .@"1", .@"2", .@"3", .@"4", .@"5", .@"6", .@"7", .@"8", .@"9" }) |level| {
+    for ([_]Level{
+        .@"0", .@"1", .@"2", .@"3", .@"4",  .@"5",
+        .@"6", .@"7", .@"8", .@"9", .@"10", .@"11",
+    }) |level| {
         for (shapes) |shape| try roundTripLevel(level, shape);
     }
 }
@@ -1064,7 +1123,10 @@ test "round trip: a multi-meta-block input" {
     // window-by-size ladder.
     var source: [300 * 1024]u8 = undefined;
     for (&source, 0..) |*byte, i| byte.* = @truncate((i * 7) ^ (i >> 5));
-    for ([_]Level{ .@"0", .@"1", .@"2", .@"3", .@"4", .@"5", .@"6", .@"7", .@"8", .@"9" }) |level| {
+    for ([_]Level{
+        .@"0", .@"1", .@"2", .@"3", .@"4",  .@"5",
+        .@"6", .@"7", .@"8", .@"9", .@"10", .@"11",
+    }) |level| {
         try roundTripLevel(level, &source);
     }
 }
@@ -1073,7 +1135,10 @@ test "round trip: incompressible data takes the uncompressed path" {
     var source: [64 * 1024]u8 = undefined;
     var rng: std.Random.DefaultPrng = .init(0x5eed);
     rng.random().bytes(&source);
-    for ([_]Level{ .@"0", .@"1", .@"2", .@"3", .@"4", .@"5", .@"6", .@"7", .@"8", .@"9" }) |level| {
+    for ([_]Level{
+        .@"0", .@"1", .@"2", .@"3", .@"4",  .@"5",
+        .@"6", .@"7", .@"8", .@"9", .@"10", .@"11",
+    }) |level| {
         try roundTripLevel(level, &source);
         try testing.expect(maxCompressedLength(source.len) >= source.len);
     }

@@ -78,7 +78,7 @@ just test
 | [`gzip`](api/#compress.gzip)     | gzip, RFC 1952        | encode, decode, streaming                    |
 | [`zlib`](api/#compress.zlib)     | zlib, RFC 1950        | encode, decode, streaming, preset dictionary |
 | [`zstd`](api/#compress.zstd)     | Zstandard, RFC 8878   | encode, decode, streaming, dictionaries      |
-| [`brotli`](api/#compress.brotli) | Brotli, RFC 7932      | encode (qualities 0-9), decode, streaming    |
+| [`brotli`](api/#compress.brotli) | Brotli, RFC 7932      | encode (qualities 0-11), decode, streaming   |
 | [`xz`](api/#compress.xz)         | xz, LZMA2             | encode (levels 0-3), decode, streaming       |
 | [`bzip2`](api/#compress.bzip2)   | bzip2                 | encode (levels 1-9), decode, streaming       |
 
@@ -134,7 +134,7 @@ A `Writer` compresses into an `Io.Writer`, and a `Reader` decompresses from an `
 
 ## Who allocates
 
-The codec holds no allocator, and every call that allocates says so in its name — with one documented exception: Brotli `q4`-`q9` take a setup allocator in `encode.Options` (required at those levels) and free it before the call returns. This table is the whole contract:
+The codec holds no allocator, and every call that allocates says so in its name — with one documented exception: Brotli `q4`-`q11` take a working allocator in `encode.Options` (required at those levels) and free it before the call returns. This table is the whole contract:
 
 | Call                                                    | Allocates                                                                             |
 | ------------------------------------------------------- | ------------------------------------------------------------------------------------- |
@@ -169,14 +169,14 @@ There is no trainer in this package, on purpose. Training is a tooling decision 
 
 Pick the format for the job, not the fastest name:
 
-| You need                        | Use    | The trade                                                    |
-| ------------------------------- | ------ | ------------------------------------------------------------ |
-| The smallest payloads           | zstd   | The heaviest format here; also the best ratio                |
-| Interop with everything         | gzip   | DEFLATE's ratio and speed, universal acceptance              |
-| A zlib-shaped wire format       | zlib   | gzip without the file framing, plus a preset dictionary      |
-| In-memory blocks, latency-bound | snappy | No ratio to speak of; the framing here is this package's own |
-| LZ4 blocks or frame streams     | lz4    | HC levels 1-12 and streaming; no legacy format or dictionary |
-| Web text, either direction      | brotli | Encoder at qualities 0-9; the static dictionary ships inside |
+| You need                        | Use    | The trade                                                     |
+| ------------------------------- | ------ | ------------------------------------------------------------- |
+| The smallest payloads           | zstd   | The heaviest format here; also the best ratio                 |
+| Interop with everything         | gzip   | DEFLATE's ratio and speed, universal acceptance               |
+| A zlib-shaped wire format       | zlib   | gzip without the file framing, plus a preset dictionary       |
+| In-memory blocks, latency-bound | snappy | No ratio to speak of; the framing here is this package's own  |
+| LZ4 blocks or frame streams     | lz4    | HC levels 1-12 and streaming; no legacy format or dictionary  |
+| Web text, either direction      | brotli | Encoder at qualities 0-11; the static dictionary ships inside |
 
 The zstd encoder is byte-identical to `zstd -1` through `zstd -12` at levels 1-12 on the CLI's file form (levels cross between the fast, dfast, greedy, lazy, lazy2, btlazy2, and btopt finders by input size class); its `Level` enum has `@"1"` through `@"12"`, and another number is not representable. Encoder dictionaries are pinned at levels 1-3; levels 4-12 refuse one with `error.DictionaryUnsupported` until the dedicated dictionary search lands. The DEFLATE encoder's `Level` has `@"1"` (fixed-Huffman and stored blocks) and `@"6"` (dynamic-Huffman, byte-identical to klauspost/compress's level 6); `gzip` and `zlib` take the same type.
 
@@ -219,7 +219,7 @@ plot` from the recorded run.
 # Limits
 
 - LZ4 supports blocks and frames: levels 1-12 (level 1 fast, levels 2-12 HC byte-pinned to liblz4), streaming, and skippable frames. There is no legacy frame format or dictionary API, and linked-block HC is interop-only (not byte-pinned).
-- The Brotli encoder implements qualities 0-9 (`encode.Level` carries those ten tags); the reference's q10 and q11 are the optimal-parse zopfli encoders, and `Level.fromInt` returns `null` for them. Qualities 4-9 allocate their setup state from `encode.Options.allocator` and return `error.AllocatorRequired` when it is null.
+- The Brotli encoder implements qualities 0-11 (`encode.Level` carries all twelve tags); q10 and q11 are the optimal-parse zopfli classes, byte-identical to the pinned CLI's file form like q0-q9, and slow by design. Qualities 4-11 allocate their working state from `encode.Options.allocator` and return `error.AllocatorRequired` when it is null; q10/q11 allocate per-block working arrays as they encode, and a `Writer` whose allocator fails mid-stream reports `WriteFailed`.
 - There is no zstd dictionary trainer. The `zstd` CLI trains, and this package consumes.
 - The zstd encoder implements levels 1-12 (`Level` carries those twelve tags). Levels 13 and up are different encoders (the post-sequence splitter, btultra, HUF optimal-depth search, and btultra2) and `Level` cannot represent them. Encoder dictionary parity covers levels 1-3; levels 4-12 return `error.DictionaryUnsupported` for a dictionary. The streaming `Writer` is byte-pinned only at level 1; levels 2-12 are valid streaming classes checked round-trip.
 - The `xz` encoder implements the CLI fast-mode classes 0-3 (256 KiB to 4 MiB dictionaries); levels 4-9 (BT4/optimal parser) are not representable, and the ratio is a class pin against `xz -0`..`-3`, not byte parity. Encoder and decoder handle `.xz` Streams whose Blocks use a single LZMA2 filter: the BCJ, ARM64, and Delta filters are refused with `UnsupportedFilter`, the legacy `.lzma` format is out of scope, and reserved Check IDs are refused (`UnsupportedCheck`). The encoder emits one Stream with one Block (or the 32-byte zero-Block Stream for empty input) and no BCJ/Delta filters.

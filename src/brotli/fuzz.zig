@@ -11,8 +11,8 @@
 //! produce. The encode side is a self-round-trip (there is no in-process
 //! reference encoder): every stream our encoder writes must decode to exactly
 //! its input, which is the validity property a conformant encoder owes the
-//! format. The external half — byte parity with the pinned CLI at `q3` — is
-//! the oracle lane (`just brotli-oracle`).
+//! format. The external half — byte parity with the pinned CLI at every
+//! implemented quality — is the oracle lane (`just brotli-oracle`).
 //!
 //! Targets, each with the property it checks in its own doc comment:
 //!
@@ -1228,6 +1228,10 @@ fn expectOneShotRefusal(streamed: Streamed, one_err: decode.DecompressError) !vo
 /// crosses the 16-KiB input-block cadence without making the frame large.
 const encode_source_max: usize = 48 * 1024;
 const encode_out_max: usize = 48 * 1024 + 64;
+/// The optimal-parse qualities are slow and allocate O(n) working arrays per
+/// input block; the fuzz target bounds their inputs so the run stays quick
+/// and the allocator usage modest.
+const encode_optimal_source_max: usize = 12 * 1024;
 
 /// The encoder targets' storage. Heap-allocated once by the test body: the
 /// writer buffers are MiB-scale and cannot be stack locals.
@@ -1290,12 +1294,12 @@ fn expectEncodeRoundTrip(input: []const u8, stream: []const u8) !void {
     try sentinel.expect(&plain, decoded);
 }
 
-/// A Smith-chosen implemented encoder level: q0-q9. The setup allocator is
-/// `testing.allocator` for q4-q9, so a leak or double free in the setup
-/// state fails the run; the input stays within one input block, so the
-/// setup memory is bounded (at most the small-window hasher tables).
+/// A Smith-chosen implemented encoder level: q0-q11. The working allocator
+/// is `testing.allocator` for q4-q11, so a leak or double free in the setup
+/// or optimal-parse state fails the run; the input stays within one input
+/// block, so the working memory is bounded.
 fn pickLevel(smith: *Smith) encode.Level {
-    return switch (rangeAtMost(smith, 0, 9)) {
+    return switch (rangeAtMost(smith, 0, 11)) {
         0 => .@"0",
         1 => .@"1",
         2 => .@"2",
@@ -1305,7 +1309,9 @@ fn pickLevel(smith: *Smith) encode.Level {
         6 => .@"6",
         7 => .@"7",
         8 => .@"8",
-        else => .@"9",
+        9 => .@"9",
+        10 => .@"10",
+        else => .@"11",
     };
 }
 
@@ -1320,8 +1326,12 @@ fn pickLevel(smith: *Smith) encode.Level {
 /// property.
 fn fuzzEncode(_: void, smith: *Smith) anyerror!void {
     var source: [encode_source_max]u8 = undefined;
-    const input = buildEncodeSource(smith, &source);
     const level = pickLevel(smith);
+    const raw_input = buildEncodeSource(smith, &source);
+    const input = if (@backingInt(level) >= 10 and raw_input.len > encode_optimal_source_max)
+        raw_input[0..encode_optimal_source_max]
+    else
+        raw_input;
 
     var target: [encode_out_max + guard_len]u8 = undefined;
     sentinel.fill(&target);
@@ -1345,8 +1355,12 @@ fn fuzzEncode(_: void, smith: *Smith) anyerror!void {
 /// target uses, so the ring wraps under real copies at the small window.
 fn fuzzEncodeStream(storage: *EncodeStorage, smith: *Smith) anyerror!void {
     var source: [encode_source_max]u8 = undefined;
-    const input = buildEncodeSource(smith, &source);
     const level = pickLevel(smith);
+    const raw_input = buildEncodeSource(smith, &source);
+    const input = if (@backingInt(level) >= 10 and raw_input.len > encode_optimal_source_max)
+        raw_input[0..encode_optimal_source_max]
+    else
+        raw_input;
     const high = @backingInt(level) >= 4;
     const options: encode.Options = .{
         .level = level,
@@ -1360,7 +1374,7 @@ fn fuzzEncodeStream(storage: *EncodeStorage, smith: *Smith) anyerror!void {
     switch (rangeAtMost(smith, 0, 2)) {
         0 => _ = try Writer.streamAll(10, &in, &out, &storage.writer10, options),
         1 => _ = try Writer.streamAll(16, &in, &out, &storage.writer16, options),
-        // q4-q9 at window 22 would allocate the 8-32 MiB chain tables for
+        // q4-q11 at window 22 would allocate 8-128 MiB of hasher tables for
         // every fuzz iteration; the small-window classes cover the same
         // streaming machinery with bounded setup memory.
         else => {

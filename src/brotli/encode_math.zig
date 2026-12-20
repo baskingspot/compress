@@ -120,6 +120,94 @@ pub fn fastLog2(v: usize) f64 {
     return @log2(@as(f64, @floatFromInt(v)));
 }
 
+/// The reference's `BrotliPopulationCost` (`bit_cost_inc.h`): the estimated
+/// bit cost of a histogram of `data.len` symbols with total count
+/// `total_count`, in the reference's double evaluation order. Used by the
+/// q10/q11 splitter, clustering, and distance-parameter search.
+pub fn populationCost(data: []const u32, total_count: usize) f64 {
+    const k_one_symbol: f64 = 12;
+    const k_two_symbol: f64 = 20;
+    const k_three_symbol: f64 = 28;
+    const k_four_symbol: f64 = 37;
+    if (total_count == 0) return k_one_symbol;
+    var count: usize = 0;
+    var s: [5]usize = undefined;
+    for (data, 0..) |value, i| {
+        if (value > 0) {
+            s[count] = i;
+            count += 1;
+            if (count > 4) break;
+        }
+    }
+    if (count == 1) return k_one_symbol;
+    if (count == 2) return k_two_symbol + @as(f64, @floatFromInt(total_count));
+    if (count == 3) {
+        const histo0 = data[s[0]];
+        const histo1 = data[s[1]];
+        const histo2 = data[s[2]];
+        const histomax = @max(histo0, @max(histo1, histo2));
+        return k_three_symbol +
+            @as(f64, @floatFromInt(2 * (histo0 + histo1 + histo2) - histomax));
+    }
+    if (count == 4) {
+        var histo: [4]u32 = undefined;
+        for (0..4) |i| histo[i] = data[s[i]];
+        // The reference's in-place descending sort.
+        for (0..4) |i| {
+            var j = i + 1;
+            while (j < 4) : (j += 1) {
+                if (histo[j] > histo[i]) {
+                    const tmp = histo[j];
+                    histo[j] = histo[i];
+                    histo[i] = tmp;
+                }
+            }
+        }
+        const h23: u32 = histo[2] + histo[3];
+        const histomax = @max(h23, histo[0]);
+        var value = k_four_symbol + @as(f64, @floatFromInt(3 * h23));
+        value += @as(f64, @floatFromInt(2 * (histo[0] + histo[1])));
+        value -= @as(f64, @floatFromInt(histomax));
+        return value;
+    }
+    // Five or more symbols: entropy plus an RLE-aware code-length-code cost.
+    var max_depth: usize = 1;
+    var depth_histo: [18]u32 = @splat(0);
+    const log2total = fastLog2(total_count);
+    var bits: f64 = 0;
+    var i: usize = 0;
+    while (i < data.len) {
+        if (data[i] > 0) {
+            const log2p = log2total - fastLog2(data[i]);
+            var depth: usize = @intFromFloat(log2p + 0.5);
+            bits += @as(f64, @floatFromInt(data[i])) * log2p;
+            if (depth > 15) depth = 15;
+            if (depth > max_depth) max_depth = depth;
+            depth_histo[depth] += 1;
+            i += 1;
+        } else {
+            var reps: u32 = 1;
+            var k = i + 1;
+            while (k < data.len and data[k] == 0) : (k += 1) reps += 1;
+            i += reps;
+            if (i == data.len) break;
+            if (reps < 3) {
+                depth_histo[0] += reps;
+            } else {
+                reps -= 2;
+                while (reps > 0) {
+                    depth_histo[17] += 1;
+                    bits += 3;
+                    reps >>= 3;
+                }
+            }
+        }
+    }
+    bits += @as(f64, @floatFromInt(18 + 2 * max_depth));
+    bits += bitsEntropy(&depth_histo);
+    return bits;
+}
+
 /// The reference's `BrotliBitsEntropy`: the population's entropy in bits,
 /// floored at one bit per sample.
 pub fn bitsEntropy(population: []const u32) f64 {
