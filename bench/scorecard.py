@@ -65,6 +65,8 @@ def observations(summary: dict[str, Any]) -> list[dict[str, Any]]:
     """
     seen: dict[tuple[str, str, str, int, str], list[float]] = {}
     for target, data in summary["targets"].items():
+        if "error" in data:
+            continue
         for row in data["rows"]:
             codec = row["codec"]
             if codec not in CODECS:
@@ -91,31 +93,65 @@ def observations(summary: dict[str, Any]) -> list[dict[str, Any]]:
     return rows
 
 
-def main() -> int:
-    if len(sys.argv) != 2:
-        sys.exit("usage: scorecard.py RUN, such as 20261017T115529Z-encoder-seats")
-    run = sys.argv[1]
-    run_dir = ROOT / "bench-results" / run
-    if not run_dir.is_dir():
-        sys.exit(f"no run directory at {run_dir}")
-    manifest, summary = load(run_dir)
-    date = f"{run[0:4]}-{run[4:6]}-{run[6:8]}"
-    out = ROOT / "docs/slop/results" / f"scorecard-{date}.json"
+def combined_payload(runs: list[str]) -> dict[str, Any]:
+    """The scorecard for one run, or several same-date runs merged by cell."""
+    loaded = []
+    for run in runs:
+        run_dir = ROOT / "bench-results" / run
+        if not run_dir.is_dir():
+            sys.exit(f"no run directory at {run_dir}")
+        loaded.append((run, *load(run_dir)))
+    date = f"{runs[0][0:4]}-{runs[0][4:6]}-{runs[0][6:8]}"
+    for run, *_ in loaded:
+        run_date = f"{run[0:4]}-{run[4:6]}-{run[6:8]}"
+        if run_date != date:
+            sys.exit(f"runs must share one date for a scorecard: {run} is {run_date}, not {date}")
+    merged: dict[tuple[str, str, str, int, str], dict[str, object]] = {}
+    targets: set[str] = set()
+    for _, _manifest, summary in loaded:
+        for target, data in summary["targets"].items():
+            if "error" not in data:
+                targets.add(target)
+        for row in observations(summary):
+            key = (
+                str(row["codec"]),
+                str(row["direction"]),
+                str(row["shape"]),
+                int(row["size"]),
+                str(row["target"]),
+            )
+            merged[key] = row
+    _, first_manifest, first_summary = loaded[0]
     payload: dict[str, Any] = {
-        "run": run,
+        "run": "+".join(runs),
         "date": date,
-        "rounds": manifest["rounds"],
-        "revision": manifest["git"]["head"],
-        "arms": summary["arms"],
-        "targets": sorted(summary["targets"]),
-        "observations": observations(summary),
+        "rounds": first_manifest["rounds"],
+        "revision": first_manifest["git"]["head"],
+        "arms": first_summary["arms"],
+        "targets": sorted(targets),
+        "observations": [merged[key] for key in sorted(merged)],
     }
-    toolchain = zc_toolchain(manifest)
+    toolchain = zc_toolchain(first_manifest)
     if toolchain is not None:
         payload["toolchain"] = toolchain
+    return payload
+
+
+def main() -> int:
+    if len(sys.argv) < 2:
+        sys.exit(
+            "usage: scorecard.py RUN [RUN...], such as "
+            "20261017T115529Z-encoder-seats (several same-date runs merge; "
+            "a failed target rerun in its own run completes the sweep)"
+        )
+    payload = combined_payload(sys.argv[1:])
+    out = ROOT / "docs/slop/results" / f"scorecard-{payload['date']}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    print(f"wrote {out.relative_to(ROOT)} ({len(payload['observations'])} rows)")
+    print(
+        f"wrote {out.relative_to(ROOT)} ({len(payload['observations'])} rows, "
+        f"{len(payload['targets'])} targets)"
+    )
     return 0
 
 
