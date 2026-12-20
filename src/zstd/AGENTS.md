@@ -26,13 +26,31 @@ writer will instantiate `internal.writer.VTable`.
   decoder's `decode` exposes the layer modules because the one-shot and the
   reader are built from them and the tests pin the same functions; the encoder
   keeps its block layer internal (a zstd block is not self-contained) and
-  exposes `Level`, `Options`, `maxCompressedLength`, `compress`, and
-  `compressBuffered` with `encode.Buffer`. `compressBuffered` is the addition
-  the stack budget forced (below): the sketch's API block named only
-  `compress`, and the name follows the reader's `streamFrame`/`streamFrameAlloc`
-  shape — a caller-owned buffer instead of the default allocation. Both encode
-  functions are byte-for-byte the same frame; only the stack differs. The encoder's contracts are "The
-  encoder" below.
+  exposes `Level`, `Options`, `maxCompressedLength`, `compress`,
+  `compressBuffered`, and `compressAlloc` with the per-level `encode.Buffer`.
+  `compressBuffered` is the addition the stack budget forced (below): the
+  sketch's API block named only `compress`, and the name follows the reader's
+  `streamFrame`/`streamFrameAlloc` shape — a caller-owned buffer instead of
+  the default allocation; `compressAlloc` is the allocator pump, allocating
+  the level-sized buffer for the call. The three encode functions are
+  byte-for-byte the same frame; only the workspace's location differs.
+  `compress` keeps the stack form only while the level's workspace fits the
+  documented ~2 MiB budget (levels 1-3 today); a larger level returns
+  `error.BufferRequired`. A dictionary at a level whose dictionary path has
+  not landed (4 and up) returns `error.DictionaryUnsupported`. The encoder's
+  contracts are "The encoder" below.
+- **Buffers carry a level capacity.** `encode.Buffer(comptime max_level: Level)`
+  and `Writer.Buffer(comptime max_level: Level, comptime window_log: usize)`
+  are sized for the worst finder tables (dictionary-attach widths included)
+  of every level <= `max_level`; a buffer serves any runtime
+  `options.level <= max_level` (a documented precondition, asserted in debug
+  builds). The defaults stay small: `Writer.DefaultBuffer` is
+  `Buffer(.@"1", 19)` (about 1.5 MiB), the level-1 envelope, and
+  `encode.DefaultBuffer` is `Buffer(.@"1")` (about 768 KiB). Levels 1-3 keep
+  their dictionary-attach widths: level 1 long 1<<15 and no small table,
+  level 2 long 1<<16 + small 1<<14, level 3 long 1<<17 + small 1<<16. The
+  capacity is a comptime switch, so a later level widens its buffer without
+  growing today's defaults.
 - **The window is the caller's and comptime-sized (OQ1).** A frame declares its
   own window, 1 KB to 3.75 TB (§3.1.1.1.2); flate's is a fixed 32 KB.
   `Reader.init` takes the exact `Buffer(window_len)` type and reads the cap from
@@ -139,7 +157,8 @@ that step), the tiny class's 100- and 1024-byte text, a
 600 KB text frame (windowed, five blocks), and the scan-exit input (below).
 The CLI's verdicts on all twelve: `zstd -d -c` byte-exact, `zstd -t` clean,
 CPython 3.14 `compression.zstd` byte-exact. A byte comparison outside those
-sets can still hit the deliberate differences (TE8, TE11 below).
+sets can still hit the deliberate differences (TE11 below; TE8 is resolved and
+kept as the record of the level-1 pre-splitter's port).
 
 - **The entropy writers (landed).** `fse_compress.zig`, `huff0_compress.zig`,
   `sequences_compress.zig`, `literals_compress.zig`, and the writer inverses in
@@ -235,23 +254,45 @@ sets can still hit the deliberate differences (TE8, TE11 below).
   every-third-position rule (the small table only at `i == 0`; the long table
   also at `i == 1, 2` when its slot is still empty) and copied tag-stripped on
   the copy path.
-- **The dfast pre-splitter, landed as `split_compress.zig`.** The C's
+- **The level-2 class, landed as the size-class switch.** Level 2 is not a
+  pure parameter row (`clevels.h:56,108`): fast in the default, <= 128-KiB,
+  and <= 16-KiB classes (`W20 C15 H16 L6`, `W17 C13 H15 L5`,
+  `W14 C14 H15 L4`) and **dfast** in the <= 256-KiB class (`W18 C14 H14 L5`).
+  The fast rows add the `minMatch = 4` dispatch (`hashAt`'s `mls` 4 was
+  already the generic scan's fourth instantiation; only the switch arms were
+  missing), the default class's `hashLog` 16 widens the fast CDict table to
+  `1<<16`, and the dfast row needs no new finder code — only the
+  strategy-aware parameter/dispatch threading. `Params` now carries the
+  strategy (`fast`/`dfast`, the C enum's values) and the full `clevels.h` row
+  lookup covers levels 1-3; the block layer, the splitter, the dictionary
+  attach/copy choice, and the sequences heuristic all dispatch on the
+  strategy, not the level — the dictionary's CDict params decide the frame's
+  strategy too, so a level-2 frame with a dictionary whose file size lands in
+  the dfast band runs dfast regardless of the source's own class. The
+  sequences heuristic's `mult` is `10 - strategy` (`zstd_compress_sequences.c:
+  182`): 9 for fast, 8 for dfast, 7 for greedy; the landed level-1/3 port
+  hardcoded 9, which the level-2 threading corrects to 8 for dfast rows (the
+  frozen level-3 fixtures are outside the affected sequence-count band).
+- **The pre-block splitter, landed as `split_compress.zig`.** The C's
   `ZSTD_optimalBlockSize` (`zstd_compress.c:4550-4583`) resolves
-  `splitLevels[strategy]`: level 1 (`ZSTD_fast`) is 0 →
-  `ZSTD_splitBlock_fromBorders`, which this port does not carry (TE8); level 3
-  (`ZSTD_dfast`) is 1 → `ZSTD_splitBlock_byChunks` at level 0 — the fingerprint
+  `splitLevels[strategy]`: fast (1) is 0 → `ZSTD_splitBlock_fromBorders`,
+  dfast (2) is 1 → `ZSTD_splitBlock_byChunks` at level 0 — the fingerprint
   splitter, 43-byte sampling at `hashLog` 8, an 8-KiB chunk grid, the C's
-  `THRESHOLD_BASE + penalty` comparison. The level-ratio notes' claim that fast
-  and dfast share the entry is wrong: dfast's splitter fires on inputs level
-  1's never touches (the 520-KiB period row's level-3 frame splits where its
-  level-1 frame does not), so a level-3 port without it is not the CLI's bytes.
+  `THRESHOLD_BASE + penalty` comparison; greedy/lazy use `byChunks` at 1 and
+  lazy2/btlazy2 at 2 (the byChunks parameterization arrives with those
+  levels). Both fast and dfast splitters are ported: `fromBorders` compares
+  512-byte histograms at the block's two ends (threshold), then against the
+  middle 512 bytes to pick 32/64/96 KiB; `byChunks` is the dfast splitter
+  above. The level-ratio notes' claim that fast and dfast share the entry is
+  wrong: dfast's splitter fires on inputs the fast one never touches (the
+  520-KiB period row's level-3 frame splits where its level-1 frame does not).
   It is gated exactly as the C gates it (`srcSize >= 128 KB`,
   `blockSizeMax >= 128 KB`, `savings >= 3`), and the one-shot also models the
   CLI's *chunking*, because the gate's `remaining` is the chunk's, not the
   frame's: at or below `ZSTDMT_JOBSIZE_MIN` (512 KB) the CLI reads
   `ZSTD_CStreamInSize` = 128-KB chunks; above it the multithreaded path
   compresses each job in 512-KB chunks (`zstdmt_compress.c:765`), which for a
-  single job (input at or below the level's 8-MiB job size) is the whole input.
+  single job (input at or below the level's job size) is the whole input.
   `savings` is the C's `consumedSrcSize - producedCSize`, the frame header
   counted with the first block.
 - **The offsets-table promotion lasts one block (found landing level 3).**
@@ -392,52 +433,61 @@ sets can still hit the deliberate differences (TE8, TE11 below).
   knows the length at the frame's end (TE12).
 - **The one-shot (EQ8), landed as `encode.zig`.** `encode.compress(source,
   target, options)`: the source IS the history, so no window buffer and no
-  allocation. `maxCompressedLength(n) = n + 3 * (n / 131072 + 1) + 18` (a
-  14-byte header cap, 3 bytes per block, the 4-byte checksum), always inside
+  allocation. `maxCompressedLength(n) = n + 3 * (n / 131072 + 1) + 22` (an
+  18-byte header cap, 3 bytes per block, the 4-byte checksum), always inside
   `ZSTD_COMPRESSBOUND` (`zstd.h:249`). `compress` is the convenience form:
   the heavy per-block arrays (the literals, the sequence list, the finder's
-  table) are a stack local, which is the 830-KiB figure the README cites.
-  `compressBuffered` is the same encoder over `encode.Buffer` (1.375 MiB,
-  caller-owned), so its thread stack is about 40 KiB; the pair exists because
-  the stack local violated the house's KiB-scale rule and survived only the
-  8-MiB default `ulimit -s`. The block layer stays internal: no zstd
-  block function is self-contained (cross-block entropy and repeat-offset
-  state), unlike snappy's and flate's. `Options.level` is an enum named by the
-  CLI's scale: `@"1"` is the level-1 class and `@"3"` the dfast class, so an
-  unimplemented level is not representable. The barrel is complete: `{encode, decode,
-  Writer, Reader}`. `Writer.streamAll` and `Writer.streamAllAlloc` mirror the
-  Reader's pumps (the caller-buffered pair first, then the default-window
-  allocation); there is no stack-buffered default pump — `Writer.Buffer(19)`
-  is 1.4 MiB, so a stack-buffered default is out (the `ulimit -s 8192` lesson).
+  tables) are a stack local, the `Buffer(level)` of the runtime level; it
+  keeps that form only while the level's buffer fits the documented ~2 MiB
+  stack budget (levels 1-3), and returns `error.BufferRequired` for a level
+  whose workspace exceeds it. `compressBuffered(comptime max_level, ...)` is
+  the same encoder over a caller-owned `encode.Buffer(max_level)`, so its
+  thread stack is about 40 KiB; `compressAlloc(allocator, ...)` allocates the
+  level-sized buffer for the call and frees it (`error.OutOfMemory`). The
+  block layer stays internal: no zstd block function is self-contained
+  (cross-block entropy and repeat-offset state), unlike snappy's and flate's.
+  `Options.level` is an enum named by the CLI's scale: `@"1"` is the level-1
+  class, `@"2"` the fast/dfast crossover class, and `@"3"` the dfast class,
+  so an unimplemented level is not representable. The barrel is complete:
+  `{encode, decode, Writer, Reader}`. `Writer.streamAll` and
+  `Writer.streamAllAlloc` mirror the Reader's pumps (the caller-buffered pair
+  first, then the level's default-window allocation); there is no
+  stack-buffered default pump — `Writer.Buffer(.@"1", 19)` is about 1.5 MiB,
+  so a stack-buffered default is out (the `ulimit -s 8192` lesson).
 - **The scratch.** Per-block scratch (the entropy writers' workspaces) is
   comptime stack in the emission path; the caller's `Buffer` holds the
   window, the staging, the finder's tables, and the block's literals and
   sequence list (EQ7). The
   one-shot's measured need on aarch64 Linux was about 830 KiB of thread stack
-  before level 3 (debug and fast alike: 128 KiB of table, 128 KiB of
-  literals, 512 KiB of sequence list — `max_block_size / 3 + 1` twelve-byte
-  sequences, the `min_match_length` bound — plus the writers' workspaces); the
-  level-3 tables (`encode.Buffer`: the long table 512 KiB + the small 256 KiB
-  in place of level 1's 128 KiB) raise it for *both* levels, because the
-  `Buffer` is level-independent: the 2026-10-16 re-bisect on aarch64 Linux
+  at level 1 (debug and fast alike: 128 KiB of table, 128 KiB of literals,
+  512 KiB of sequence list — `max_block_size / 3 + 1` twelve-byte sequences,
+  the `min_match_length` bound — plus the writers' workspaces); the level-3
+  tables (`encode.Buffer(.@"3")`: the long table 512 KiB + the small 256 KiB)
+  are the larger buffer, so `compress`'s stack figure is the worst-case
+  `Buffer(level)` of levels 1-3: the 2026-10-16 re-bisect on aarch64 Linux
   (fast mode, a 600-KiB input, a thread per stack size) crashes at 1.25 MiB
-  and passes at 1.5 MiB at level 1 and level 3 alike, so the README says
-  about 1.5 MiB and 2 MiB or more of thread stack. (The old 805-830 KiB
-  figure was the same box and method; only the tables grew.) The bisect (fast mode, 600 KiB and 1.5 MiB inputs, a thread
-  spawned at a given `stack_size`): `compress` was 805 KiB on aarch64 macOS,
-  re-measured at 810 KiB on aarch64 Linux after the four-lane histogram
-  added its 4 KiB workspace; `compressBuffered` 37 KiB (41 KiB debug),
-  `Writer.streamAll` 37 KiB (57 KiB debug), against a 3-KiB floor for an empty
-  thread — so the two buffered forms are the KiB-scale paths, and the figure is
-  flat in the input size. `Writer.Buffer(19)` is 2228232 bytes (2.2 MiB):
+  and passes at 1.5 MiB at level 3, so the README says about 1.5 MiB and
+  2 MiB or more of thread stack. (The old 805-830 KiB figure was the same box
+  and method; only the tables grew.) The bisect (fast mode, 600 KiB and 1.5
+  MiB inputs, a thread spawned at a given `stack_size`): `compress` was
+  805 KiB on aarch64 macOS, re-measured at 810 KiB on aarch64 Linux after the
+  four-lane histogram added its 4 KiB workspace; `compressBuffered` 37 KiB
+  (41 KiB debug), `Writer.streamAll` 37 KiB (57 KiB debug), against a 3-KiB
+  floor for an empty thread — so the buffered forms are the KiB-scale paths,
+  and the figure is flat in the input size. The buffer table region is
+  per-level capacity now: `encode.Buffer(.@"1")` is 786,436 bytes (about
+  768 KiB: literals 128 KiB + sequences 512 KiB + the long table 128 KiB,
+  no small table), `Buffer(.@"2")` is 983,044 bytes (long 256 KiB + small
+  64 KiB), and `Buffer(.@"3")` is 1,441,796 bytes (long 512 KiB + small
+  256 KiB). `Writer.Buffer(.@"1", 19)` is 1,572,872 bytes (about 1.5 MiB):
   512 KiB history, 128 KiB block, 128 KiB literals, 128 KiB + 3 output, the
-  long table 512 KiB + the small table 256 KiB (the level-3 dictionary's
-  widest widths; a level-1 frame slices the long one alone), 512 KiB
-  sequences, one byte of padding. `Buffer(21)` — the level-3 default — is
-  about 3.6 MiB. On macOS a thread stack below
-  ~772 KiB crashes even with an empty thread body when the caller's frame is
-  large (the bisect needs each path in its own `noinline` frame, and the
-  fast-mode floor only resolves needs above ~772 KiB).
+  long table 128 KiB (level 1's dictionary-attach width), no small table,
+  512 KiB sequences, one byte of padding. `Buffer(.@"2", 20)` is about
+  2.2 MiB and `Buffer(.@"3", 21)` — the level-3 default — about 3.6 MiB. On
+  macOS a thread stack below ~772 KiB crashes even with an empty thread body
+  when the caller's frame is large (the bisect needs each path in its own
+  `noinline` frame, and the fast-mode floor only resolves needs above
+  ~772 KiB).
 - **The emission survey (verified).** The pinned CLI's `-1` output over the
   corpus and the survey inputs: Raw literals on match-rich data; Predefined
   sequences for small nbSeq; FSE at the 9/8/9 caps for large nbSeq; RLE blocks
@@ -501,17 +551,22 @@ encode side's tables from the same parse: the literals tree in its
 `ZSTD_loadCEntropy` promotions (`literals_repeat_valid`, the per-alphabet
 `sequence_repeat_valid`), the whole file's length (`source_len`, the C's
 `cdict->dictContentSize`, which the parameters are sized from), and the
-CDict match tables: level 1's `match_compress.DictTable` (`dtlm_full` over
-the content with the short-cache tags, `ZSTD_fillHashTableForCDict`) and level
-3's `dfast_compress.DictTables` (`ZSTD_fillDoubleHashTableForCDict`'s
-long+small tagged pair). `@sizeOf(Dictionary)` is pinned at 947,824 bytes —
-the entropy tables are ~13 KiB and the match tables 128 KiB + 768 KiB — and
-the README's figure says so. The sketch's "about 21 KiB"
-line predated the match-region research and is superseded: the C keeps the
-match table in a `ZSTD_CDict` because a frame that attaches one reuses it;
-this package has one dictionary value, so the table lives there rather than
-in every frame's buffer (the alternative cost every `encode.Buffer` 128 KiB
-and rebuilt the table per frame).
+CDict match tables: level 1's fast `match_compress.DictTable` (`dtlm_full`
+over the content with the short-cache tags, `ZSTD_fillHashTableForCDict`),
+level 2's fast table (up to `1 << 16` entries, the default-row dictionary
+class) and dfast pair (up to `1 << 14` each, the only band where a level-2
+CDict's file size lands in the dfast class), and level 3's
+`dfast_compress.DictTables` (`ZSTD_fillDoubleHashTableForCDict`'s long+small
+tagged pair). `@sizeOf(Dictionary)` is pinned at 1,341,040 bytes (about
+1.3 MiB) — the entropy tables are ~13 KiB and the match tables 128 KiB +
+256 KiB + 128 KiB + 768 KiB — and the README's figure says so. The sketch's
+"about 21 KiB" line predated the match-region research and is superseded: the
+C keeps the match table in a `ZSTD_CDict` because a frame that attaches one
+reuses it; this package has one dictionary value, so the table lives there
+rather than in every frame's buffer (the alternative cost every
+`encode.Buffer` the tables' width and rebuilt them per frame). The table
+views are by-value slices (`DictView`); the storage arrays stay in
+`Dictionary`, so a by-value copy never dangles.
 
 **The decode load (§2.1; DD1-DD12).** The parse reuses the landed readers in
 the C's order: `huff0.readTree` for the literals tree, `fse.readDescription`
@@ -796,17 +851,18 @@ the record of what the divergence was.
   window floor (`ZSTD_adjustCParams_internal`, `zstd_compress.c:1548-1580`),
   which is what keeps sources of at most 512 bytes in the CLI's class
   (`Params.forSource`).
-- **TE8 — level 1's pre-block splitter is not ported (level 3's is).** The C
+- **TE8 — level 1's pre-block splitter (resolved: both are ported).** The C
   v1.5.7's `ZSTD_optimalBlockSize` (`zstd_compress.c:4550-4583`) runs
-  `ZSTD_splitBlock` on full 128-KB blocks once a frame has saved 3 bytes,
-  which at level 1 resolves to `ZSTD_splitBlock_fromBorders` and can cut a
-  block to 32/64/96 KiB (`zstd_preSplit.c:198-226`). The level-1 port splits
-  at exactly `min(128 KiB, 1 << windowLog)`, the C's pre-1.5.7 shape and the
-  survey's 1-MiB observation (8 blocks of 128 KiB); a level-1 frame may
-  therefore carry fewer, larger blocks than the CLI's on split-triggering
-  data. Level 3 resolves to the *other* splitter
-  (`ZSTD_splitBlock_byChunks`, `split_compress.zig`) and that one is ported,
-  so the level-3 byte pin inherits no such hole.
+  `ZSTD_splitBlock` on full 128-KB blocks once a frame has saved 3 bytes;
+  the fast strategy resolves to `ZSTD_splitBlock_fromBorders` (512-byte end
+  and middle histograms, cutting to 32/64/96 KiB, `zstd_preSplit.c:198-226`)
+  and dfast to `ZSTD_splitBlock_byChunks` at level 0. The level-1 port
+  originally split at exactly `min(128 KiB, 1 << windowLog)`, the C's
+  pre-1.5.7 shape; the level-2 slice ports `fromBorders` for the fast
+  strategy, which closes the level-1 and level-2 fast parity holes on
+  split-triggering inputs (the oracle's mixed-binary and RFC 7932 rows).
+  The frozen level-1 fixtures have no block whose end histograms differ, so
+  their bytes are unchanged.
 - **TE9 — the literals heuristics (resolved: the bails are ported).** The
   divergence was that `literals_compress` carried the C's ladder without
   `HUF_compress_internal`'s two early bails — the `largest <= (srcSize >> 7)
