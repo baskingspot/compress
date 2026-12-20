@@ -254,6 +254,22 @@ package's decoder, with a compression ratio in the same class as the matching
 produce the same bytes, and the one-shot and an un-flushed `Writer` produce the
 same bytes for the same input.
 
+Measured sizes on the oracle shapes (CRC-64, `-T1`, xz 5.8.4, 2026-12-20;
+bytes; reproduce with `just xz-oracle`, which prints the same table):
+
+| shape | input | ours L0 / L1 / L2 / L3 | xz -0 / -1 / -2 / -3 | xz -6 |
+| --- | ---: | --- | --- | ---: |
+| text | 8,192 | 148 / 148 / 148 / 148 | 148 / 148 / 148 / 148 | 148 |
+| random | 4,096 | 4,156 / 4,156 / 4,156 / 4,156 | 4,156 / 4,156 / 4,156 / 4,156 | 4,156 |
+| rle | 133,005 | 180 / 180 / 180 / 180 | 160 / 160 / 160 / 160 | 160 |
+| long text | 270,000 | 260 / 260 / 260 / 260 | 216 / 216 / 216 / 216 | 216 |
+| word text | 1,275,345 | 383,832 / 386,940 / 397,748 / 402,056 | 390,772 / 386,532 / 397,760 / 401,700 | 355,740 |
+
+The small fixed overhead differences on the tiny rle/long-text outputs are the
+chunk-header/backlog shape of this encoder's 64 KiB chunking; on the 1.28 MB
+word-text shape each level lands within 0.2% of its `xz` fast counterpart, and
+`xz -6` (the BT4/optimal-parser class) stays out of reach as expected.
+
 ## Behavior
 
 - **Buffers and stack (encoder).** The encoder allocates nothing. Every

@@ -15,6 +15,8 @@ const assert = std.debug.assert;
 const mem = std.mem;
 const testing = std.testing;
 
+const fastmem = @import("fastmem");
+
 const internal = @import("../internal/root.zig");
 const crc32 = internal.crc32;
 const readInt = internal.int.little.readInt;
@@ -29,13 +31,23 @@ pub const Kind = enum {
     /// Map a Check ID (the low nibble of Stream Flags byte 1,
     /// `§2.1.1.2`) to its kind. IDs 0x02, 0x03, 0x05..0x09, 0x0B..0x0F
     /// are Reserved: `UnsupportedCheck`.
-    pub fn fromId(id: u8) error{UnsupportedCheck}!Kind {
-        return switch (id) {
+    pub fn fromId(raw: u8) error{UnsupportedCheck}!Kind {
+        return switch (raw) {
             0x00 => .none,
             0x01 => .crc32,
             0x04 => .crc64,
             0x0a => .sha256,
             else => error.UnsupportedCheck,
+        };
+    }
+
+    /// The Check ID byte for the Stream Flags low nibble (`§2.1.1.2`).
+    pub fn id(self: Kind) u8 {
+        return switch (self) {
+            .none => 0x00,
+            .crc32 => 0x01,
+            .crc64 => 0x04,
+            .sha256 => 0x0a,
         };
     }
 
@@ -75,6 +87,36 @@ pub const State = struct {
             .crc32 => self.crc32 = crc32.crc32(self.crc32, bytes),
             .crc64 => self.crc64 = crc64.crc64(self.crc64, bytes),
             .sha256 => self.sha256.update(bytes),
+        }
+    }
+
+    /// Write the Check field (`§3.4`): little-endian CRC32/CRC64, raw
+    /// SHA-256 digest, or nothing for None. `dest` must hold at least
+    /// `self.kind.size()` bytes.
+    pub fn writeField(self: *const State, dest: []u8) void {
+        assert(dest.len >= self.kind.size());
+        switch (self.kind) {
+            .none => {},
+            .crc32 => {
+                dest[0] = @truncate(self.crc32);
+                dest[1] = @truncate(self.crc32 >> 8);
+                dest[2] = @truncate(self.crc32 >> 16);
+                dest[3] = @truncate(self.crc32 >> 24);
+            },
+            .crc64 => {
+                var value = self.crc64;
+                var i: usize = 0;
+                while (i < 8) : (i += 1) {
+                    dest[i] = @truncate(value);
+                    value >>= 8;
+                }
+            },
+            .sha256 => {
+                var copy = self.sha256;
+                var digest: [32]u8 = undefined;
+                copy.final(&digest);
+                fastmem.copy(u8, dest[0..32], &digest);
+            },
         }
     }
 
@@ -160,6 +202,29 @@ test "check: the empty and hello Check values" {
         0x7e, 0x84, 0x8d, 0xaf, 0xe1, 0x3f, 0xb0, 0x46,
     };
     try testing.expect(st.matches(&hello_sha));
+}
+
+test "check: the ID and written field agree with fromId and matches" {
+    // §2.1.1.2 and §3.4: the encoder's ID and field bytes are the inverse of
+    // the decoder's `fromId` and `matches`.
+    for ([_]Kind{ .none, .crc32, .crc64, .sha256 }) |kind| {
+        try testing.expectEqual(kind, try Kind.fromId(kind.id()));
+        var st: State = .init(kind);
+        st.update("Hello\nWorld!\n");
+        var field: [32]u8 = undefined;
+        st.writeField(&field);
+        try testing.expect(st.matches(field[0..kind.size()]));
+    }
+    // A one-bit change in the written field is caught for every computed
+    // check (None has no bytes).
+    for ([_]Kind{ .crc32, .crc64, .sha256 }) |kind| {
+        var st: State = .init(kind);
+        st.update("Hello\nWorld!\n");
+        var field: [32]u8 = undefined;
+        st.writeField(&field);
+        field[0] ^= 1;
+        try testing.expect(!st.matches(field[0..kind.size()]));
+    }
 }
 
 test "check: incremental updates equal one pass" {

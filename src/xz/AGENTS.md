@@ -200,6 +200,27 @@ and the parent's settled decisions are the source of the choices below.
     this reference. The old-format `.lzma` surface, BCJ/Delta, and a bench
     remain out of scope.
 
+## Encoder ratio measurements
+
+Measured by `just xz-oracle` (the `encode_ratio_report` table) on 2026-12-20
+with xz 5.8.4, CRC-64, `-T1`; sizes are bytes. The oracle also asserts a
+coarse class band (ours <= xz + max(xz / 4, 64) at the matching level).
+
+| shape | input | ours L0 / L1 / L2 / L3 | xz -0 / -1 / -2 / -3 | xz -6 |
+| --- | ---: | --- | --- | ---: |
+| text | 8,192 | 148 / 148 / 148 / 148 | 148 / 148 / 148 / 148 | 148 |
+| random | 4,096 | 4,156 / 4,156 / 4,156 / 4,156 | 4,156 / 4,156 / 4,156 / 4,156 | 4,156 |
+| rle | 133,005 | 180 / 180 / 180 / 180 | 160 / 160 / 160 / 160 | 160 |
+| long text | 270,000 | 260 / 260 / 260 / 260 | 216 / 216 / 216 / 216 | 216 |
+| word text | 1,275,345 | 383,832 / 386,940 / 397,748 / 402,056 | 390,772 / 386,532 / 397,760 / 401,700 | 355,740 |
+
+Exact workspace sizes (`@sizeOf`, pinned in `encode.zig` tests): `Buffer(4096)`
+183,920 bytes; `Buffer(256 KiB)` 1,732,208; `Buffer(1 MiB)` 6,450,800;
+`Buffer(2 MiB)` 12,742,256; `Buffer(4 MiB)` 25,325,168. Only level `@"0"`
+(1,732,208 bytes, under the 2 MiB stack budget) runs in `encode.compress`'s
+stack form; levels 1-3 return `BufferRequired` there. `Buffer(dict_len)` sizes
+its hash head as one bucket per ~4 bytes of `dict_len` (2^10..2^21 buckets).
+
 ## Fixture error map (XZ Utils 5.8.4 `tests/files`)
 
 One-shot `decompress` decodes the first Stream and ignores trailing bytes;
