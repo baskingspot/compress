@@ -431,19 +431,31 @@ gap (1.04-2.39x, worst on the Intel targets).
 
 After declining ZIP, the remaining single-stream gaps Matt called: LZ4 frame
 plus HC, bzip2, xz/lzma, the other zstd encoder levels, and the other brotli
-encoder qualities. Each runs the codec loop and lands with its own research
-note, README API sketch, tests, oracle lane, fuzz targets, and docs.
+encoder qualities. Each landed through the codec loop: a research note under
+`docs/slop/research/`, a README-first API sketch, implementation with golden
+tests and sentinel overrun checks, an oracle lane, fuzz targets, the module
+`AGENTS.md`, and README/guide/CHANGELOG updates.
 
-- LZ4: the frame format (Reader/Writer, one-shot, skippable frames, XXH32
-  checksums, linked blocks) and the HC levels 1-12 over the existing block
-  codec.
-- bzip2: decoder and encoder, levels 1-9, one-shot and streaming.
-- xz/lzma: the .xz container over LZMA2 both directions, caller-owned
-  dictionary buffers, checks; decode-first.
-- zstd: the remaining CLI-scale encoder levels, byte-pinned to the pinned
-  CLI per level that lands; the rest stay `error.Unimplemented`.
-- brotli: the remaining encoder qualities over the q3 seat, byte-pinned
-  where the reference port reaches it.
+- LZ4: frames (Reader/Writer, one-shot, skippable frames, XXH32 checksums,
+  linked blocks) and HC levels 2-12 byte-pinned to liblz4 v1.10.0 on
+  independent blocks (level 1 is the fast class); linked-block HC is
+  interop-only; no legacy frame or dictionary API.
+- bzip2: decoder and encoder levels 1-9, byte-pinned to libbzip2 1.0.8 (the
+  CLI and Python `bz2`); randomized blocks decode; the decode workspace is
+  3,637,440 bytes, the encode buffer 7,518,052 bytes.
+- xz: the `.xz` container over LZMA2, decoder complete and encoder levels 0-3
+  (fast-mode class pin, ratio within about 0.2% of `xz -0`..`-3` on the 1.28
+  MB words shape); all four Checks; levels 4-9 and the legacy `.lzma` format
+  are out of scope.
+- zstd: levels 1-15 byte-pinned to the pinned CLI v1.5.7 file form (fast,
+  dfast, greedy, lazy, lazy2, btlazy2, btopt, btultra, with the post-sequence
+  splitter from level 13); buffers take a comptime level capacity; dictionaries
+  pinned at levels 1-3 and refused with `error.DictionaryUnsupported` at 4+;
+  levels 16-22 (btultra2, `--ultra`, LDM) unimplemented.
+- brotli: qualities 0-11 all byte-pinned to the pinned CLI file form (q0-q1
+  fragment, q2-q3 quick, q4-q9 splitter/context/chain hashers, q10-q11
+  zopfli/H10 optimal parsing); q4+ allocate setup state from
+  `encode.Options.allocator`; the streaming `Writer` is round-trip class.
 
 Acceptance: each workstream's oracle recipe, `just test`, `just check`, and
 `just lint` green on main; README, guide, CHANGELOG, and the module AGENTS
