@@ -1,20 +1,26 @@
 //! The zstd encoder's one-shot: `compress` writes one frame — the frame
 //! header, the block chain, and the XXH64 trailer — into a caller's buffer
-//! (`ZSTD_compress`, the CLI's level-1 class). Nothing is allocated; the
-//! per-block scratch (the match finder's table, the literals buffer, and the
-//! sequence list) is on the stack, and the source itself is the match
-//! history, so no window buffer exists (`decode`'s symmetry).
+//! (`ZSTD_compress`, levels 1, 2, and 3). Nothing is allocated on the codec
+//! path; the per-block scratch (the match finder's tables, the literals
+//! buffer, and the sequence list) lives in the `Buffer(level)` — on the
+//! stack for `compress` (levels whose workspace fits the ~2 MiB budget),
+//! caller-owned for `compressBuffered`, or allocated for the call by
+//! `compressAlloc`. The source itself is the match history, so no window
+//! buffer exists (`decode`'s symmetry).
 //!
 //! The frame declares its exact Frame_Content_Size in the smallest form
 //! (`§3.1.1.1.4`) and always carries the checksum (`§3.1.1`); the window is
-//! the smallest power of two covering the source, from 1 KiB to 512 KiB, so
-//! a source that fits its window is single-segment (`§3.1.1.1.2`).
+//! the smallest power of two covering the source, floor 1 KiB, capped at the
+//! level's default-row window (512 KiB, 1 MiB, or 2 MiB for levels 1, 2, 3),
+//! so a source that fits its window is single-segment (`§3.1.1.1.2`).
 //!
 //! Format: docs/specs/rfc8878-zstd.txt §3.1.1 (the frame), §3.1.1.1
 //! (the frame header), §3.1.1.2 (the block chain).
 
 const std = @import("std");
 const assert = std.debug.assert;
+const mem = std.mem;
+const Allocator = mem.Allocator;
 const DefaultPrng = std.Random.DefaultPrng;
 const testing = std.testing;
 
@@ -39,8 +45,12 @@ const split_compress = @import("split_compress.zig");
 /// The compression levels this encoder implements, named by the CLI scale.
 /// The tag is the level number, so `@backingInt` spells the CLI's value.
 pub const Level = enum(u8) {
-    /// `ZSTD_fast`, byte-identical to `zstd -1`.
+    /// The fast class: `ZSTD_fast`, byte-identical to `zstd -1`.
     @"1" = 1,
+    /// The level-2 class: fast in the default, <= 128-KiB, and <= 16-KiB
+    /// classes (minMatch 4 in the tiny class) and dfast in the <= 256-KiB
+    /// class; byte-identical to `zstd -2` up to the level's 4-MiB job size.
+    @"2" = 2,
     /// `ZSTD_dfast`, byte-identical to `zstd -3` up to the 8 MiB job size.
     @"3" = 3,
 
@@ -69,20 +79,51 @@ pub const Options = struct {
 pub const Error = error{
     /// `target` cannot hold the frame. Its contents are then unspecified.
     BufferTooSmall,
+    /// The level's workspace is too large for `compress`'s stack form: use
+    /// `compressBuffered` or `compressAlloc`. No level implemented today is
+    /// larger than the ~2 MiB stack budget; the name is the refusal the
+    /// levels above it land with.
+    BufferRequired,
+    /// A dictionary was supplied at a level whose dictionary path has not
+    /// landed (levels 4 and up); levels 1-3 support dictionaries. The frame
+    /// is refused rather than silently diverging from `zstd -D`.
+    DictionaryUnsupported,
 };
 
-/// The one-shot's heavy per-block arrays: the literals buffer, the sequence
-/// list, and the match finder's position tables (the long one, and dfast's
-/// small one). Sized by the block layer's worst cases, so no allocation is
-/// needed. `compress` puts one on the stack, about 1.5 MiB in all;
-/// `compressBuffered` takes a pointer to one the caller owns, which keeps
-/// that stack out of the caller's thread.
-pub const Buffer = struct {
-    literals: [block_compress.max_block_size]u8 = undefined,
-    sequences: [block_compress.max_sequences]sequences_compress.Sequence = undefined,
-    long_table: [dfast_compress.long_table_entries_max]u32 = undefined,
-    small_table: [dfast_compress.small_table_entries_max]u32 = undefined,
+/// `compressBuffered`'s error set: the buffer is supplied, so
+/// `BufferRequired` cannot happen.
+pub const BufferedError = error{
+    BufferTooSmall,
+    DictionaryUnsupported,
 };
+
+/// `compressAlloc`'s error set: `BufferedError` plus the buffer allocation.
+pub const AllocError = error{
+    BufferTooSmall,
+    DictionaryUnsupported,
+    OutOfMemory,
+};
+
+/// The one-shot's heavy per-block arrays, sized for a level capacity: the
+/// literals buffer, the sequence list, and the match finder's position
+/// tables for the worst frame any level <= `max_level` can run (dictionary
+/// attach widths included). The capacity is comptime, so a buffer cannot
+/// disagree with the largest level it serves; a runtime `options.level` must
+/// be <= `max_level` (a documented precondition, asserted in debug builds).
+/// `compress` puts one on the stack for levels 1-3 (at most 1.375 MiB);
+/// `compressBuffered` takes a pointer to one the caller owns.
+pub fn Buffer(comptime max_level: Level) type {
+    const capacity = block_compress.tableCapacity(@backingInt(max_level));
+    return struct {
+        literals: [block_compress.max_block_size]u8 = undefined,
+        sequences: [block_compress.max_sequences]sequences_compress.Sequence = undefined,
+        long_table: [capacity.long_entries]u32 = undefined,
+        small_table: [capacity.small_entries]u32 = undefined,
+    };
+}
+
+/// `Buffer(.@"1")`: the default level-1 capacity, about 768 KiB.
+pub const DefaultBuffer = Buffer(.@"1");
 
 /// `ZSTDMT_JOBSIZE_MIN` (`zstdmt_compress.h:33`): a source at or below it
 /// never enters the multithreaded path, so the CLI's file form reads it in
@@ -104,10 +145,11 @@ pub fn maxCompressedLength(source_len: usize) usize {
 /// The frame declares its exact Frame_Content_Size in the smallest form
 /// (`§3.1.1.1.4`) and always carries the XXH64 Content_Checksum
 /// (`§3.1.1`). The window is the smallest power of two covering the source,
-/// from 1 KiB to 512 KiB (`§3.1.1.1.2`); a source of at most 512 KiB fits
-/// its window and is single-segment, and a larger one declares a 512 KiB
-/// window. No dictionary is ever named, and the output is deterministic: the
-/// same source and options produce the same bytes.
+/// floor 1 KiB, capped at the level's default-row window (512 KiB at level
+/// 1, 1 MiB at level 2, 2 MiB at level 3, `§3.1.1.1.2`); a source that fits
+/// its window is single-segment, and a larger one declares the cap. The
+/// output is deterministic: the same source and options produce the same
+/// bytes.
 ///
 /// `target` must be at least `maxCompressedLength(source.len)`; a smaller
 /// one can still work when the source compresses, and otherwise fails with
@@ -115,41 +157,70 @@ pub fn maxCompressedLength(source_len: usize) usize {
 /// first `n` bytes are the frame: an abandoned entropy attempt leaves
 /// scratch bytes past `n`, so do not assume `target[n..]` was untouched.
 /// `target`'s contents are unspecified after a failure. Nothing is allocated.
+///
+/// The stack form keeps the level's `Buffer` on the stack only while it fits
+/// the documented ~2 MiB budget (levels 1-3 today); a level whose workspace
+/// is larger returns `error.BufferRequired` — use `compressBuffered` or
+/// `compressAlloc`. A dictionary at a level whose dictionary path has not
+/// landed returns `error.DictionaryUnsupported`.
 pub fn compress(source: []const u8, target: []u8, options: Options) Error!usize {
     // The convenience form: the heavy per-block arrays ride this frame, so
-    // give encoding threads 1 MiB or more of stack (the README's figure).
+    // give encoding threads 2 MiB or more of stack (the README's figure).
     // `compressBuffered` is the same encoder over a caller-owned `Buffer`.
-    var buffer: Buffer = .{};
-    return compressBuffered(source, target, &buffer, options);
+    return switch (options.level) {
+        .@"1" => compressStack(.@"1", source, target, options),
+        .@"2" => compressStack(.@"2", source, target, options),
+        .@"3" => compressStack(.@"3", source, target, options),
+    };
 }
 
-/// `compress` over a caller-owned `Buffer` instead of the stack: the
-/// literals buffer, the sequence list, and the match finder's table live in
-/// `buffer` (768 KiB), so this form needs only the entropy writers' KiB-scale
-/// scratch of thread stack (about 64 KiB). The frame is
-/// the same, byte for byte; `buffer`'s contents are unspecified after the
-/// call.
-pub fn compressBuffered(
+/// One level's stack-form frame: the `Buffer(max_level)` local and the shared
+/// encoder body. Kept out of line so each level's frame carries only its own
+/// buffer size.
+noinline fn compressStack(
+    comptime max_level: Level,
     source: []const u8,
     target: []u8,
-    buffer: *Buffer,
     options: Options,
 ) Error!usize {
+    var buffer: Buffer(max_level) = .{};
+    return compressBuffered(max_level, source, target, &buffer, options);
+}
+
+/// `compress` over a caller-owned `Buffer(max_level)` instead of the stack:
+/// the literals buffer, the sequence list, and the match finder's tables live
+/// in `buffer`, so this form needs only the entropy writers' KiB-scale
+/// scratch of thread stack (about 64 KiB). The buffer serves any runtime
+/// `options.level <= max_level` (a documented precondition; debug builds
+/// assert it); its table region is sized for the worst tables among levels
+/// <= `max_level`, dictionary-attach widths included. The frame is the same,
+/// byte for byte; `buffer`'s contents are unspecified after the call.
+pub fn compressBuffered(
+    comptime max_level: Level,
+    source: []const u8,
+    target: []u8,
+    buffer: *Buffer(max_level),
+    options: Options,
+) BufferedError!usize {
+    assert(@backingInt(options.level) <= @backingInt(max_level));
     const level: u8 = @backingInt(options.level);
+    if (options.dict != null and level >= 4) return error.DictionaryUnsupported;
     // The dictionary's shape: which scan the frame runs and how its
     // parameters are sized (the C's `ZSTD_shouldAttachDict` switch,
     // `zstd_compress.c:2309-2323`). An empty content attaches nothing and
     // matches nothing, but the frame still names the dictionary and seeds
-    // its entropy state — the C's `cdictLen == 0` carve-out.
+    // its entropy state — the C's `cdictLen == 0` carve-out. The CDict's own
+    // parameters carry the strategy: a level-2 dictionary whose file size
+    // lands in the dfast class runs dfast regardless of the source class.
     var dict: block_compress.Dict = .empty;
     const params: match_compress.Params = if (options.dict) |d| p: {
         if (d.content.len == 0) break :p .forSource(level, source.len);
         const dict_params = d.matchParams(level);
-        if (source.len <= match_compress.attachCutoff(level)) {
+        if (source.len <= match_compress.attachCutoff(dict_params.strategy)) {
             dict = .{
                 .content = d.content,
-                .table = if (level == 1) &d.match else null,
-                .dfast = if (level == 3) &d.match_dfast else null,
+                .table = if (dict_params.strategy == .fast) d.fastView(level) else null,
+                .dfast = if (dict_params.strategy == .dfast) d.dfastView(level) else null,
                 .window_size = 0,
                 .frame_start = 0,
                 .low_limit = d.content.len,
@@ -184,19 +255,23 @@ pub fn compressBuffered(
     // width at reset. The copy path instead starts from the dictionary's own
     // tables, tags stripped (`ZSTD_copyCDictTableIntoCCtx`): their entries are
     // the content's positions, and the scan writes the frame's over them.
+    const long_len: usize = @as(usize, 1) << @intCast(params.hash_log);
+    const small_len: usize = if (params.strategy == .dfast)
+        @as(usize, 1) << @intCast(params.chain_log)
+    else
+        0;
+    assert(long_len <= buffer.long_table.len);
+    assert(small_len <= buffer.small_table.len);
     const tables: block_compress.Tables = .{
-        .long = buffer.long_table[0 .. @as(usize, 1) << @intCast(params.hash_log)],
-        .small = if (level == 3)
-            buffer.small_table[0 .. @as(usize, 1) << @intCast(params.chain_log)]
-        else
-            &.{},
+        .long = buffer.long_table[0..long_len],
+        .small = if (small_len > 0) buffer.small_table[0..small_len] else &.{},
     };
     if (dict.content.len > 0 and dict.table == null and dict.dfast == null) {
         const d = options.dict.?;
-        if (level == 3) {
-            dfast_compress.copyDictTables(tables.long, tables.small, &d.match_dfast);
+        if (params.strategy == .dfast) {
+            dfast_compress.copyDictTables(tables.long, tables.small, d.dfastView(level));
         } else {
-            match_compress.copyDictTable(tables.long, &d.match);
+            match_compress.copyDictTable(tables.long, d.fastView(level));
         }
     } else {
         fastmem.set(u32, tables.long, 0);
@@ -249,7 +324,7 @@ pub fn compressBuffered(
             const chunk_end = @min(offset + chunk_size, source.len);
             while (offset < chunk_end) {
                 const size = split_compress.optimalBlockSize(
-                    level,
+                    params.strategy,
                     source[base..],
                     offset - base,
                     chunk_end - offset,
@@ -288,6 +363,38 @@ pub fn compressBuffered(
     return cursor;
 }
 
+/// Compress `source` into `target` with the level's `Buffer` allocated from
+/// `allocator` for the call and freed before returning. Works for every
+/// implemented level; a failed allocation is `error.OutOfMemory` before any
+/// frame byte is written. The frame is the same the other two forms write,
+/// byte for byte.
+pub fn compressAlloc(
+    allocator: Allocator,
+    source: []const u8,
+    target: []u8,
+    options: Options,
+) AllocError!usize {
+    return switch (options.level) {
+        .@"1" => compressAllocLevel(.@"1", allocator, source, target, options),
+        .@"2" => compressAllocLevel(.@"2", allocator, source, target, options),
+        .@"3" => compressAllocLevel(.@"3", allocator, source, target, options),
+    };
+}
+
+/// One level's `compressAlloc` arm: allocate the level's `Buffer`, run the
+/// buffered encoder, free.
+fn compressAllocLevel(
+    comptime max_level: Level,
+    allocator: Allocator,
+    source: []const u8,
+    target: []u8,
+    options: Options,
+) AllocError!usize {
+    const buffer = try allocator.create(Buffer(max_level));
+    defer allocator.destroy(buffer);
+    return compressBuffered(max_level, source, target, buffer, options);
+}
+
 /// `ZSTD_writeFrameHeader` (`zstd_compress.c:4695-4749`): the Magic_Number,
 /// the descriptor, the Window_Descriptor (only when the frame is not
 /// single-segment), the Dictionary_ID in its smallest 1/2/4-byte form
@@ -298,7 +405,7 @@ fn writeFrameHeader(
     params: match_compress.Params,
     dict: ?*const Dictionary,
     target: []u8,
-) Error!usize {
+) error{BufferTooSmall}!usize {
     if (target.len < frame_header_len_max) return error.BufferTooSmall;
     const window_size: u64 = @as(u64, 1) << params.window_log;
     // `§3.1.1.1.1.2` — "Single_Segment_Flag ... In this case, Window_Size is
@@ -892,6 +999,262 @@ test "the level-3 with-dictionary frames are the CLI's own bytes" {
         try testing.expectEqualSlices(u8, input, plain[0..decoded]);
         try internal.sentinel.expect(plain, decoded);
     }
+}
+
+test "level 2 round-trips through the landed decoder" {
+    // RFC 8878 §3.1.1 — the level-2 class's frames (fast in the default,
+    // <= 128-KiB, and <= 16-KiB classes; dfast in the <= 256-KiB class)
+    // decode to the source, byte for byte, with the sentinel check.
+    var source: [600 * 1024]u8 = undefined;
+    const sizes = [_]usize{
+        0,      1,      6,      7,      8,      31,     32,     100,
+        255,    256,    1024,   4096,   16384,  16385,  32768,  65536,
+        131072, 131073, 200000, 262144, 262145, 300000, 524288, 600 * 1024,
+    };
+    for ([_]golden.Shape{ .text, .rle, .random, .skewlit }) |shape| {
+        for (sizes) |size| {
+            golden.fillShape(shape, source[0..size]);
+            const frame_buffer = try testing.allocator.alloc(
+                u8,
+                maxCompressedLength(size),
+            );
+            defer testing.allocator.free(frame_buffer);
+            const written = try compress(source[0..size], frame_buffer, .{
+                .level = .@"2",
+            });
+            const plain = try testing.allocator.alloc(u8, size);
+            defer testing.allocator.free(plain);
+            internal.sentinel.fill(plain);
+            const decoded = try decode.decompress(frame_buffer[0..written], plain, null);
+            try testing.expectEqual(size, decoded);
+            try testing.expectEqualSlices(u8, source[0..size], plain[0..decoded]);
+            try internal.sentinel.expect(plain, decoded);
+        }
+    }
+    for ([_]golden.Shape{ .html, .mixed, .words, .zeros }) |shape| {
+        for ([_]usize{ 100, 4096, 65536, 131072, 300000 }) |size| {
+            golden.fillShape(shape, source[0..size]);
+            const frame_buffer = try testing.allocator.alloc(
+                u8,
+                maxCompressedLength(size),
+            );
+            defer testing.allocator.free(frame_buffer);
+            const written = try compress(source[0..size], frame_buffer, .{
+                .level = .@"2",
+            });
+            const plain = try testing.allocator.alloc(u8, size);
+            defer testing.allocator.free(plain);
+            internal.sentinel.fill(plain);
+            const decoded = try decode.decompress(frame_buffer[0..written], plain, null);
+            try testing.expectEqual(size, decoded);
+            try testing.expectEqualSlices(u8, source[0..size], plain[0..decoded]);
+            try internal.sentinel.expect(plain, decoded);
+        }
+    }
+}
+
+test "our level-2 frame is the CLI's own bytes" {
+    // RFC 8878 §3.1 — the whole emission at level 2 for one anchor per size
+    // class and finder strategy: the CLI v1.5.7's `zstd -2` file-form frame
+    // byte for byte (`golden.zig`'s `encode2_*` group). Each CLI frame
+    // decodes back through our decoder to the input.
+    var source: [300 * 1024]u8 = undefined;
+    const cases = [_]struct {
+        name: []const u8,
+        shape: golden.Shape,
+        size: usize,
+        expected: []const u8,
+    }{
+        .{ .name = "text-100", .shape = .text, .size = 100, .expected = &golden.encode2_text_100 },
+        .{
+            .name = "text-32768",
+            .shape = .text,
+            .size = 32768,
+            .expected = &golden.encode2_text_32768,
+        },
+        .{
+            .name = "html-65536",
+            .shape = .html,
+            .size = 65536,
+            .expected = &golden.encode2_html_65536,
+        },
+        .{
+            .name = "words-4096",
+            .shape = .words,
+            .size = 4096,
+            .expected = &golden.encode2_words_4096,
+        },
+        .{
+            .name = "rle-133005",
+            .shape = .rle,
+            .size = 133005,
+            .expected = &golden.encode2_rle_133005,
+        },
+        .{
+            .name = "text-265000",
+            .shape = .text,
+            .size = 265000,
+            .expected = &golden.encode2_text_265000,
+        },
+    };
+    for (cases) |case| {
+        const input = source[0..case.size];
+        golden.fillShape(case.shape, input);
+        const target = try testing.allocator.alloc(u8, maxCompressedLength(input.len));
+        defer testing.allocator.free(target);
+        const written = try compress(input, target, .{ .level = .@"2" });
+        try testing.expectEqual(case.expected.len, written);
+        try testing.expectEqualSlices(u8, case.expected, target[0..written]);
+        const plain = try testing.allocator.alloc(u8, input.len);
+        defer testing.allocator.free(plain);
+        internal.sentinel.fill(plain);
+        const decoded = try decode.decompress(case.expected, plain, null);
+        try testing.expectEqual(input.len, decoded);
+        try testing.expectEqualSlices(u8, input, plain[0..decoded]);
+        try internal.sentinel.expect(plain, decoded);
+    }
+}
+
+test "compress round-trips at level 2 with a dictionary, both match-region shapes" {
+    // RFC 8878 §5 — the level-2 dictionary path: any source at or below the
+    // fast class's 8-KiB attach cutoff attaches the CDict, and a larger one
+    // copies its table into the frame. The trained dictionary's file length
+    // lands in the <= 16-KiB class, so the CDict's strategy is fast even
+    // when the source itself sits in the dfast size class (133005 bytes).
+    const trained = try Dictionary.parse(golden.dict_trained);
+    const raw = Dictionary.initRaw(golden.dict_trained[115..]);
+    var source: [300 * 1024]u8 = undefined;
+    const sizes = [_]usize{
+        0,     1,     31,    100,    1024,   4096,   8192, 8193,
+        16384, 16385, 65536, 133005, 200000, 264000,
+    };
+    for ([_]golden.Shape{ .text, .rle, .random, .skewlit }) |shape| {
+        for (sizes) |size| {
+            golden.fillShape(shape, source[0..size]);
+            const frame_buffer = try testing.allocator.alloc(
+                u8,
+                maxCompressedLength(size),
+            );
+            defer testing.allocator.free(frame_buffer);
+            const written = try compress(source[0..size], frame_buffer, .{
+                .level = .@"2",
+                .dict = &trained,
+            });
+            const plain = try testing.allocator.alloc(u8, size);
+            defer testing.allocator.free(plain);
+            internal.sentinel.fill(plain);
+            const decoded = try decode.decompress(frame_buffer[0..written], plain, &trained);
+            try testing.expectEqual(size, decoded);
+            try testing.expectEqualSlices(u8, source[0..size], plain[0..decoded]);
+            try internal.sentinel.expect(plain, decoded);
+        }
+    }
+    // A raw dictionary: content only, no entropy tables, the default
+    // repcodes, no ID.
+    for ([_]usize{ 0, 100, 8192, 8193, 200000 }) |size| {
+        golden.fillShape(.text, source[0..size]);
+        const frame_buffer = try testing.allocator.alloc(u8, maxCompressedLength(size));
+        defer testing.allocator.free(frame_buffer);
+        const written = try compress(source[0..size], frame_buffer, .{
+            .level = .@"2",
+            .dict = &raw,
+        });
+        const plain = try testing.allocator.alloc(u8, size);
+        defer testing.allocator.free(plain);
+        internal.sentinel.fill(plain);
+        const decoded = try decode.decompress(frame_buffer[0..written], plain, &raw);
+        try testing.expectEqual(size, decoded);
+        try testing.expectEqualSlices(u8, source[0..size], plain[0..decoded]);
+        try internal.sentinel.expect(plain, decoded);
+    }
+}
+
+test "the level-2 with-dictionary frames are the CLI's own bytes" {
+    // RFC 8878 §3.1 + §5 — our level-2 frames over `dict_trained` reproduce
+    // the CLI v1.5.7's `zstd -D dict-trained.bin -2` bytes exactly: the
+    // 8-KiB attach/copy switch at 100 and 8193 bytes, and the 133005-byte
+    // source whose dfast size class still runs the CDict's fast strategy.
+    const trained = try Dictionary.parse(golden.dict_trained);
+    var source: [300 * 1024]u8 = undefined;
+    const cases = [_]struct {
+        shape: golden.Shape,
+        size: usize,
+        expected: []const u8,
+    }{
+        .{ .shape = .text, .size = 100, .expected = &golden.dict2_encode_text_100 },
+        .{ .shape = .text, .size = 8193, .expected = &golden.dict2_encode_text_8193 },
+        .{
+            .shape = .text,
+            .size = 133005,
+            .expected = &golden.dict2_encode_text_133005,
+        },
+    };
+    for (cases) |case| {
+        const input = source[0..case.size];
+        golden.fillShape(case.shape, input);
+        const target = try testing.allocator.alloc(u8, maxCompressedLength(input.len));
+        defer testing.allocator.free(target);
+        const written = try compress(input, target, .{ .level = .@"2", .dict = &trained });
+        try testing.expectEqual(case.expected.len, written);
+        try testing.expectEqualSlices(u8, case.expected, target[0..written]);
+        const plain = try testing.allocator.alloc(u8, input.len);
+        defer testing.allocator.free(plain);
+        internal.sentinel.fill(plain);
+        const decoded = try decode.decompress(case.expected, plain, &trained);
+        try testing.expectEqual(input.len, decoded);
+        try testing.expectEqualSlices(u8, input, plain[0..decoded]);
+        try internal.sentinel.expect(plain, decoded);
+    }
+}
+
+test "compressBuffered and compressAlloc write the same frames, and the buffers are level-sized" {
+    // The three one-shot forms are the same encoder: the stack form, the
+    // caller-owned Buffer(max_level), and the allocator pump produce the same
+    // bytes for every level the buffer capacity serves. The buffers are
+    // sized for the worst tables among levels <= max_level.
+    const gpa = testing.allocator;
+    var source: [270 * 1024]u8 = undefined;
+    golden.fillShape(.text, &source);
+    const input = source[0..270_000];
+    const expected = try gpa.alloc(u8, maxCompressedLength(input.len));
+    defer gpa.free(expected);
+    inline for (.{ .@"1", .@"2", .@"3" }) |level| {
+        const expected_len = try compress(input, expected, .{ .level = level });
+        const buffer = try gpa.create(Buffer(level));
+        defer gpa.destroy(buffer);
+        const buffered = try gpa.alloc(u8, expected.len);
+        defer gpa.free(buffered);
+        const buffered_len = try compressBuffered(
+            level,
+            input,
+            buffered,
+            buffer,
+            .{ .level = level },
+        );
+        try testing.expectEqual(expected_len, buffered_len);
+        try testing.expectEqualSlices(u8, expected[0..expected_len], buffered[0..buffered_len]);
+        const allocated = try gpa.alloc(u8, expected.len);
+        defer gpa.free(allocated);
+        const allocated_len = try compressAlloc(gpa, input, allocated, .{ .level = level });
+        try testing.expectEqual(expected_len, allocated_len);
+        try testing.expectEqualSlices(
+            u8,
+            expected[0..expected_len],
+            allocated[0..allocated_len],
+        );
+    }
+    try testing.expectEqual(@as(usize, 786_436), @sizeOf(Buffer(.@"1")));
+    try testing.expectEqual(@as(usize, 983_044), @sizeOf(Buffer(.@"2")));
+    try testing.expectEqual(@as(usize, 1_441_796), @sizeOf(Buffer(.@"3")));
+    try testing.expectEqual(@as(usize, 786_436), @sizeOf(DefaultBuffer));
+    // The unimplemented levels are not representable; the named forward
+    // refusals exist in the public error set.
+    try testing.expectEqual(@as(?Level, null), Level.fromInt(4));
+    try testing.expectEqual(@as(?Level, null), Level.fromInt(19));
+    const refusal: Error = error.BufferRequired;
+    try testing.expectEqual(error.BufferRequired, refusal);
+    try testing.expectEqual(error.DictionaryUnsupported, @as(Error, error.DictionaryUnsupported));
+    try testing.expectEqual(error.OutOfMemory, @as(AllocError, error.OutOfMemory));
 }
 
 test "compress is deterministic" {

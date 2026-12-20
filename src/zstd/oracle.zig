@@ -16,9 +16,11 @@
 //!
 //! `encode-oneshot` writes `zstd.encode.compress`'s frame (the exact
 //! Frame_Content_Size header); `encode-stream` writes
-//! `zstd.Writer.streamAll`'s frame (the FCS-unknown header the CLI writes
-//! over a pipe). The optional `level` is the CLI's scale (1 by default); a
-//! level-3 `encode-stream` takes the class's window (21). `decode` writes the
+//! `zstd.Writer.streamAllAlloc`'s frame (the FCS-unknown header the CLI
+//! writes over a pipe, at the level's default window). The optional `level`
+//! is the CLI's scale (1 by default; levels 1, 2, and 3 are implemented); a
+//! level-2 or level-3 `encode-stream` takes the class's window (20 or 21).
+//! `decode` writes the
 //! decoded bytes of one frame, capped at `cap-bytes`; `decode-dict` is the
 //! same with a formatted dictionary (`§5`) parsed from the third file,
 //! `decode-raw` with format-free content handed to `Dictionary.initRaw`.
@@ -27,6 +29,7 @@
 const std = @import("std");
 const print = std.debug.print;
 const Io = std.Io;
+const Allocator = std.mem.Allocator;
 
 const zstd = @import("compress").zstd;
 
@@ -76,19 +79,17 @@ pub fn main(init: std.process.Init) !u8 {
             arena,
             .limited(max_input_len),
         );
-        const dict = if (std.mem.eql(u8, args[1], "encode-raw-dict"))
-            zstd.Dictionary.initRaw(dict_source)
-        else
-            zstd.Dictionary.parse(dict_source) catch |err| {
-                print("zstd-oracle: dictionary parse: {s}\n", .{@errorName(err)});
-                return 1;
-            };
+        const dict = loadDictionary(
+            arena,
+            dict_source,
+            std.mem.eql(u8, args[1], "encode-raw-dict"),
+        ) catch return 1;
         const source = try file_reader.interface.allocRemaining(arena, .limited(max_input_len));
         if (!std.mem.eql(u8, args[1], "encode-stream-dict")) {
             const target = try arena.alloc(u8, zstd.encode.maxCompressedLength(source.len));
             const frame_len = zstd.encode.compress(source, target, .{
                 .level = level,
-                .dict = &dict,
+                .dict = dict,
             }) catch |err| {
                 print("zstd-oracle: {s}\n", .{@errorName(err)});
                 return 1;
@@ -96,15 +97,11 @@ pub fn main(init: std.process.Init) !u8 {
             try stdout_writer.interface.writeAll(target[0..frame_len]);
             return 0;
         }
-        const buffer = try arena.create(zstd.Writer.DefaultBuffer);
         var in: Io.Reader = .fixed(source);
-        _ = zstd.Writer.streamAll(
-            zstd.Writer.default_window_log,
-            &in,
-            &stdout_writer.interface,
-            buffer,
-            .{ .dict = &dict },
-        ) catch |err| {
+        _ = zstd.Writer.streamAllAlloc(arena, &in, &stdout_writer.interface, .{
+            .level = level,
+            .dict = dict,
+        }) catch |err| {
             print("zstd-oracle: {s}\n", .{@errorName(err)});
             return 1;
         };
@@ -136,35 +133,13 @@ pub fn main(init: std.process.Init) !u8 {
         }
         const level = if (args.len == 4) try parseLevel(args[3]) else .@"1";
         const source = try file_reader.interface.allocRemaining(arena, .limited(max_input_len));
-        const options: zstd.encode.Options = .{ .level = level };
         var in: Io.Reader = .fixed(source);
-        if (level == .@"3") {
-            const buffer = try arena.create(
-                zstd.Writer.Buffer(zstd.Writer.level3_default_window_log),
-            );
-            _ = zstd.Writer.streamAll(
-                zstd.Writer.level3_default_window_log,
-                &in,
-                &stdout_writer.interface,
-                buffer,
-                options,
-            ) catch |err| {
-                print("zstd-oracle: {s}\n", .{@errorName(err)});
-                return 1;
-            };
-        } else {
-            const buffer = try arena.create(zstd.Writer.DefaultBuffer);
-            _ = zstd.Writer.streamAll(
-                zstd.Writer.default_window_log,
-                &in,
-                &stdout_writer.interface,
-                buffer,
-                options,
-            ) catch |err| {
-                print("zstd-oracle: {s}\n", .{@errorName(err)});
-                return 1;
-            };
-        }
+        _ = zstd.Writer.streamAllAlloc(arena, &in, &stdout_writer.interface, .{
+            .level = level,
+        }) catch |err| {
+            print("zstd-oracle: {s}\n", .{@errorName(err)});
+            return 1;
+        };
         return 0;
     }
 
@@ -189,7 +164,7 @@ pub fn main(init: std.process.Init) !u8 {
         // The dictionary's bytes are read whole into the arena and parsed
         // once; the parse error vocabulary is the codec's own. `decode-raw`
         // takes format-free content instead (`initRaw`), which never fails.
-        var dict: ?zstd.Dictionary = null;
+        var dict: ?*const zstd.Dictionary = null;
         if (with_dict) {
             const dict_file = try Io.Dir.cwd().openFile(io, args[4], .{
                 .allow_directory = false,
@@ -201,20 +176,18 @@ pub fn main(init: std.process.Init) !u8 {
                 arena,
                 .limited(max_input_len),
             );
-            dict = if (std.mem.eql(u8, args[1], "decode-raw"))
-                zstd.Dictionary.initRaw(dict_source)
-            else
-                zstd.Dictionary.parse(dict_source) catch |err| {
-                    print("zstd-oracle: dictionary parse: {s}\n", .{@errorName(err)});
-                    return 1;
-                };
+            dict = loadDictionary(
+                arena,
+                dict_source,
+                std.mem.eql(u8, args[1], "decode-raw"),
+            ) catch return 1;
         }
         const source = try file_reader.interface.allocRemaining(arena, .limited(max_frame_len));
         const target = try arena.alloc(u8, cap);
         const decoded_len = zstd.decode.decompress(
             source,
             target,
-            if (dict) |*d| d else null,
+            dict,
         ) catch |err| {
             print("zstd-oracle: {s}\n", .{@errorName(err)});
             return 1;
@@ -227,14 +200,37 @@ pub fn main(init: std.process.Init) !u8 {
     return 1;
 }
 
-/// Parse a CLI-scale level argument (1-19; `encode` gates the unimplemented ones).
+/// `loadDictionary`: the dictionary lives in the arena and only its pointer
+/// travels back; a `Dictionary` is over a megabyte, and keeping the value in
+/// `main`'s frame alongside the parse's return slot would overflow an 8 MiB
+/// thread stack in debug builds. `raw` takes `Dictionary.initRaw` instead of
+/// the formatted parse.
+fn loadDictionary(
+    arena: Allocator,
+    source: []const u8,
+    raw: bool,
+) !*const zstd.Dictionary {
+    const storage = try arena.create(zstd.Dictionary);
+    if (raw) {
+        storage.* = zstd.Dictionary.initRaw(source);
+    } else {
+        storage.* = zstd.Dictionary.parse(source) catch |err| {
+            print("zstd-oracle: dictionary parse: {s}\n", .{@errorName(err)});
+            return error.DictionaryParse;
+        };
+    }
+    return storage;
+}
+
+/// Parse a CLI-scale level argument (the implemented levels 1-3;
+/// `Level.fromInt` refuses every other number).
 fn parseLevel(text: []const u8) !zstd.encode.Level {
     const number = std.fmt.parseInt(u8, text, 10) catch {
-        print("zstd-oracle: level must be 1 or 3, got '{s}'\n", .{text});
+        print("zstd-oracle: level must be 1, 2, or 3, got '{s}'\n", .{text});
         return error.BadLevel;
     };
     return zstd.encode.Level.fromInt(number) orelse {
-        print("zstd-oracle: level must be 1 or 3, got {d}\n", .{number});
+        print("zstd-oracle: level must be 1, 2, or 3, got {d}\n", .{number});
         return error.BadLevel;
     };
 }

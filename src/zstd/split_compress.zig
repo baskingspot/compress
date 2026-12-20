@@ -1,16 +1,14 @@
 //! The zstd encoder's pre-block splitter — the C's `ZSTD_optimalBlockSize`
-//! (`zstd_compress.c:4550-4583`) over `ZSTD_splitBlock`'s chunk fingerprint
+//! (`zstd_compress.c:4550-4583`) over `ZSTD_splitBlock`'s two strategies
 //! (`zstd_preSplit.c`). Once a frame has saved at least 3 bytes net, a full
-//! 128-KiB block is offered to the splitter, which cuts it at the first 8-KiB
-//! chunk boundary whose byte fingerprint is too different from the block's
-//! past — the `ZSTD_splitBlock_byChunks` family. The splitter's level comes
-//! from the strategy: `splitLevels[ZSTD_fast] = 0` selects
-//! `ZSTD_splitBlock_fromBorders`, and `splitLevels[ZSTD_dfast] = 1` selects
-//! `ZSTD_splitBlock_byChunks` at level 0 (the 43-byte sampling rate at
-//! `hashLog` 8). Only the dfast level is ported: the level-1 class's border
-//! splitter is the encoder's documented TE8 difference, and its absence is
-//! what makes the level-1 class's frames the CLI's on every row the oracle
-//! pins.
+//! 128-KiB block is offered to the splitter: the fast strategy resolves
+//! `splitLevels[ZSTD_fast] = 0` -> `ZSTD_splitBlock_fromBorders` (512-byte
+//! end and middle histograms), and dfast resolves `splitLevels[ZSTD_dfast] =
+//! 1` -> `ZSTD_splitBlock_byChunks` at level 0 (the 43-byte sampling rate at
+//! `hashLog` 8, cutting at the first 8-KiB chunk boundary whose byte
+//! fingerprint is too different from the block's past). Both strategies are
+//! ported; the level-2 slice added the border splitter, which the fast rows
+//! of levels 1 and 2 share.
 //!
 //! The splitter changes block *boundaries* only; every byte still goes
 //! through the same ladder, so a split block is just a shorter block and the
@@ -27,6 +25,8 @@ const assert = std.debug.assert;
 const testing = std.testing;
 
 const fastmem = @import("fastmem");
+
+const common = @import("common.zig");
 
 /// `CHUNKSIZE` (`zstd_preSplit.c:153`): the splitter's granularity. Every
 /// candidate boundary is a multiple of this.
@@ -135,20 +135,58 @@ pub fn splitBlockByChunks(block: []const u8) usize {
     return block.len;
 }
 
+/// `SEGMENT_SIZE` (`zstd_preSplit.c:194`): the border splitter's histogram
+/// window at each end of the block (and around its middle).
+const segment_size: usize = 512;
+
+/// Add every byte of `src` to the fingerprint's histogram (`HIST_add`,
+/// `zstd_preSplit.c:195-196` sets `nbEvents` to the segment size, not a
+/// sample count). `src.len` is `segment_size`.
+fn countBytes(fingerprint: *Fingerprint, src: []const u8) void {
+    assert(src.len == segment_size);
+    for (src) |byte| fingerprint.events[byte] += 1;
+    fingerprint.nb_events = src.len;
+}
+
+/// `ZSTD_splitBlock_fromBorders` (`zstd_preSplit.c:194-226`), the fast
+/// strategy's splitter: compare the 512-byte histograms at the block's two
+/// ends; if they differ by the threshold, locate the middle 512-byte
+/// histogram against both ends and pick 64 KiB (a tie within a third of the
+/// segment pair's square), 32 KiB (closer to the end), or 96 KiB (closer to
+/// the beginning).
+pub fn splitBlockFromBorders(block: []const u8) usize {
+    assert(block.len == 128 * 1024);
+    var past: Fingerprint = .{};
+    var new: Fingerprint = .{};
+    countBytes(&past, block[0..segment_size]);
+    countBytes(&new, block[block.len - segment_size ..][0..segment_size]);
+    if (!compareFingerprints(&past, &new, 0)) return block.len;
+    var middle: Fingerprint = .{};
+    const middle_start = block.len / 2 - segment_size / 2;
+    countBytes(&middle, block[middle_start..][0..segment_size]);
+    const dist_from_begin = fpDistance(&past, &middle);
+    const dist_from_end = fpDistance(&new, &middle);
+    const min_distance: u64 = segment_size * segment_size / 3;
+    const difference = @as(i64, @intCast(dist_from_begin)) -
+        @as(i64, @intCast(dist_from_end));
+    const abs_difference: u64 = @intCast(if (difference < 0) -difference else difference);
+    if (abs_difference < min_distance) return 64 * 1024;
+    return if (dist_from_begin > dist_from_end) 32 * 1024 else 96 * 1024;
+}
+
 /// `ZSTD_optimalBlockSize` (`zstd_compress.c:4550-4583`): the block size to
 /// emit for a chunk of `remaining` bytes at `source[chunk_start..]`, given
 /// the frame's running `savings` (`consumed - produced`, the header
-/// included). The pre-splitter's own level resolves through
-/// `splitLevels[strategy]`: dfast (1) runs the chunk splitter, and level 1
-/// (fast, 0) runs the border splitter — which this port does not carry, the
-/// documented TE8 difference — so a level-1 frame keeps its full blocks.
+/// included). The pre-splitter resolves through `splitLevels[strategy]`:
+/// fast runs `fromBorders`, dfast runs `byChunks` at level 0; the greedy and
+/// lazy strategies' `byChunks` levels arrive with those levels.
 ///
 /// `block_size_max` is the frame's block size, `min(128 KiB, 1 << window_log)`;
 /// the splitter only ever sees full 128-KiB blocks (`srcSize < 128 KB ||
 /// blockSizeMax < 128 KB` returns the plain size) and only once the frame has
 /// saved at least 3 bytes net.
 pub fn optimalBlockSize(
-    level: u8,
+    strategy: common.Strategy,
     source: []const u8,
     chunk_start: usize,
     remaining: usize,
@@ -161,9 +199,9 @@ pub fn optimalBlockSize(
     // allow pre-splitting. Note: as a consequence, the first full block is
     // not split."
     if (savings < 3) return full;
-    return switch (level) {
-        3 => splitBlockByChunks(source[chunk_start..][0..full]),
-        else => full,
+    return switch (strategy) {
+        .fast => splitBlockFromBorders(source[chunk_start..][0..full]),
+        .dfast => splitBlockByChunks(source[chunk_start..][0..full]),
     };
 }
 
@@ -200,6 +238,29 @@ test "the chunk splitter cuts at an 8-KiB boundary, or not at all" {
     try testing.expectEqual(@as(usize, 64 * 1024), splitBlockByChunks(&block));
 }
 
+test "the border splitter picks 32, 64, or 96 KiB, or no split" {
+    // `zstd_preSplit.c:194-226` — the fast strategy's splitter compares the
+    // block's 512-byte end histograms, then places the middle 512 bytes.
+    var block: [128 * 1024]u8 = undefined;
+    // One byte value throughout: one histogram, no split.
+    fastmem.set(u8, &block, 0x41);
+    try testing.expectEqual(block.len, splitBlockFromBorders(&block));
+    // Two halves of different values: the middle sits at the boundary, both
+    // distances equal, so it splits in the middle.
+    fastmem.set(u8, block[0 .. 64 * 1024], 0x41);
+    fastmem.set(u8, block[64 * 1024 ..], 0x42);
+    try testing.expectEqual(@as(usize, 64 * 1024), splitBlockFromBorders(&block));
+    // The body matches the end: the middle is far from the beginning and
+    // close to the end, so the cut is early.
+    fastmem.set(u8, &block, 0x42);
+    fastmem.set(u8, block[0..512], 0x41);
+    try testing.expectEqual(@as(usize, 32 * 1024), splitBlockFromBorders(&block));
+    // The body matches the beginning: the cut is late.
+    fastmem.set(u8, &block, 0x41);
+    fastmem.set(u8, block[block.len - 512 ..], 0x42);
+    try testing.expectEqual(@as(usize, 96 * 1024), splitBlockFromBorders(&block));
+}
+
 test "the optimal block size obeys the savings and size gates" {
     var block: [128 * 1024]u8 = undefined;
     fastmem.set(u8, block[0 .. 64 * 1024], 0x5a);
@@ -208,25 +269,28 @@ test "the optimal block size obeys the savings and size gates" {
     // A partial chunk, or a small block size, never reaches the splitter.
     try testing.expectEqual(
         @as(usize, 1024),
-        optimalBlockSize(3, &block, 0, 1024, 128 * 1024, 1000),
+        optimalBlockSize(.dfast, &block, 0, 1024, 128 * 1024, 1000),
     );
     try testing.expectEqual(
         @as(usize, 64 * 1024),
-        optimalBlockSize(3, &block, 0, 128 * 1024, 64 * 1024, 1000),
+        optimalBlockSize(.dfast, &block, 0, 128 * 1024, 64 * 1024, 1000),
     );
     // No verified savings: the full block, whatever the content.
     try testing.expectEqual(
         @as(usize, 128 * 1024),
-        optimalBlockSize(3, &block, 0, 128 * 1024, 128 * 1024, 2),
+        optimalBlockSize(.dfast, &block, 0, 128 * 1024, 128 * 1024, 2),
     );
-    // Level 1 keeps its full blocks (the TE8 difference).
     try testing.expectEqual(
         @as(usize, 128 * 1024),
-        optimalBlockSize(1, &block, 0, 128 * 1024, 128 * 1024, 1000),
+        optimalBlockSize(.fast, &block, 0, 128 * 1024, 128 * 1024, 2),
     );
-    // Level 3 with savings: the splitter decides.
+    // Each strategy dispatches to its own splitter once savings allow it.
     try testing.expectEqual(
         splitBlockByChunks(&block),
-        optimalBlockSize(3, &block, 0, 128 * 1024, 128 * 1024, 1000),
+        optimalBlockSize(.dfast, &block, 0, 128 * 1024, 128 * 1024, 1000),
+    );
+    try testing.expectEqual(
+        splitBlockFromBorders(&block),
+        optimalBlockSize(.fast, &block, 0, 128 * 1024, 128 * 1024, 1000),
     );
 }

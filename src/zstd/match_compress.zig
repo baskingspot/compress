@@ -79,12 +79,19 @@ const step_size: usize = 2;
 /// the first repeat code, the only repcode this finder emits.
 const repcode1_off_base: u32 = 1;
 
+/// The finder's strategy (`ZSTD_fast` or `ZSTD_dfast`), shared through
+/// `common.zig` with the splitter and the sequences heuristic.
+pub const Strategy = common.Strategy;
+
 /// The finder's parameters, from the block layer's size ladder.
 pub const Params = struct {
-    /// The compression level that selected the scan: 1 is the `ZSTD_fast`
-    /// class, 3 the `ZSTD_dfast` one. The block layer dispatches on it;
-    /// levels 2 and 4-19 never reach a frame (the option gates them).
+    /// The compression level that selected the scan: 1 is the level-1 class,
+    /// 2 the level-2 crossover, 3 the level-3 class. The block layer
+    /// dispatches on `strategy`; `level` stays for diagnostics and the
+    /// window-class lookup.
     level: u8,
+    /// The scan the frame runs (`ZSTD_fast` or `ZSTD_dfast`).
+    strategy: Strategy,
     /// The frame's Window_Log (`§3.1.1.1.2`): the finder's reach.
     window_log: u6,
     /// The long table's width: `min(hashLog, windowLog + 1)`
@@ -103,6 +110,7 @@ pub const Params = struct {
     pub fn init(window_log: u6, hash_log: u6, mls: u3) Params {
         return .{
             .level = 1,
+            .strategy = .fast,
             .window_log = window_log,
             .hash_log = hash_log,
             .chain_log = 0,
@@ -129,6 +137,7 @@ pub const Params = struct {
         const shrunk_window_log = @min(row.window_log, source_log);
         return .{
             .level = level,
+            .strategy = row.strategy,
             .window_log = @max(shrunk_window_log, 10),
             .hash_log = @min(row.hash_log, shrunk_window_log + 1),
             .chain_log = @min(row.chain_log, shrunk_window_log),
@@ -138,40 +147,53 @@ pub const Params = struct {
 };
 
 /// One level's row of `clevels.h`'s four size-class tables: the columns the
-/// finder reads (W, C, H, L — window, chain, hash, minMatch).
+/// finder reads (W, C, H, L — window, chain, hash, minMatch) and the
+/// strategy that picks the scan.
 const Row = struct {
     window_log: u6,
     chain_log: u6,
     hash_log: u6,
     mls: u3,
+    strategy: Strategy,
 };
 
 /// `ZSTD_defaultCParameters[tableID][level]` (`clevels.h`): the row for a
 /// size class. The class is `(rSize <= 256 KB) + (rSize <= 128 KB) +
 /// (rSize <= 16 KB)` (`ZSTD_getCParams_internal`, `zstd_compress.c:7759`).
-/// Only levels 1 (`ZSTD_fast`) and 3 (`ZSTD_dfast`) have a scan here; the
-/// option gate rejects every other level before a frame starts.
+/// The landed levels are 1-3; the option gate rejects every other level
+/// before a frame starts.
 fn classRow(level: u8, size: usize) Row {
     const big = size > 256 * 1024;
     const medium = size > 128 * 1024;
     const small = size > 16 * 1024;
     return switch (level) {
         1 => if (big)
-            .{ .window_log = 19, .chain_log = 13, .hash_log = 14, .mls = 7 }
+            .{ .window_log = 19, .chain_log = 13, .hash_log = 14, .mls = 7, .strategy = .fast }
         else if (medium)
-            .{ .window_log = 18, .chain_log = 13, .hash_log = 14, .mls = 6 }
+            .{ .window_log = 18, .chain_log = 13, .hash_log = 14, .mls = 6, .strategy = .fast }
         else if (small)
-            .{ .window_log = 17, .chain_log = 12, .hash_log = 13, .mls = 6 }
+            .{ .window_log = 17, .chain_log = 12, .hash_log = 13, .mls = 6, .strategy = .fast }
         else
-            .{ .window_log = 14, .chain_log = 14, .hash_log = 15, .mls = 5 },
+            .{ .window_log = 14, .chain_log = 14, .hash_log = 15, .mls = 5, .strategy = .fast },
+        // Level 2: fast in the default, <= 128-KiB, and <= 16-KiB classes
+        // (minMatch 4 in the tiny one), dfast in the <= 256-KiB class
+        // (`clevels.h:56,82,108`).
+        2 => if (big)
+            .{ .window_log = 20, .chain_log = 15, .hash_log = 16, .mls = 6, .strategy = .fast }
+        else if (medium)
+            .{ .window_log = 18, .chain_log = 14, .hash_log = 14, .mls = 5, .strategy = .dfast }
+        else if (small)
+            .{ .window_log = 17, .chain_log = 13, .hash_log = 15, .mls = 5, .strategy = .fast }
+        else
+            .{ .window_log = 14, .chain_log = 14, .hash_log = 15, .mls = 4, .strategy = .fast },
         3 => if (big)
-            .{ .window_log = 21, .chain_log = 16, .hash_log = 17, .mls = 5 }
+            .{ .window_log = 21, .chain_log = 16, .hash_log = 17, .mls = 5, .strategy = .dfast }
         else if (medium)
-            .{ .window_log = 18, .chain_log = 16, .hash_log = 16, .mls = 4 }
+            .{ .window_log = 18, .chain_log = 16, .hash_log = 16, .mls = 4, .strategy = .dfast }
         else if (small)
-            .{ .window_log = 17, .chain_log = 15, .hash_log = 16, .mls = 5 }
+            .{ .window_log = 17, .chain_log = 15, .hash_log = 16, .mls = 5, .strategy = .dfast }
         else
-            .{ .window_log = 14, .chain_log = 14, .hash_log = 15, .mls = 4 },
+            .{ .window_log = 14, .chain_log = 14, .hash_log = 15, .mls = 4, .strategy = .dfast },
         else => unreachable,
     };
 }
@@ -330,6 +352,7 @@ pub fn find(
     // are comptime inside, constants in registers rather than per-probe
     // table loads.
     switch (params.mls) {
+        4 => scan.scanBlock(4),
         5 => scan.scanBlock(5),
         6 => scan.scanBlock(6),
         7 => scan.scanBlock(7),
@@ -358,9 +381,12 @@ pub fn find(
 // `zstd_compress.c:2309-2323`).
 // ---------------------------------------------------------------------------
 
-/// The largest match table a dictionary needs: the level-1 rows' largest
-/// `hashLog` (15, the ≤ 16-KiB class).
+/// The level-1 fast CDict table's capacity: the level-1 rows' largest
+/// `hashLog` (15, the <= 16-KiB class). Level 2's fast table is wider (16,
+/// the default dictionary class) and stores it in its own `DictTable`.
 pub const dict_table_entries_max = 1 << 15;
+/// The level-2 fast CDict table's capacity: the default row's `hashLog` 16.
+pub const level2_dict_table_entries_max = 1 << 16;
 
 /// `ZSTD_SHORT_CACHE_TAG_BITS` (`zstd_compress_internal.h:1482`): the low 8
 /// bits of a CDict table entry hold a hash tag, not part of the position.
@@ -372,33 +398,90 @@ const short_cache_tag_mask: u32 = (1 << short_cache_tag_bits) - 1;
 /// the pair-based scans, which use `1 << (kSearchStrength - 1)`.
 const attach_step_incr: usize = 1 << search_strength;
 
-/// The C's CDict match table (`ZSTD_fillHashTableForCDict`, `zstd_fast.c:13-50`):
-/// one entry per hash of the dictionary's own width (`hashLog + 8` bits),
-/// the low 8 a tag and the rest a content position (`ZSTD_writeTaggedIndex`,
-/// `zstd_compress_internal.h:1485-1492`). The fill is `dtlm_full` — every
-/// third position, plus positions 1 and 2 of each step when their slot is
-/// still empty — the CLI's `-D` path (`zstd_compress.c:5591-5594`). The tag
-/// lets a lookup reject a stale entry without touching the content.
-pub const DictTable = struct {
-    /// `(position << 8) | tag` per hash, zeroed before the fill.
-    entries: [dict_table_entries_max]u32,
+/// A filled fast CDict table as a scan sees it: the live entry slice and the
+/// dictionary's own hash width. By value (slices, not a self-pointer), so a
+/// `Dictionary` copied by value or moved into a frame never dangles.
+pub const DictView = struct {
+    /// `(position << 8) | tag` per hash, `1 << hash_log` entries.
+    entries: []const u32,
     /// The dictionary's own hash log: the table's index width, the tag's 8
     /// bits on top.
     hash_log: u5,
     /// The dictionary's own hash width in bytes (its class's `minMatch`),
     /// which may differ from the frame's.
     mls: u3,
-
-    /// The table's live slice, `1 << hash_log` entries.
-    pub fn slice(self: *DictTable) []u32 {
-        return self.entries[0 .. @as(usize, 1) << @intCast(self.hash_log)];
-    }
-
-    /// The table's live slice, read-only.
-    pub fn constSlice(self: *const DictTable) []const u32 {
-        return self.entries[0 .. @as(usize, 1) << @intCast(self.hash_log)];
-    }
 };
+
+/// The C's CDict match table storage (`ZSTD_fillHashTableForCDict`,
+/// `zstd_fast.c:13-50`): one entry per hash of the dictionary's own width
+/// (`hashLog + 8` bits), the low 8 a tag and the rest a content position
+/// (`ZSTD_writeTaggedIndex`, `zstd_compress_internal.h:1485-1492`). The fill
+/// is `dtlm_full` — every third position, plus positions 1 and 2 of each step
+/// when their slot is still empty — the CLI's `-D` path
+/// (`zstd_compress.c:5591-5594`). The tag lets a lookup reject a stale entry
+/// without touching the content. `entries_max` is the widest class this
+/// table's level can take; the live width is `hash_log`.
+pub fn DictTable(comptime entries_max: usize) type {
+    return struct {
+        const Self = @This();
+
+        /// `(position << 8) | tag` per hash, zeroed before the fill.
+        entries: [entries_max]u32,
+        /// The dictionary's own hash log: the table's index width, the tag's
+        /// 8 bits on top.
+        hash_log: u5,
+        /// The dictionary's own hash width in bytes (its class's `minMatch`),
+        /// which may differ from the frame's.
+        mls: u3,
+
+        /// The table's live slice, `1 << hash_log` entries.
+        pub fn slice(self: *Self) []u32 {
+            return self.entries[0 .. @as(usize, 1) << @intCast(self.hash_log)];
+        }
+
+        /// The table as a scan reads it.
+        pub fn view(self: *const Self) DictView {
+            return .{
+                .entries = self.entries[0 .. @as(usize, 1) << @intCast(self.hash_log)],
+                .hash_log = self.hash_log,
+                .mls = self.mls,
+            };
+        }
+
+        /// Fill the table over `content` (`ZSTD_fillHashTableForCDict`):
+        /// every third position of the loaded range, then positions 1 and 2
+        /// of each step when their slot is still empty. Positions within the
+        /// last 8 bytes are not hashed: the hash reads 8.
+        pub fn fill(self: *Self, content: []const u8, params: DictParams) void {
+            assert(@as(usize, 1) << params.hash_log <= entries_max);
+            self.hash_log = params.hash_log;
+            self.mls = params.mls;
+            const live = self.slice();
+            fastmem.set(u32, live, 0);
+            if (content.len <= hash_read_size) return;
+            const hash_bits: u5 = params.hash_log + short_cache_tag_bits;
+            const loaded = maxLoadedContent(params);
+            var position = if (content.len > loaded) content.len - loaded else 0;
+            // `ip + 3 < (end - 8) + 2`: the last step start whose positions 1
+            // and 2 still leave a full 8-byte hash read.
+            while (position + 3 < content.len - 6) : (position += 3) {
+                writeTaggedIndex(
+                    live,
+                    hashAtWidth(content, position, hash_bits, params.mls),
+                    position,
+                );
+                for (1..3) |offset| {
+                    const extra = position + offset;
+                    const hash_and_tag = hashAtWidth(content, extra, hash_bits, params.mls);
+                    // "not yet filled": a zeroed slot, the C's own sentinel.
+                    if (live[hash_and_tag >> short_cache_tag_bits] == 0) {
+                        writeTaggedIndex(live, hash_and_tag, extra);
+                    }
+                }
+            }
+        }
+    };
+}
 
 /// The C's CDict parameters (`ZSTD_createCDict_advanced2`'s
 /// `ZSTD_getCParamsFromCCtxParams(&cctxParams, ZSTD_CONTENTSIZE_UNKNOWN,
@@ -412,6 +495,7 @@ pub const DictParams = struct {
     hash_log: u5,
     chain_log: u5,
     mls: u3,
+    strategy: Strategy,
 };
 
 /// The dictionary's own parameters, from its whole file length.
@@ -422,6 +506,7 @@ pub fn dictParams(level: u8, dict_source_len: usize) DictParams {
         .hash_log = @intCast(class.hash_log),
         .chain_log = @intCast(class.chain_log),
         .mls = class.mls,
+        .strategy = class.strategy,
     };
     // `ZSTD_adjustCParams_internal` (`zstd_compress.c:1520-1586`): the
     // window shrinks to cover the 513-byte source and the dictionary, the
@@ -436,6 +521,7 @@ pub fn dictParams(level: u8, dict_source_len: usize) DictParams {
         .hash_log = @intCast(@min(row.hash_log, dict_and_window_log + 1)),
         .chain_log = @intCast(@min(row.chain_log, dict_and_window_log)),
         .mls = row.mls,
+        .strategy = row.strategy,
     };
 }
 
@@ -462,6 +548,7 @@ pub fn forSourceAttached(level: u8, source_len: usize, dict: DictParams) Params 
     const adjusted_window_log = @min(dict.window_log, nextPow2Log(source_len));
     return .{
         .level = level,
+        .strategy = dict.strategy,
         .window_log = plain.window_log,
         .hash_log = @intCast(@min(dict.hash_log, adjusted_window_log + 1)),
         .chain_log = @intCast(@min(dict.chain_log, adjusted_window_log)),
@@ -484,6 +571,7 @@ pub fn forSourceCopied(
     const window_log = @max(@min(row.window_log, nextPow2Log(total)), 10);
     return .{
         .level = level,
+        .strategy = dict.strategy,
         .window_log = window_log,
         .hash_log = dict.hash_log,
         .chain_log = dict.chain_log,
@@ -493,14 +581,12 @@ pub fn forSourceCopied(
 
 /// `attachDictSizeCutoffs` (`zstd_compress.c:2296-2307`): the source size at
 /// or below which a dictionary is attached as a separate match state rather
-/// than copied into the frame's own tables. The CLI's `-D` path builds a
-/// CDict from the level's parameters, so the cutoff follows the strategy:
-/// 8 KB for `ZSTD_fast` (level 1), 16 KB for `ZSTD_dfast` (level 3).
-pub fn attachCutoff(level: u8) usize {
-    return switch (level) {
-        1 => 8 * 1024,
-        3 => 16 * 1024,
-        else => unreachable,
+/// than copied into the frame's own tables. The cutoff follows the CDict's
+/// strategy: 8 KB for `ZSTD_fast`, 16 KB for `ZSTD_dfast`.
+pub fn attachCutoff(strategy: Strategy) usize {
+    return switch (strategy) {
+        .fast => 8 * 1024,
+        .dfast => 16 * 1024,
     };
 }
 
@@ -512,6 +598,7 @@ pub fn forStreaming(level: u8, window_log: u6) Params {
     const row = classRow(level, std.math.maxInt(usize));
     return .{
         .level = level,
+        .strategy = row.strategy,
         .window_log = window_log,
         .hash_log = @intCast(@min(row.hash_log, window_log + 1)),
         .chain_log = @intCast(@min(row.chain_log, window_log)),
@@ -567,39 +654,6 @@ pub fn maxLoadedContent(params: DictParams) usize {
     return @as(usize, 1) << @intCast(bits);
 }
 
-/// Fill the CDict match table over `content` (`ZSTD_fillHashTableForCDict`):
-/// every third position of the loaded range, then positions 1 and 2 of each
-/// step when their slot is still empty. Positions within the last 8 bytes are
-/// not hashed: the hash reads 8.
-pub fn fillDictTable(table: *DictTable, content: []const u8, params: DictParams) void {
-    assert(params.hash_log <= 15);
-    table.hash_log = params.hash_log;
-    table.mls = params.mls;
-    const entries = table.slice();
-    fastmem.set(u32, entries, 0);
-    if (content.len <= hash_read_size) return;
-    const hash_bits: u5 = params.hash_log + short_cache_tag_bits;
-    const loaded = maxLoadedContent(params);
-    var position = if (content.len > loaded) content.len - loaded else 0;
-    // `ip + 3 < (end - 8) + 2`: the last step start whose positions 1 and 2
-    // still leave a full 8-byte hash read.
-    while (position + 3 < content.len - 6) : (position += 3) {
-        writeTaggedIndex(
-            entries,
-            hashAtWidth(content, position, hash_bits, params.mls),
-            position,
-        );
-        for (1..3) |offset| {
-            const extra = position + offset;
-            const hash_and_tag = hashAtWidth(content, extra, hash_bits, params.mls);
-            // "not yet filled": a zeroed slot, the C's own sentinel.
-            if (entries[hash_and_tag >> short_cache_tag_bits] == 0) {
-                writeTaggedIndex(entries, hash_and_tag, extra);
-            }
-        }
-    }
-}
-
 /// The 8 bytes at virtual index `index`: the dictionary's content below its
 /// length, the source at or above it. The caller keeps the read inside one
 /// region.
@@ -635,7 +689,7 @@ pub fn countTwoSegments(
 /// table over it.
 pub const DictRegion = struct {
     content: []const u8,
-    table: *const DictTable,
+    table: DictView,
 
     /// The table's candidate for the bytes at `source[position]`: the C's
     /// `dictTagsMatch`, the `dictMatchIndex > dictStartIndex` exclusion of
@@ -653,7 +707,7 @@ pub const DictRegion = struct {
         const table = region.table;
         const hash_bits: u5 = table.hash_log + short_cache_tag_bits;
         const hash_and_tag = hashAtWidth(source, position, hash_bits, mls);
-        const entry = table.constSlice()[hash_and_tag >> short_cache_tag_bits];
+        const entry = table.entries[hash_and_tag >> short_cache_tag_bits];
         if (!tagsMatch(entry, hash_and_tag)) return null;
         const index = entry >> short_cache_tag_bits;
         if (index == 0) return null;
@@ -664,9 +718,9 @@ pub const DictRegion = struct {
 /// The copy path's table (`ZSTD_copyCDictTableIntoCCtx`, `zstd_compress.c:2384-2397`):
 /// the dictionary's entries with their tags stripped, so the frame's own scan
 /// sees plain virtual positions.
-pub fn copyDictTable(hash_table: []u32, table: *const DictTable) void {
-    assert(hash_table.len == @as(usize, 1) << @intCast(table.hash_log));
-    for (hash_table, table.constSlice()) |*entry, tagged| entry.* = tagged >> short_cache_tag_bits;
+pub fn copyDictTable(hash_table: []u32, table: DictView) void {
+    assert(hash_table.len == table.entries.len);
+    for (hash_table, table.entries) |*entry, tagged| entry.* = tagged >> short_cache_tag_bits;
 }
 
 /// A found match: the sequence's bytes are `source[position..][0..length]`,
@@ -796,6 +850,7 @@ pub fn findDict(
         .store = store,
     };
     switch (params.mls) {
+        4 => scanDict(4, args),
         5 => scanDict(5, args),
         6 => scanDict(6, args),
         7 => scanDict(7, args),
@@ -871,7 +926,12 @@ fn scanDict(comptime mls: u3, args: DictScanArgs) void {
                 const rep_holds = rep_index < dict_len or rep1 <= ip0 + 1;
                 const hash1 = hashAt(source, ip1, params.hash_log, mls);
                 const dict_index1 = dict.candidate(source, ip1, mls);
-                hash_table[hash0] = @intCast(ip0);
+                // Frame positions are stored shifted by one so the frame's
+                // own position 0 is a candidate: the C's attach scan starts
+                // at 0 (its dictionary makes `dictAndPrefixLength != 0`) and
+                // its virtual index (dictLen + 2 + position) is nonzero, so
+                // 0 stays "never written".
+                hash_table[hash0] = @intCast(ip0 + 1);
                 // The repcode pre-check at `ip0 + 1` (`zstd_fast.c:566`).
                 if (rep_reachable and rep_holds and rep1 > 0 and
                     indexOverlapCheck(dict_len, rep_index) and
@@ -892,8 +952,10 @@ fn scanDict(comptime mls: u3, args: DictScanArgs) void {
                 if (dict_index0) |index| {
                     // "To replicate extDict parse behavior, we only use
                     // dict matches when the normal matchIndex is invalid"
-                    // (`zstd_fast.c:585-586`).
-                    if (match_index == 0 and
+                    // (`zstd_fast.c:585-586`): the slot is empty, or it is
+                    // the frame's position 0 — shifted to 1 here, the C's
+                    // `matchIndex <= prefixStartIndex` boundary.
+                    if ((match_index == 0 or match_index == 1) and
                         read32(dict.content, index) == read32(source, ip0))
                     {
                         const offset: u32 = @intCast(virtual_offset + ip0 - index);
@@ -925,12 +987,12 @@ fn scanDict(comptime mls: u3, args: DictScanArgs) void {
                         };
                     }
                 }
-                if (match_index >= 1 and match_index + 4 <= source.len and
-                    read32(source, match_index) == read32(source, ip0))
+                if (match_index >= 1 and match_index - 1 + 4 <= source.len and
+                    read32(source, match_index - 1) == read32(source, ip0))
                 {
-                    const offset: u32 = @intCast(ip0 - match_index);
+                    const offset: u32 = @intCast(ip0 - (match_index - 1));
                     var position = ip0;
-                    var match_position = match_index;
+                    var match_position = match_index - 1;
                     var length: usize = 4 + count(source, ip0 + 4, match_position + 4, iend);
                     while (position > anchor and match_position > 0 and
                         source[position - 1] == source[match_position - 1])
@@ -971,11 +1033,12 @@ fn scanDict(comptime mls: u3, args: DictScanArgs) void {
         ip0 = found.position + found.length;
         anchor = ip0;
         if (ip0 <= ilimit) {
-            // Fill the table at the match's edges (`zstd_fast.c:668-670`).
+            // Fill the table at the match's edges (`zstd_fast.c:668-670`),
+            // stored shifted by one like every attach-scan frame entry.
             hash_table[hashAt(source, current0 + 2, params.hash_log, mls)] =
-                @intCast(current0 + 2);
+                @intCast(current0 + 3);
             hash_table[hashAt(source, ip0 - 2, params.hash_log, mls)] =
-                @intCast(ip0 - 2);
+                @intCast(ip0 - 1);
             // The immediate-rep chain (`zstd_fast.c:672-687`).
             while (ip0 <= ilimit) {
                 const rep_reachable = rep2 <= virtual_offset + ip0;
@@ -995,7 +1058,7 @@ fn scanDict(comptime mls: u3, args: DictScanArgs) void {
                 const swap = rep1;
                 rep1 = rep2;
                 rep2 = swap;
-                hash_table[hashAt(source, ip0, params.hash_log, mls)] = @intCast(ip0);
+                hash_table[hashAt(source, ip0, params.hash_log, mls)] = @intCast(ip0 + 1);
                 store.append(source, anchor, ip0, repcode1_off_base, @intCast(run_length));
                 ip0 += run_length;
                 anchor = ip0;
@@ -1043,6 +1106,7 @@ pub fn findExtDict(
         .store = store,
     };
     switch (params.mls) {
+        4 => scanExt(4, args),
         5 => scanExt(5, args),
         6 => scanExt(6, args),
         7 => scanExt(7, args),

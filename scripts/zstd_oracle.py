@@ -1,22 +1,27 @@
 """Check zstd against the reference CLI and klauspost/compress.
 
-The encoder's classes are the CLI v1.5.7's levels 1 and 3, so every input is
-encoded through both public forms at both levels — the one-shot
+The encoder's classes are the CLI v1.5.7's levels 1, 2, and 3, so every input
+is encoded through both public forms at all three levels — the one-shot
 (`encode.compress`) and the streaming Writer — and every frame is checked all
 the way around: it must decode through the CLI, through klauspost/compress,
-and through our own decoder, and at level 1 it must be byte-identical to the
-CLI's own frame for the same input (the one-shot against `zstd -1` on a file,
-whose header declares the exact Frame_Content_Size; the Writer against
-`zstd -1` on a pipe, whose header declares the window instead). The CLI's
-frames decode through our decoder too.
+and through our own decoder. The one-shot is byte-identical to the CLI's own
+file-form frame for the same input and level (its header declares the exact
+Frame_Content_Size): `zstd -1`, `zstd -2`, and `zstd -3` on a file with
+default threading, for inputs up to the level's job size (2 MiB at level 1,
+4 MiB at level 2, 8 MiB at level 3); above it the CLI's multithreaded form
+splits jobs and the row is round-trip-only. The CLI's frames decode through
+our decoder too.
 
-Level 3 (dfast) is pinned the same way for the one-shot, against `zstd -3` on
-a file with default threading: byte-identical for inputs up to the level's
-8-MiB job size, and round-trip-only above it (the CLI's multithreaded form
-splits jobs there) and on the TE8 rows below. Its Writer frames are the
-streaming class: the CLI's pipe form at level 3 reaches the same window and
-tables but its own chunking (the multithreaded path's 512-KiB chunks), so
-those frames are checked all the way around, not byte-pinned.
+The level-1 Writer is byte-pinned against `zstd -1` on a pipe (whose header
+declares the window instead), except on inputs where the pre-block splitter
+cuts a block: the CLI's unknown-size pipe path runs its multithreaded
+compressor, which feeds the whole job to one frame chunk and cuts different
+boundaries from a chunked Writer. Levels 2 and 3's Writer frames are the
+streaming classes: the CLI's pipe form reaches the same window and tables but
+its own chunking, so those frames are checked all the way around, not
+byte-pinned. Level 2 is the size-class crossover — fast in the default,
+<= 128-KiB, and <= 16-KiB classes, dfast in the <= 256-KiB class — so the
+boundary rows below exercise each class switch explicitly.
 
 The two forms are two different classes and must not be compared across:
 a pipe's length is unknown when the header goes out, so the CLI's pipe frame
@@ -77,12 +82,13 @@ def non_ascii(size: int) -> bytes:
 
 
 def _inputs() -> list[tuple[str, bytes, bool]]:
-    """The rows: description, bytes, and whether the C's own frame is the
-    byte-parity target. The mixed-binary row is not: its compressible runs
-    trigger the C v1.5.7's pre-block splitter (`ZSTD_splitBlock`, which cuts
-    a full block to 32/64/96 KiB), a deliberate difference this port does not
-    implement (TE8 in src/zstd/AGENTS.md), so its frames differ in block
-    layout while both decode identically. Its round-trip rows still run."""
+    """The rows: description, bytes, and whether the C's own file-form frame
+    is the byte-parity target. The mixed-binary and RFC 7932 rows trigger the
+    pre-block splitters (the fast strategy's `fromBorders` and dfast's
+    `byChunks`); both are ported, so the one-shot matches the CLI's file form
+    at every level. Their Writer pipe forms stay round-trip-only (the CLI's
+    unknown-size pipe path feeds one multithreaded job to a single frame
+    chunk, cutting different boundaries)."""
     rng = random.Random(20261013)
     period = bytes(rng.randrange(256) for _ in range(520 * 1024))
     mixed = bytearray()
@@ -100,7 +106,7 @@ def _inputs() -> list[tuple[str, bytes, bool]]:
         ("non-ASCII utf-8 (4 KiB)", non_ascii(4096), True),
         ("non-ASCII utf-8 (1 MiB)", non_ascii(1024 * 1024), True),
         ("520-KiB period", period * 2 + period[:41], True),
-        ("mixed binary (1.5 MiB)", bytes(mixed[:1_500_000]), False),
+        ("mixed binary (1.5 MiB)", bytes(mixed[:1_500_000]), True),
         (
             "long text (2 MiB)",
             b"the quick brown fox jumps over the lazy dog. " * 44_000,
@@ -121,15 +127,14 @@ def _inputs() -> list[tuple[str, bytes, bool]]:
             (root / "docs/specs/rfc8878-zstd.txt").read_bytes(),
             True,
         ),
-        # The brotli RFC text triggers the C v1.5.7's pre-block splitter (its
-        # frames carry four split blocks, ours three whole ones — TE8 in
-        # src/zstd/AGENTS.md), so only its round-trip rows run: the class is
-        # a deliberate block-layout difference, and our file-form frame is 9
-        # bytes smaller while the pipe-form frame is 293 bytes larger.
+        # The brotli RFC text triggers the fast pre-block splitter; its
+        # file-form frame is byte-identical to the CLI's at levels 1-3 now
+        # that `fromBorders` is ported, while the Writer pipe form stays
+        # round-trip-only (the CLI's pipe path runs one multithreaded job).
         (
-            "RFC 7932 text (TE8)",
+            "RFC 7932 text",
             (root / "docs/specs/rfc7932-brotli.txt").read_bytes(),
-            False,
+            True,
         ),
         # Two prose files whose literals list more than 128 weights: without
         # the FSE weight form either row alone fails parity. Both are frozen
@@ -215,26 +220,22 @@ def klauspost_decode(frame: bytes, expected: bytes) -> None:
 
 def our_dict_frame(data: bytes, dict: bytes, pipe: bool = False, level: int = 1) -> bytes:
     """Our with-dictionary frame: the one-shot (the file class) or the Writer
-    (the pipe class the CLI writes for `zstd -D dict -1 -c`). The harness's
-    dictionary modes are level 1; level 3 is the one-shot's level option over
-    the same dictionary, so the frame goes through `encode.compress` directly
-    (a temp input file and the harness's `encode-oneshot` with a level)."""
+    (the pipe class the CLI writes for `zstd -D dict -<level> -c`, pinned at
+    level 1 only). The harness's dictionary modes take the level and pick the
+    level's default window and buffer."""
     with tempfile.TemporaryDirectory() as tmp:
         dict_path = Path(tmp) / "dict.bin"
         dict_path.write_bytes(dict)
         mode = "encode-stream-dict" if pipe else "encode-dict"
-        if level == 1:
-            return common.harness_output(harness, mode, data, str(dict_path))
-        assert not pipe, "the level-3 dictionary rows are the file form"
-        return common.harness_output(harness, "encode-dict", data, str(dict_path), str(level))
+        return common.harness_output(harness, mode, data, str(dict_path), str(level))
 
 
-def our_raw_dict_frame(data: bytes, content: bytes) -> bytes:
+def our_raw_dict_frame(data: bytes, content: bytes, level: int = 1) -> bytes:
     """Our one-shot frame with a raw (format-free) dictionary."""
     with tempfile.TemporaryDirectory() as tmp:
         dict_path = Path(tmp) / "dict.bin"
         dict_path.write_bytes(content)
-        return common.harness_output(harness, "encode-raw-dict", data, str(dict_path))
+        return common.harness_output(harness, "encode-raw-dict", data, str(dict_path), str(level))
 
 
 def cli_test_dict(frame: bytes, dict: bytes) -> None:
@@ -467,6 +468,44 @@ def check_dictionary_rows() -> int:
                 f"{decoded.stderr.decode().strip()}"
             )
         checked += 1
+        # Level 2: the trained 4-KiB dictionary's file length lands in the
+        # <= 16-KiB dictionary class, so its CDict strategy is fast even for
+        # the 133005-byte row whose source class is dfast (the CDict's
+        # strategy, not the source class's, decides the scan).
+        frame = cli_dict_frame(data, dictionary, level=2)
+        ours = our_dict_frame(data, dictionary, level=2)
+        assert ours == frame, (
+            f"level-2 with-dictionary parity ({desc}): "
+            f"{len(ours)} bytes against the CLI's {len(frame)}"
+        )
+        cli_test_dict(frame, dictionary)
+        decoded = our_decode_dict(frame, len(data), dictionary)
+        if decoded.returncode != 0 or decoded.stdout != data:
+            raise AssertionError(
+                f"our decode of the level-2 parity frame ({desc}): "
+                f"{decoded.stderr.decode().strip()}"
+            )
+        checked += 1
+
+    # Level 2's 8-KiB attach/copy switch (the fast class's cutoff): the
+    # bracket pair one byte either side, on the text shape.
+    text_phrase = b"the quick brown fox jumps over the lazy dog. "
+    for size in (8192, 8193):
+        data = (text_phrase * (size // len(text_phrase) + 1))[:size]
+        frame = cli_dict_frame(data, dictionary, level=2)
+        ours = our_dict_frame(data, dictionary, level=2)
+        assert ours == frame, (
+            f"level-2 attach/copy parity (text-{size}): "
+            f"{len(ours)} bytes against the CLI's {len(frame)}"
+        )
+        cli_test_dict(frame, dictionary)
+        decoded = our_decode_dict(frame, len(data), dictionary)
+        if decoded.returncode != 0 or decoded.stdout != data:
+            raise AssertionError(
+                f"our decode of the level-2 attach/copy frame (text-{size}): "
+                f"{decoded.stderr.decode().strip()}"
+            )
+        checked += 1
 
     # A raw dictionary (`§5`'s format-free form): the CLI takes any file with
     # `-D`, and the frame names no ID. The parity target is the same switch.
@@ -480,6 +519,28 @@ def check_dictionary_rows() -> int:
     if decoded.returncode != 0 or decoded.stdout != raw_data:
         raise AssertionError(f"our raw-dictionary decode: {decoded.stderr.decode().strip()}")
     checked += 1
+    # Level 2's dfast CDict band: a dictionary whose file length falls in
+    # (128 KiB, 256 KiB] is the only level-2 dictionary class whose CDict
+    # strategy is dfast (H14/C14, the 16-KiB attach cutoff). A raw dictionary
+    # takes any bytes and skips training, so this row exercises the level-2
+    # dfast CDict tables and both sides of its cutoff.
+    dfast_dict = (text_phrase * (140_000 // len(text_phrase) + 1))[:140_000]
+    for size in (8192, 16384, 16385, 20000, 133005):
+        data = (text_phrase * (size // len(text_phrase) + 1))[:size]
+        frame = cli_dict_frame(data, dfast_dict, level=2)
+        ours = our_raw_dict_frame(data, dfast_dict, level=2)
+        assert ours == frame, (
+            f"level-2 dfast-dictionary parity (size {size}): "
+            f"{len(ours)} bytes against the CLI's {len(frame)}"
+        )
+        cli_test_dict(frame, dfast_dict)
+        decoded = our_decode_raw_dict(frame, len(data), dfast_dict)
+        if decoded.returncode != 0 or decoded.stdout != data:
+            raise AssertionError(
+                f"our decode of the level-2 dfast-dictionary frame (size {size}): "
+                f"{decoded.stderr.decode().strip()}"
+            )
+        checked += 1
 
     # The C's incomplete-statistics fixture (`zero-weight-dict`, committed
     # in src/zstd/testdata as base64 text): the CLI compresses with it and we
@@ -558,10 +619,18 @@ def check_dictionary_rows() -> int:
     return checked
 
 
+# The rows whose Writer pipe form stays round-trip-only at level 1: their
+# compressible runs make the pre-block splitter cut a block, and the CLI's
+# unknown-size pipe path runs its multithreaded compressor, which feeds one
+# job to a single frame chunk and cuts different boundaries than a chunked
+# Writer. The one-shot still matches the CLI's file form at every level.
+writer_pipe_roundtrip_only = {"mixed binary (1.5 MiB)", "RFC 7932 text"}
+
+
 def check(desc: str, data: bytes, parity: bool) -> None:
-    """Every row for one input at both levels, all three decoders and the
+    """Every row for one input at all three levels, all three decoders and the
     byte parity."""
-    for level in (1, 3):
+    for level in (1, 2, 3):
         check_level(desc, data, parity, level)
 
 
@@ -569,13 +638,14 @@ def check_level(desc: str, data: bytes, parity: bool, level: int) -> None:
     """One input at one level: our two forms all the way around the decoders,
     then the CLI's own frames back through ours.
 
-    The one-shot's byte parity is the pin at both levels (the file form). The
+    The one-shot's byte parity is the pin at every level (the file form). The
     Writer's frames are the streaming class: at level 1 they are byte-pinned
-    against the CLI's pipe form; at level 3 the CLI's pipe form reaches the
-    same window and tables but its own multithreaded chunking, so the frames
-    are round-trip-checked instead. The empty stream is the one recorded
-    divergence: the CLI knows the length by the time it ends the frame, so
-    its empty pipe frame is the one-shot's single-segment form.
+    against the CLI's pipe form (except on the split-triggering rows above);
+    at levels 2 and 3 the CLI's pipe form reaches the same window and tables
+    but its own multithreaded chunking, so the frames are round-trip-checked
+    instead. The empty stream is the one recorded divergence: the CLI knows
+    the length by the time it ends the frame, so its empty pipe frame is the
+    one-shot's single-segment form.
     """
     frames = {
         "one-shot": our_oneshot(data, level),
@@ -597,7 +667,7 @@ def check_level(desc: str, data: bytes, parity: bool, level: int) -> None:
     cli_one = cli_oneshot(data, level)
     if parity:
         assert frames["one-shot"] == cli_one, f"one-shot byte parity ({desc}, level {level})"
-        if level == 1:
+        if level == 1 and desc not in writer_pipe_roundtrip_only:
             if data:
                 assert frames["Writer"] == cli_stream(data, level), (
                     f"Writer byte parity ({desc}, level {level})"
@@ -627,17 +697,31 @@ if not harness.exists():
 if not klauspost.exists():
     raise SystemExit("zstd-oracle: build the klauspost decoder first (just zstd-oracle)")
 
+# The size-class boundary rows for level 2: the exact edges of the
+# <= 16 KiB, <= 128 KiB, <= 256 KiB, and default classes, so each row switch
+# (fast vs dfast, minMatch 4 vs 5 vs 6, hashLog 15 vs 16, windowLog 17/18/20)
+# is pinned deterministically.
+boundary_phrase = b"the quick brown fox jumps over the lazy dog. "
+level2_boundaries = []
+for size in (16384, 16385, 131072, 131073, 262144, 262145):
+    data = (boundary_phrase * (size // len(boundary_phrase) + 1))[:size]
+    level2_boundaries.append((f"level-2 boundary text ({size} B)", data))
+
 rows = _inputs()
 for desc, data, parity in rows:
     check(desc, data, parity)
+for desc, data in level2_boundaries:
+    check_level(desc, data, True, 2)
 parity_rows = sum(1 for _, _, parity in rows if parity)
 dict_rows = check_dictionary_rows()
 
 print(
-    f"zstd-oracle: {len(rows)} inputs x 2 encoder forms x levels 1 and 3 -> "
+    f"zstd-oracle: {len(rows)} inputs x 2 encoder forms x levels 1, 2, and 3 "
+    f"+ {len(level2_boundaries)} level-2 class-boundary rows -> "
     "zstd -t, zstd -d, klauspost DecodeAll + stream, our decode; one-shot byte "
-    f"parity with zstd -1 and zstd -3 on the file form for {parity_rows} of "
-    "them, Writer byte parity with the zstd -1 pipe form; "
-    f"{dict_rows} dictionary rows (CLI-trained, the mismatch matrix, the §5 "
-    "boundary, both levels): OK"
+    f"parity with zstd -1, -2, and -3 on the file form for {parity_rows} of "
+    "them, Writer byte parity with the zstd -1 pipe form (split-triggering "
+    f"rows round-trip-only); {dict_rows} dictionary rows (CLI-trained, the "
+    "mismatch matrix, level-2 attach/copy and dfast-dictionary rows, the §5 "
+    "boundary, all three levels): OK"
 )

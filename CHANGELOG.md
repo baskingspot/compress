@@ -13,10 +13,44 @@ All notable changes to compress are recorded here. The format follows
   `brotli.Writer.streamAll` take `Options`; the one-shot is byte-identical to
   the CLI's file form at each of q0-q3, and `Level.fromInt` returns `null`
   for the unimplemented q4-q11.
+- `zstd.encode.Level` gains `@"2"`: fast in the default, <= 128 KiB, and
+  <= 16 KiB size classes (minMatch 4 in the tiny class) and dfast in the
+  <= 256 KiB class, byte-identical to the pinned CLI's `zstd -2` file form up
+  to the level's 4 MiB job size. Levels 1 and 3 keep their bytes; the fast
+  strategy's `fromBorders` pre-splitter is now ported too, closing level-1/
+  level-2 parity on split-triggering inputs.
+- `zstd.encode.Buffer(comptime max_level)`, `zstd.encode.compressBuffered(comptime
+  max_level, ...)`, and `zstd.encode.compressAlloc`: level-capacity encoder
+  buffers (sized for every level <= `max_level`, dictionary-attach widths
+  included) and an allocator one-shot pump that works for every implemented
+  level. `zstd.encode.compress` returns `error.BufferRequired` for a level whose
+  workspace exceeds its stack budget, and `error.DictionaryUnsupported` for a
+  dictionary at a level whose dictionary path has not landed.
+- `zstd.Writer.Buffer(comptime max_level, comptime window_log)`,
+  `zstd.Writer.init`, and `zstd.Writer.streamAll` take the level capacity;
+  `zstd.Writer.level2_default_window_log` is 20, and `defaultWindowLog` covers
+  all three levels.
 - `lz4.encode.compressBlock` and `lz4.decode.decompressBlock`: raw LZ4 blocks
   over caller-owned buffers, with `lz4.encode.maxCompressedLength` for sizing
   and the decoded length supplied as the decode target's length. No allocation,
   frame format, legacy format, high-compression mode, or dictionaries.
+
+### Changed
+
+- `zstd.Writer.DefaultBuffer` is now `Buffer(.@"1", 19)` at about 1.5 MiB (was
+  2.2 MiB), sized for the level-1 finder tables instead of the level-3
+  envelope. `zstd.Dictionary` grows to about 1.3 MiB (1,341,048 bytes) to carry
+  level 2's fast and dfast CDict tables for dictionary byte parity at levels
+  1-3.
+
+### Fixed
+
+- The zstd fast-strategy dictionary attach scan now accepts the frame's first
+  position as a match candidate, as the reference does (its virtual index is
+  nonzero there), fixing level-1 and level-2 dictionary frames whose source
+  repeats its opening bytes. The dfast sequences heuristic uses the strategy's
+  `mult = 10 - strategy` (8 at dfast, 9 at fast), fixing its Predefined/FSE
+  threshold on dfast frames.
 
 ## [0.4.0] - 2026-11-16
 

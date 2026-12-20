@@ -3,9 +3,9 @@
 //! in one call.
 //!
 //! One `Writer` writes one frame. Input accumulates in the caller's
-//! `Buffer(window_log)` and is emitted as blocks of up to `min(128 KiB,
-//! 1 << window_log)` bytes when the block region fills, on `flush`, and on
-//! `finish`. Matches reach back across block boundaries into the retained
+//! `Buffer(max_level, window_log)` and is emitted as blocks of up to
+//! `min(128 KiB, 1 << window_log)` bytes when the block region fills, on
+//! `flush`, and on `finish`. Matches reach back across block boundaries into the retained
 //! history — `1 << window_log` bytes of earlier input that the buffer holds
 //! (`§3.1.1.4`) — so a decoder reading the output so far decodes every byte
 //! written: a block boundary is a decode boundary.
@@ -38,7 +38,6 @@ const block_compress = @import("block_compress.zig");
 const common = @import("common.zig");
 const writeInt = common.writeInt;
 const decode = @import("decode.zig");
-const dfast_compress = @import("dfast_compress.zig");
 const Dictionary = @import("Dictionary.zig");
 const encode = @import("encode.zig");
 const frame = @import("frame.zig");
@@ -62,24 +61,6 @@ fn blockLength(comptime window_log: usize) usize {
     return @min(block.max_block_size, historyLength(window_log));
 }
 
-/// The finder's long-table capacity: `1 << 17`, the widest long `hashLog` a
-/// frame's own table can take — the level-3 rows' default class width, which
-/// a frame that attaches a level-3 dictionary takes even under a small window
-/// (an unknown source size clamps nothing in
-/// `ZSTD_resetCCtx_byAttachingCDict`). The scans slice the table to the
-/// frame's own width; the capacity is the dictionary's.
-fn longTableEntries(comptime window_log: usize) usize {
-    _ = window_log;
-    return dfast_compress.long_table_entries_max;
-}
-
-/// The finder's small-table capacity: `1 << 16`, the level-3 rows' widest
-/// `chainLog`, on the same reasoning as `longTableEntries`.
-fn smallTableEntries(comptime window_log: usize) usize {
-    _ = window_log;
-    return dfast_compress.small_table_entries_max;
-}
-
 /// The sequence list's capacity: every sequence carries a match of at least
 /// `min_match_length` bytes, so a block of `blockLength(window_log)` bytes
 /// cannot hold more than that many.
@@ -88,18 +69,22 @@ fn sequenceCapacity(comptime window_log: usize) usize {
 }
 
 /// The caller-owned encode buffer for a frame that declares a
-/// `1 << window_log` window (`§3.1.1.1.2`). It holds the retained history
-/// and the accumulating block as one contiguous slice — the match finder
-/// reads across the boundary (`§3.1.1.4`) — plus the block's literals, the
-/// compressed-block scratch, the finder's position table, and the block's
-/// sequence list. Every array whose size the window implies lives here, so
-/// the writer's own frame is KiB-scale and no allocation happens on any
-/// path. `init` takes a pointer to this exact type and reads the window from
-/// it, so the buffer and the declared window cannot disagree. `window_log`
-/// must be 10 to 31, the format's Window_Log range; `Buffer(0)` does not
-/// compile.
-pub fn Buffer(comptime window_log: usize) type {
+/// `1 << window_log` window (`§3.1.1.1.2`) at any runtime level <=
+/// `max_level`. It holds the retained history and the accumulating block as
+/// one contiguous slice — the match finder reads across the boundary
+/// (`§3.1.1.4`) — plus the block's literals, the compressed-block scratch,
+/// the finder's position tables sized for the worst tables among levels <=
+/// `max_level` (dictionary-attach widths included), and the block's sequence
+/// list. Every array whose size the window or level capacity implies lives
+/// here, so the writer's own frame is KiB-scale and no allocation happens on
+/// any path. `init` takes a pointer to this exact type and reads the window
+/// from it, so the buffer and the declared window cannot disagree;
+/// `options.level` must be <= `max_level` (a documented precondition, asserted
+/// in debug builds). `window_log` must be 10 to 31, the format's Window_Log
+/// range; `Buffer(.@"1", 0)` does not compile.
+pub fn Buffer(comptime max_level: encode.Level, comptime window_log: usize) type {
     comptime assert(window_log >= 10 and window_log <= 31);
+    const capacity = block_compress.tableCapacity(@backingInt(max_level));
     return struct {
         /// The finder's source: `historyLength(window_log)` bytes of
         /// retained history, then the accumulating block.
@@ -110,42 +95,48 @@ pub fn Buffer(comptime window_log: usize) type {
         /// (`blockLength(window_log) + block.block_header_len` bytes), so
         /// no block can outgrow it.
         target: [blockLength(window_log) + block.block_header_len]u8,
-        /// The finder's position tables, one `u32` per hash, zeroed at
-        /// `init`; a zeroed slot means "no candidate". A frame that attaches
-        /// a dictionary uses the dictionary's own widths (up to 17 long and
-        /// 16 small at level 3), so the capacity covers them at every
-        /// window; the scans slice the live width.
-        long_table: [longTableEntries(window_log)]u32,
-        /// dfast's small table; the level-1 finder leaves it unused.
-        small_table: [smallTableEntries(window_log)]u32,
+        /// The finder's long table, one `u32` per hash, zeroed at `init`;
+        /// a zeroed slot means "no candidate". Its capacity is the widest
+        /// long `hashLog` any level <= `max_level` takes, dictionary attach
+        /// included (15 / 16 / 17 for `.@"1"` / `.@"2"` / `.@"3"`); the
+        /// scans slice the live width.
+        long_table: [capacity.long_entries]u32,
+        /// dfast's small table (0 entries at `.@"1"`, where no landed level
+        /// runs dfast); the fast finder leaves it unused.
+        small_table: [capacity.small_entries]u32,
         /// The block's sequence list.
         sequences: [sequenceCapacity(window_log)]sequences_compress.Sequence,
     };
 }
 
-/// The default window log, 19: a 512 KiB window, the largest level 1
-/// declares. It stays inside the decoder's default 8 MiB window
-/// (`Reader.default_window_len`), so a default `Reader` decodes any frame
-/// this writer produces.
+/// The default window log, 19: a 512 KiB window, level 1's default row. It
+/// stays inside the decoder's default 8 MiB window (`Reader.default_window_len`),
+/// so a default `Reader` decodes any frame this writer produces.
 pub const default_window_log: usize = 19;
 
+/// The level-2 default window log, 20: the level-2 class's own window (the
+/// `clevels.h` default row's `W`, 1 MiB), which the CLI's `zstd -2` declares.
+/// A level-2 `Writer` needs `Buffer(.@"2", 20)` to reach the class's window.
+pub const level2_default_window_log: usize = 20;
+
 /// The level-3 default window log, 21: the dfast class's own window (the
-/// `clevels.h` default row's `W`), which the CLI's `zstd -3` declares. A
-/// level-3 `Writer` needs `Buffer(21)` to reach the class's window.
+/// `clevels.h` default row's `W`, 2 MiB), which the CLI's `zstd -3` declares.
+/// A level-3 `Writer` needs `Buffer(.@"3", 21)` to reach the class's window.
 pub const level3_default_window_log: usize = 21;
 
-/// The default window log for a level: `default_window_log` for level 1 and
-/// `level3_default_window_log` for level 3.
+/// The default window log for a level: 19 for level 1, 20 for level 2, and
+/// 21 for level 3 (each `clevels.h` default row's `W`).
 pub fn defaultWindowLog(level: encode.Level) usize {
     return switch (level) {
         .@"1" => default_window_log,
+        .@"2" => level2_default_window_log,
         .@"3" => level3_default_window_log,
     };
 }
 
-/// `Buffer(default_window_log)`: about 2.2 MiB, larger than a typical thread
-/// stack, so allocate it, as `streamAllAlloc` does.
-pub const DefaultBuffer = Buffer(default_window_log);
+/// `Buffer(.@"1", default_window_log)`: about 1.5 MiB, larger than a typical
+/// thread stack, so allocate it, as `streamAllAlloc` does.
+pub const DefaultBuffer = Buffer(.@"1", default_window_log);
 
 const Writer = @This();
 
@@ -212,17 +203,20 @@ const Hooks = internal.writer.VTable(Writer, emitBlock, writeTrailer);
 
 /// Start a Zstandard frame into `output`, accumulating input in `buffer`.
 /// The frame declares a `1 << window_log` window and no Frame_Content_Size
-/// (`§3.1.1.1.2`). `window_log` must be 10 to 31. `options` are fixed for
-/// the stream's lifetime; changing `w.options` afterwards is not supported.
-/// Write through `&w.writer`, then call `finish`. `init` writes nothing,
-/// allocates nothing, and zeroes the finder's tables.
-///
+/// (`§3.1.1.1.2`). `window_log` must be 10 to 31; `options.level` must be
+/// <= `max_level`, the buffer's level capacity (a documented precondition,
+/// asserted in debug builds). `options` are fixed for the stream's lifetime;
+/// changing `w.options` afterwards is not supported. Write through
+/// `&w.writer`, then call `finish`. `init` writes nothing, allocates nothing,
+/// and zeroes the finder's tables.
 pub fn init(
+    comptime max_level: encode.Level,
     comptime window_log: usize,
     output: *Io.Writer,
-    buffer: *Buffer(window_log),
+    buffer: *Buffer(max_level, window_log),
     options: encode.Options,
 ) Writer {
+    assert(@backingInt(options.level) <= @backingInt(max_level));
     const window_len = historyLength(window_log);
     const block_len = blockLength(window_log);
     var w: Writer = .{
@@ -265,21 +259,24 @@ pub fn init(
     if (options.dict) |d| {
         block_compress.seedFromDict(&w.state, d);
         if (d.content.len > 0) {
-            const dict_params = d.matchParams(@backingInt(options.level));
+            const level: u8 = @backingInt(options.level);
+            const dict_params = d.matchParams(level);
             w.dict = .{
                 .content = d.content,
-                .table = if (options.level == .@"1") &d.match else null,
-                .dfast = if (options.level == .@"3") &d.match_dfast else null,
+                .table = if (dict_params.strategy == .fast) d.fastView(level) else null,
+                .dfast = if (dict_params.strategy == .dfast) d.dfastView(level) else null,
                 .window_size = window_len,
                 .frame_start = 0,
                 .low_limit = d.content.len,
                 .dict_limit = d.content.len,
                 .valid = true,
             };
-            // The C's attach path takes the dictionary's own table widths and
-            // `minMatch` for the frame (`ZSTD_resetCCtx_byAttachingCDict`
-            // adjusts the CDict's parameters; with an unknown source size
-            // nothing clamps them), keeping only the caller's window.
+            // The C's attach path takes the dictionary's own table widths,
+            // `minMatch`, and strategy for the frame
+            // (`ZSTD_resetCCtx_byAttachingCDict` adjusts the CDict's
+            // parameters; with an unknown source size nothing clamps them),
+            // keeping only the caller's window.
+            w.params.strategy = dict_params.strategy;
             w.params.hash_log = dict_params.hash_log;
             w.params.chain_log = dict_params.chain_log;
             w.params.mls = dict_params.mls;
@@ -288,15 +285,19 @@ pub fn init(
     // The tables hold window-relative positions and start zeroed; a zeroed
     // slot is "no candidate" (the finders' candidate floors), as the C
     // zeroes its tables at reset. The scans take the frame's own widths,
-    // whatever the buffer's capacity covers.
-    assert(w.params.hash_log <= 17);
-    assert(w.params.chain_log <= 16);
+    // whatever the buffer's capacity covers; the buffer's capacity covers
+    // the worst tables of every level <= max_level, dictionary attach
+    // included.
+    const long_len: usize = @as(usize, 1) << @intCast(w.params.hash_log);
+    const small_len: usize = if (w.params.strategy == .dfast)
+        @as(usize, 1) << @intCast(w.params.chain_log)
+    else
+        0;
+    assert(long_len <= buffer.long_table.len);
+    assert(small_len <= buffer.small_table.len);
     w.tables = .{
-        .long = buffer.long_table[0 .. @as(usize, 1) << @intCast(w.params.hash_log)],
-        .small = if (options.level == .@"3")
-            buffer.small_table[0 .. @as(usize, 1) << @intCast(w.params.chain_log)]
-        else
-            &.{},
+        .long = buffer.long_table[0..long_len],
+        .small = if (small_len > 0) buffer.small_table[0..small_len] else &.{},
     };
     fastmem.set(u32, w.tables.long, 0);
     if (w.tables.small.len > 0) fastmem.set(u32, w.tables.small, 0);
@@ -324,19 +325,21 @@ pub fn finish(w: *Writer) Io.Writer.Error!void {
 /// `out`, and return the number of input bytes consumed. The frame is
 /// finished and `out` is flushed before the call returns; `in` is consumed
 /// exactly through its end. Writes through `buffer`, a
-/// `Buffer(window_log)` the caller owns (about 2.2 MiB at the default
-/// `window_log`), so this needs no large stack local of its own.
+/// `Buffer(max_level, window_log)` the caller owns (about 1.5 MiB at
+/// `(.@"1", 19)`), so this needs no large stack local of its own.
+/// `options.level` must be <= `max_level` (asserted in debug builds).
 ///
 /// Returns `error.WriteFailed` if `out` fails and `error.ReadFailed` if `in`
 /// fails. Does not allocate.
 pub fn streamAll(
+    comptime max_level: encode.Level,
     comptime window_log: usize,
     in: *Io.Reader,
     out: *Io.Writer,
-    buffer: *Buffer(window_log),
+    buffer: *Buffer(max_level, window_log),
     options: encode.Options,
 ) Io.Reader.StreamRemainingError!usize {
-    var ww: Writer = .init(window_log, out, buffer, options);
+    var ww: Writer = .init(max_level, window_log, out, buffer, options);
     const n = try in.streamRemaining(&ww.writer);
     try ww.finish();
     return n;
@@ -346,27 +349,39 @@ pub fn streamAll(
 /// `error.WriteFailed`) plus `error.OutOfMemory` from the buffer allocation.
 pub const StreamAllocError = Io.Reader.StreamRemainingError || error{OutOfMemory};
 
-/// `streamAll` with the default window log for the level: 19 for level 1,
-/// 21 for level 3 (the dfast class's window). Allocates one `DefaultBuffer`
-/// (about 2.2 MiB) or `Buffer(level3_default_window_log)` (about 3.6 MiB)
-/// from `allocator` for the call and frees it before returning; the writer
-/// itself allocates nothing. Returns `error.OutOfMemory`, before reading any
-/// input, if the allocation fails. A caller who wants a different window, or
-/// no allocation, uses `streamAll` with its own `Buffer(window_log)`.
+/// `streamAll` with the level's default window log: 19 for level 1 (about
+/// 1.5 MiB), 20 for level 2 (about 2.2 MiB), 21 for level 3 (about 3.6 MiB).
+/// Allocates `Buffer(options.level, defaultWindowLog(options.level))` from
+/// `allocator` for the call and frees it before returning; the writer itself
+/// allocates nothing. Returns `error.OutOfMemory`, before reading any input,
+/// if the allocation fails. A caller who wants a different window, or no
+/// allocation, uses `streamAll` with its own `Buffer(max_level, window_log)`.
 pub fn streamAllAlloc(
     allocator: mem.Allocator,
     in: *Io.Reader,
     out: *Io.Writer,
     options: encode.Options,
 ) StreamAllocError!usize {
-    if (options.level == .@"3") {
-        const buffer = try allocator.create(Buffer(level3_default_window_log));
-        defer allocator.destroy(buffer);
-        return streamAll(level3_default_window_log, in, out, buffer, options);
-    }
-    const buffer = try allocator.create(DefaultBuffer);
+    return switch (options.level) {
+        .@"1" => streamAllAllocLevel(.@"1", allocator, in, out, options),
+        .@"2" => streamAllAllocLevel(.@"2", allocator, in, out, options),
+        .@"3" => streamAllAllocLevel(.@"3", allocator, in, out, options),
+    };
+}
+
+/// One level's `streamAllAlloc` arm: the level's capacity at its default
+/// window, allocated for the call and freed after.
+fn streamAllAllocLevel(
+    comptime max_level: encode.Level,
+    allocator: mem.Allocator,
+    in: *Io.Reader,
+    out: *Io.Writer,
+    options: encode.Options,
+) StreamAllocError!usize {
+    const window_log = comptime defaultWindowLog(max_level);
+    const buffer = try allocator.create(Buffer(max_level, window_log));
     defer allocator.destroy(buffer);
-    return streamAll(default_window_log, in, out, buffer, options);
+    return streamAll(max_level, window_log, in, out, buffer, options);
 }
 
 /// Emit the first `emit_len` bytes of the buffered block as one zstd block,
@@ -376,9 +391,9 @@ pub fn streamAllAlloc(
 /// ending up at the front of the block region (`writer.end -= emit_len`).
 ///
 /// A full 128-KiB block whose frame has already saved at least 3 bytes is
-/// offered to the dfast pre-splitter (`split_compress`), which can cut it
-/// into several blocks — the C's own `ZSTD_compress_frameChunk` loop — so one
-/// call may write more than one block; every emitted byte still leaves
+/// offered to the strategy's pre-splitter (`split_compress`), which can cut
+/// it into several blocks — the C's own `ZSTD_compress_frameChunk` loop — so
+/// one call may write more than one block; every emitted byte still leaves
 /// `writer.end -= emit_len`.
 ///
 /// A zero-length emission still writes the frame header if it is not out
@@ -401,7 +416,7 @@ fn emitBlock(w: *Writer, emit_len: usize) Io.Writer.Error!void {
     while (emitted < emit_len) {
         const remaining = emit_len - emitted;
         const size = split_compress.optimalBlockSize(
-            w.params.level,
+            w.params.strategy,
             w.window[0 .. w.block_start + emit_len],
             w.block_start + emitted,
             remaining,
@@ -530,10 +545,18 @@ fn compact(w: *Writer) void {
 // recorded fixtures are in `golden.zig`.
 // ---------------------------------------------------------------------------
 
-/// The encode buffer, on the heap: `Buffer(19)` is about 1.4 MiB and the
-/// decode buffer adds 768 KiB, so the tests keep both off the stack.
-fn makeBuffer(comptime window_log: usize) !*Buffer(window_log) {
-    return testing.allocator.create(Buffer(window_log));
+/// The encode buffer, on the heap: `Buffer(.@"1", 19)` is about 1.5 MiB and
+/// the decode buffer adds 768 KiB, so the tests keep both off the stack.
+fn makeBuffer(comptime window_log: usize) !*Buffer(.@"1", window_log) {
+    return makeLevelBuffer(.@"1", window_log);
+}
+
+/// A level-capacity buffer on the heap, for the level-2 and level-3 tests.
+fn makeLevelBuffer(
+    comptime max_level: encode.Level,
+    comptime window_log: usize,
+) !*Buffer(max_level, window_log) {
+    return testing.allocator.create(Buffer(max_level, window_log));
 }
 
 fn makeReaderBuffer(comptime window_len: usize) !*Reader.Buffer(window_len) {
@@ -545,12 +568,14 @@ fn makeReaderBuffer(comptime window_len: usize) !*Reader.Buffer(window_len) {
 /// landed `Reader` at the same window log, and require identity with the
 /// sentinel rule. Returns the frame's length.
 fn expectRoundTrip(comptime window_log: usize, source: []const u8, chunk: usize) !usize {
-    return expectRoundTripLevel(window_log, source, chunk, .{});
+    return expectRoundTripLevel(.@"1", window_log, source, chunk, .{});
 }
 
-/// `expectRoundTrip` at an explicit level: the frame's options are threaded
-/// through, so a level-3 writer (and a dictionary) round-trips the same way.
+/// `expectRoundTrip` at an explicit level and buffer capacity: the frame's
+/// options are threaded through, so a level-2 or level-3 writer (and a
+/// dictionary) round-trips the same way.
 fn expectRoundTripLevel(
+    comptime max_level: encode.Level,
     comptime window_log: usize,
     source: []const u8,
     chunk: usize,
@@ -559,9 +584,9 @@ fn expectRoundTripLevel(
     const gpa = testing.allocator;
     var out: Io.Writer.Allocating = .init(gpa);
     defer out.deinit();
-    const buffer = try makeBuffer(window_log);
+    const buffer = try makeLevelBuffer(max_level, window_log);
     defer gpa.destroy(buffer);
-    var w: Writer = .init(window_log, &out.writer, buffer, options);
+    var w: Writer = .init(max_level, window_log, &out.writer, buffer, options);
     var pos: usize = 0;
     const step = if (chunk == 0) @max(source.len, 1) else chunk;
     while (pos < source.len) {
@@ -596,7 +621,7 @@ test "Writer: the empty frame is the header, one empty last block, and the check
     defer out.deinit();
     const buffer = try makeBuffer(default_window_log);
     defer gpa.destroy(buffer);
-    var w: Writer = .init(default_window_log, &out.writer, buffer, .{});
+    var w: Writer = .init(.@"1", default_window_log, &out.writer, buffer, .{});
     try w.finish();
     try testing.expectEqualSlices(
         u8,
@@ -624,7 +649,7 @@ test "Writer: the frame header declares the window and no Frame_Content_Size" {
         defer out.deinit();
         const buffer = try makeBuffer(window_log);
         defer gpa.destroy(buffer);
-        var w: Writer = .init(window_log, &out.writer, buffer, .{});
+        var w: Writer = .init(.@"1", window_log, &out.writer, buffer, .{});
         try w.writer.writeAll("hello, zstd");
         try w.finish();
         const header = try frame.parseHeader(out.written()[frame.magic_len..]);
@@ -645,7 +670,7 @@ test "Writer: the zero-data flush writes the header alone" {
     defer out.deinit();
     const buffer = try makeBuffer(default_window_log);
     defer gpa.destroy(buffer);
-    var w: Writer = .init(default_window_log, &out.writer, buffer, .{});
+    var w: Writer = .init(.@"1", default_window_log, &out.writer, buffer, .{});
     try testing.expectEqual(@as(usize, 0), out.written().len);
     try w.writer.flush();
     try testing.expectEqualSlices(
@@ -731,13 +756,13 @@ test "Writer: the block split follows the block region, not the write sizes" {
     defer one.deinit();
     const buffer = try makeBuffer(default_window_log);
     defer gpa.destroy(buffer);
-    var w: Writer = .init(default_window_log, &one.writer, buffer, .{});
+    var w: Writer = .init(.@"1", default_window_log, &one.writer, buffer, .{});
     try w.writer.writeAll(source);
     try w.finish();
 
     var chunked: Io.Writer.Allocating = .init(gpa);
     defer chunked.deinit();
-    var w2: Writer = .init(default_window_log, &chunked.writer, buffer, .{});
+    var w2: Writer = .init(.@"1", default_window_log, &chunked.writer, buffer, .{});
     var pos: usize = 0;
     var step: usize = 1;
     while (pos < source.len) {
@@ -785,7 +810,7 @@ test "Writer: flush mid-stream ends at a block boundary" {
     defer out.deinit();
     const buffer = try makeBuffer(default_window_log);
     defer gpa.destroy(buffer);
-    var w: Writer = .init(default_window_log, &out.writer, buffer, .{});
+    var w: Writer = .init(.@"1", default_window_log, &out.writer, buffer, .{});
     try w.writer.writeAll("hello, ");
     try w.writer.flush();
     const first = out.written().len;
@@ -861,7 +886,7 @@ test "Writer: the one-shot and the Writer agree on every block byte" {
     defer out.deinit();
     const buffer = try makeBuffer(default_window_log);
     defer gpa.destroy(buffer);
-    var w: Writer = .init(default_window_log, &out.writer, buffer, .{});
+    var w: Writer = .init(.@"1", default_window_log, &out.writer, buffer, .{});
     try w.writer.writeAll(&source);
     try w.finish();
 
@@ -935,7 +960,7 @@ test "Writer: the CLI's own streaming frames, byte for byte" {
         defer out.deinit();
         const buffer = try makeBuffer(default_window_log);
         defer gpa.destroy(buffer);
-        var w: Writer = .init(default_window_log, &out.writer, buffer, .{});
+        var w: Writer = .init(.@"1", default_window_log, &out.writer, buffer, .{});
         try w.writer.writeAll(input);
         try w.finish();
         try testing.expectEqual(case.expected.len, out.written().len);
@@ -962,9 +987,9 @@ test "Writer: a small window still compresses against a dictionary" {
     golden.fillShape(.text, &source);
     var out: Io.Writer.Allocating = .init(gpa);
     defer out.deinit();
-    const buffer = try gpa.create(Buffer(10));
+    const buffer = try gpa.create(Buffer(.@"1", 10));
     defer gpa.destroy(buffer);
-    var w: Writer = .init(10, &out.writer, buffer, .{ .level = .@"1", .dict = &trained });
+    var w: Writer = .init(.@"1", 10, &out.writer, buffer, .{ .level = .@"1", .dict = &trained });
     try w.writer.writeAll(&source);
     try w.finish();
     const plain = try gpa.alloc(u8, source.len + sentinel.len);
@@ -1017,7 +1042,7 @@ test "Writer: the with-dictionary frames are the CLI's pipe-form bytes" {
         defer out.deinit();
         const buffer = try makeBuffer(default_window_log);
         defer gpa.destroy(buffer);
-        var w: Writer = .init(default_window_log, &out.writer, buffer, .{
+        var w: Writer = .init(.@"1", default_window_log, &out.writer, buffer, .{
             .level = .@"1",
             .dict = &trained,
         });
@@ -1048,7 +1073,7 @@ test "Writer: a finished or failed writer never reports a false success" {
     var fixed_out: Io.Writer = .fixed(&small);
     const buffer = try makeBuffer(default_window_log);
     defer gpa.destroy(buffer);
-    var w: Writer = .init(default_window_log, &fixed_out, buffer, .{});
+    var w: Writer = .init(.@"1", default_window_log, &fixed_out, buffer, .{});
     try w.writer.writeAll(repeat.repeatString("a", 4096));
     try testing.expectError(error.WriteFailed, w.finish());
     try testing.expectError(error.WriteFailed, w.finish());
@@ -1056,7 +1081,7 @@ test "Writer: a finished or failed writer never reports a false success" {
     // Write and finish after finish.
     var out: Io.Writer.Allocating = .init(gpa);
     defer out.deinit();
-    var w2: Writer = .init(default_window_log, &out.writer, buffer, .{});
+    var w2: Writer = .init(.@"1", default_window_log, &out.writer, buffer, .{});
     try w2.writer.writeAll("hello, zstd");
     try w2.finish();
     try testing.expectError(error.WriteFailed, w2.writer.writeAll("more"));
@@ -1077,6 +1102,7 @@ test "Writer: level 3 round-trips through the landed Reader" {
         for (sizes) |size| {
             golden.fillShape(shape, source[0..size]);
             _ = try expectRoundTripLevel(
+                .@"3",
                 level3_default_window_log,
                 source[0..size],
                 0,
@@ -1088,6 +1114,7 @@ test "Writer: level 3 round-trips through the landed Reader" {
         for ([_]usize{ 100, 4096, 65536, 131072, 300000 }) |size| {
             golden.fillShape(shape, source[0..size]);
             _ = try expectRoundTripLevel(
+                .@"3",
                 level3_default_window_log,
                 source[0..size],
                 0,
@@ -1097,18 +1124,18 @@ test "Writer: level 3 round-trips through the landed Reader" {
     }
     // Chunked writes, the single-byte path included.
     golden.fillShape(.text, &source);
-    _ = try expectRoundTripLevel(level3_default_window_log, source[0..37], 1, .{
+    _ = try expectRoundTripLevel(.@"3", level3_default_window_log, source[0..37], 1, .{
         .level = .@"3",
     });
-    _ = try expectRoundTripLevel(level3_default_window_log, source[0..4096], 1, .{
+    _ = try expectRoundTripLevel(.@"3", level3_default_window_log, source[0..4096], 1, .{
         .level = .@"3",
     });
     golden.fillShape(.mixed, &source);
     inline for (.{ 14, 17, 21 }) |window_log| {
-        _ = try expectRoundTripLevel(window_log, source[0..3000], 1, .{
+        _ = try expectRoundTripLevel(.@"3", window_log, source[0..3000], 1, .{
             .level = .@"3",
         });
-        _ = try expectRoundTripLevel(window_log, &source, 997, .{
+        _ = try expectRoundTripLevel(.@"3", window_log, &source, 997, .{
             .level = .@"3",
         });
     }
@@ -1124,6 +1151,7 @@ test "Writer: level 3 attaches a dictionary and round-trips it" {
         for ([_]usize{ 0, 100, 4096, 8192, 16385, 65536, 200000 }) |size| {
             golden.fillShape(shape, source[0..size]);
             _ = try expectRoundTripLevel(
+                .@"3",
                 level3_default_window_log,
                 source[0..size],
                 0,
@@ -1133,26 +1161,85 @@ test "Writer: level 3 attaches a dictionary and round-trips it" {
     }
 }
 
-test "Writer: the level-3 pumps take the class's window" {
-    // `streamAllAlloc` at level 3 allocates `Buffer(21)` — the dfast class's
-    // own window, the `clevels.h` default row's `W` — and the frame declares
-    // it: 2 MiB, the window the CLI's `zstd -3` pipe form declares.
+test "Writer: level 2 round-trips through the landed Reader" {
+    // RFC 8878 §3.1.1 — the level-2 streaming class (fast in the default row,
+    // windowLog 20) decodes to the source through the landed `Reader`, over
+    // the shapes and the sizes across the block and window boundaries.
+    var source: [600 * 1024]u8 = undefined;
+    const sizes = [_]usize{
+        0,      1,      6,      7,      8,      31,     32,     100,
+        255,    256,    1024,   4096,   16384,  32768,  65536,  131071,
+        131072, 131073, 200000, 262144, 300000, 524288, 524289, 600 * 1024,
+    };
+    for ([_]golden.Shape{ .text, .rle, .random, .skewlit }) |shape| {
+        for (sizes) |size| {
+            golden.fillShape(shape, source[0..size]);
+            _ = try expectRoundTripLevel(.@"2", level2_default_window_log, source[0..size], 0, .{
+                .level = .@"2",
+            });
+        }
+    }
+    for ([_]golden.Shape{ .html, .mixed, .words, .zeros }) |shape| {
+        for ([_]usize{ 100, 4096, 65536, 131072, 300000 }) |size| {
+            golden.fillShape(shape, source[0..size]);
+            _ = try expectRoundTripLevel(.@"2", level2_default_window_log, source[0..size], 0, .{
+                .level = .@"2",
+            });
+        }
+    }
+    golden.fillShape(.text, &source);
+    _ = try expectRoundTripLevel(.@"2", level2_default_window_log, source[0..37], 1, .{
+        .level = .@"2",
+    });
+    _ = try expectRoundTripLevel(.@"2", level2_default_window_log, source[0..4096], 1, .{
+        .level = .@"2",
+    });
+}
+
+test "Writer: level 2 attaches a dictionary and round-trips it" {
+    // RFC 8878 §5 — a streaming writer never knows its length, so it always
+    // attaches the dictionary at the CDict's own widths and strategy.
+    const trained = try Dictionary.parse(golden.dict_trained);
+    var source: [300 * 1024]u8 = undefined;
+    for ([_]golden.Shape{ .text, .rle, .random, .words }) |shape| {
+        for ([_]usize{ 0, 100, 4096, 8192, 16385, 65536, 200000 }) |size| {
+            golden.fillShape(shape, source[0..size]);
+            _ = try expectRoundTripLevel(
+                .@"2",
+                level2_default_window_log,
+                source[0..size],
+                0,
+                .{ .level = .@"2", .dict = &trained },
+            );
+        }
+    }
+}
+
+test "Writer: the level pumps take the class's window" {
+    // `streamAllAlloc` at each level allocates that level's buffer at the
+    // `clevels.h` default row's window — 19 / 20 / 21 for levels 1 / 2 / 3 —
+    // and the frame declares it.
     const gpa = testing.allocator;
     var source: [64 * 1024]u8 = undefined;
     golden.fillShape(.text, &source);
-    var out: Io.Writer.Allocating = .init(gpa);
-    defer out.deinit();
-    var in: Io.Reader = .fixed(&source);
-    const consumed = try streamAllAlloc(gpa, &in, &out.writer, .{ .level = .@"3" });
-    try testing.expectEqual(source.len, consumed);
-    const header = try frame.parseHeader(out.written()[frame.magic_len..]);
-    try testing.expectEqual(@as(u64, 1) << 21, header.window_size);
-    try testing.expectEqual(@as(?u64, null), header.content_size);
-    try testing.expectEqual(
-        @as(usize, 21),
-        defaultWindowLog(.@"3"),
-    );
+    inline for (.{
+        .{ .level = encode.Level.@"1", .log = 19 },
+        .{ .level = encode.Level.@"2", .log = 20 },
+        .{ .level = encode.Level.@"3", .log = 21 },
+    }) |case| {
+        var out: Io.Writer.Allocating = .init(gpa);
+        defer out.deinit();
+        var in: Io.Reader = .fixed(&source);
+        const consumed = try streamAllAlloc(gpa, &in, &out.writer, .{ .level = case.level });
+        try testing.expectEqual(source.len, consumed);
+        const header = try frame.parseHeader(out.written()[frame.magic_len..]);
+        try testing.expectEqual(@as(u64, 1) << case.log, header.window_size);
+        try testing.expectEqual(@as(?u64, null), header.content_size);
+        try testing.expectEqual(@as(usize, case.log), defaultWindowLog(case.level));
+    }
     try testing.expectEqual(@as(usize, 19), defaultWindowLog(.@"1"));
+    try testing.expectEqual(@as(usize, 20), defaultWindowLog(.@"2"));
+    try testing.expectEqual(@as(usize, 21), defaultWindowLog(.@"3"));
 }
 
 test "Writer: random write machinery sequences stay correct" {
@@ -1173,7 +1260,7 @@ test "Writer: random write machinery sequences stay correct" {
         defer expect.deinit(gpa);
         const buffer = try makeBuffer(default_window_log);
         defer gpa.destroy(buffer);
-        var w: Writer = .init(default_window_log, &out.writer, buffer, .{});
+        var w: Writer = .init(.@"1", default_window_log, &out.writer, buffer, .{});
 
         var ops: usize = 0;
         while (ops < 8) : (ops += 1) {
@@ -1247,7 +1334,7 @@ test "Writer: the streamAll pumps round-trip a whole input" {
     const buffer = try makeBuffer(default_window_log);
     defer gpa.destroy(buffer);
     var fixed_in: Io.Reader = .fixed(source);
-    const consumed = try streamAll(default_window_log, &fixed_in, &out.writer, buffer, .{});
+    const consumed = try streamAll(.@"1", default_window_log, &fixed_in, &out.writer, buffer, .{});
     try testing.expectEqual(source.len, consumed);
     // `in` is consumed exactly: the frame's end is the input's end.
     try testing.expectEqual(@as(usize, 0), fixed_in.bufferedLen());
@@ -1266,29 +1353,51 @@ test "Writer: the streamAll pumps round-trip a whole input" {
 
 test "Writer: the buffer sizes are the documented ones" {
     // The caller sizes thread stacks and allocations from these figures
-    // (the README's), so they are pinned here: the history, the block
-    // region, the literals, the emission target, the finder's tables, and
-    // the sequence list, all from `window_log`.
+    // (the README's), so they are pinned here: the level capacity decides
+    // the finder tables (with dictionary-attach widths), the window decides
+    // the rest.
     try testing.expectEqual(@as(usize, 1024), historyLength(10));
     try testing.expectEqual(@as(usize, 1024), blockLength(10));
     try testing.expectEqual(@as(usize, 128 * 1024), blockLength(19));
-    try testing.expectEqual(@as(usize, 1) << 17, longTableEntries(19));
-    try testing.expectEqual(@as(usize, 1) << 16, smallTableEntries(19));
     try testing.expectEqual(@as(usize, 131072 / 3 + 1), sequenceCapacity(19));
-    // The default buffer, field by field, plus whatever alignment pads.
-    const expected = 1024 * 1024 / 2 + 128 * 1024 + // history | block
-        128 * 1024 + // literals
-        128 * 1024 + 3 + // target
-        (1 << 17) * 4 + // long table (the level-3 dictionary's widest hashLog)
-        (1 << 16) * 4 + // small table (the level-3 dictionary's widest chainLog)
-        (131072 / 3 + 1) * @sizeOf(sequences_compress.Sequence); // sequences
-    // The sum, plus the alignment padding before the u32 tables.
-    try testing.expectEqual(expected + 1, @sizeOf(DefaultBuffer));
-    try testing.expectEqual(@as(usize, 2_228_232), @sizeOf(DefaultBuffer));
-    // A small window keeps the same table capacity: the dictionary's widths
-    // do not follow the window.
-    try testing.expectEqual(@as(usize, 1) << 17, longTableEntries(10));
-    try testing.expectEqual(@as(usize, 1) << 16, smallTableEntries(10));
+    try testing.expectEqual(block_compress.TableCapacity{
+        .long_entries = 1 << 15,
+        .small_entries = 0,
+    }, block_compress.tableCapacity(1));
+    try testing.expectEqual(block_compress.TableCapacity{
+        .long_entries = 1 << 16,
+        .small_entries = 1 << 14,
+    }, block_compress.tableCapacity(2));
+    try testing.expectEqual(block_compress.TableCapacity{
+        .long_entries = 1 << 17,
+        .small_entries = 1 << 16,
+    }, block_compress.tableCapacity(3));
+    // The default buffer, field by field, plus whatever alignment pads: a
+    // 512 KiB window and the level-1 table envelope (long 1 << 15, no small
+    // table).
+    try testing.expectEqual(@as(usize, 1_572_872), @sizeOf(DefaultBuffer));
+    // The level-2 default window log 20 buffer: 1 MiB history + the level-2
+    // tables (long 1 << 16 + small 1 << 14).
+    try testing.expectEqual(
+        @as(usize, 2_293_768),
+        @sizeOf(Buffer(.@"2", level2_default_window_log)),
+    );
+    // The level-3 default window log 21 buffer: 2 MiB history + long
+    // 1 << 17 + small 1 << 16.
+    try testing.expectEqual(
+        @as(usize, 3_801_096),
+        @sizeOf(Buffer(.@"3", level3_default_window_log)),
+    );
+    // A small window keeps the level's table capacity: the dictionary's
+    // widths do not follow the window.
+    try testing.expectEqual(
+        @as(usize, (1 << 15) * 4),
+        @sizeOf(@FieldType(Buffer(.@"1", 10), "long_table")),
+    );
+    try testing.expectEqual(
+        @as(usize, 0),
+        @sizeOf(@FieldType(Buffer(.@"1", 10), "small_table")),
+    );
 }
 
 /// The frame header's length, from the parsed descriptor: the magic, the

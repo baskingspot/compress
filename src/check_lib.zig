@@ -74,6 +74,7 @@ export fn checkZlib() void {
 export fn checkZstd() void {
     var input: Io.Reader = .fixed(&source);
     var output: Io.Writer = .fixed(&target);
+    var encode_buffer: zstd.encode.DefaultBuffer = undefined;
     var writer_buffer: zstd.Writer.DefaultBuffer = undefined;
     var reader_buffer: zstd.Reader.DefaultBuffer = undefined;
 
@@ -81,8 +82,13 @@ export fn checkZstd() void {
     _ = zstd.Dictionary.parse(&source) catch dictionary;
     _ = zstd.encode.maxCompressedLength(source.len);
     _ = zstd.encode.compress(&source, &target, .{ .dict = &dictionary }) catch 0;
+    _ = zstd.encode.compressBuffered(.@"1", &source, &target, &encode_buffer, .{
+        .dict = &dictionary,
+    }) catch 0;
+    _ = zstd.encode.compressAlloc(std.heap.page_allocator, &source, &target, .{}) catch 0;
     _ = zstd.decode.decompress(&source, &target, &dictionary) catch 0;
     _ = zstd.Writer.streamAll(
+        .@"1",
         zstd.Writer.default_window_log,
         &input,
         &output,
