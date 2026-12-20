@@ -957,7 +957,7 @@ reference's own fast-path rule.
   one-shot against the streaming `Reader` (`fuzzDifferential`: same verdict,
   same named class through `sharedName`, same bytes, `§9.1`'s window cap, and
   T4's exact boundary). The encode side's self-round-trip is `fuzzEncode` and
-  `fuzzEncodeStream`; `just brotli-oracle` is the external half (q3 byte
+  `fuzzEncodeStream`; `just brotli-oracle` is the external half (q0-q3 byte
   parity for the one-shot). The targets:
   `fuzzGoldenCorpus` (every vector at the exact cap, with slack, and one byte
   short, the refusal classes pinned), `fuzzTruncation` (`§10`'s prefix rule,
@@ -1046,12 +1046,15 @@ reference's own fast-path rule.
 
 ## Oracles
 
-- **The CLI: nixpkgs `brotli` 1.2.0** (already in `flake.nix`, the same tag as
-  the C pin). Its `-v` output (`reason: FORMAT_* (<n>)`) is the error-message
-  surface the conformance lane asserts against.
-- **google/brotli v1.2.0 C** (MIT; the tag's commit is `028fb5a`): the
-  reference decoder and the native ceiling. The repo's master HEAD is eleven
-  days past the tag with one extension-surface commit, so the tag is the pin.
+- **The CLI: nixpkgs `brotli` 1.2.1** (the flake's nixpkgs resolves 1.2.1;
+  the oracle admits 1.2.0 up). Its `-v` output (`reason: FORMAT_* (<n>)`) is
+  the error-message surface the conformance lane asserts against.
+- **google/brotli v1.2.1 C** (MIT): the encoder source of record; `c/enc` and
+  `c/tools` are byte-for-byte identical between v1.2.0 (commit `028fb5a`,
+  the decoder port's tag) and v1.2.1, and the two CLIs emit identical bytes on
+  the 132-row research sweep. The decoder's T9 fix is the only behavioral
+  difference, in `c/dec`; v1.2.0 remains the tag the decoder's own decoder
+  strings were read from.
 - **andybalholm/brotli v1.2.6** (MIT): the Go reference — a direct port of the
   C decoder with the same error names and the byte-identical dictionary. This
   is brotli's klauspost seat (klauspost/compress ships no brotli — premise
@@ -1101,6 +1104,16 @@ harness: `decode <stream-file> <cap-bytes>` for the one-shot and, since slice
   verdict: refuse together, or byte-identical output;
 - the Go encoder's 40 streams (qualities 0/1/5/9/11 × the 8 inputs) — a
   second encoder family, decoded by ours and by the CLI.
+
+**The quality ladder's extension.** The lane now pins `encode` parity for
+every implemented quality q0..q3 over the conformance inputs, the extra seed
+files, the 22-size boundary ladder, and the file-form decode lane (q0-q3 plus
+q5/q11 decode anchors); the Writer rows cover q0..q3 × windows 10/16/22/24
+and the stream contract (decoded by the CLI, Go, and ours). The fixed row
+total is `EXPECTED_ROWS = 590`; the truncation and corruption batteries scale
+with the input files and stream lengths and are reported separately. The
+oracle harness takes the numeric quality on `encode`/`encode-stream` and
+refuses q4..q11 with `UnsupportedQuality`.
 
 The corpus row (the 45 reference vectors) is deferred per F8. `just test`
 keeps the committed golden vectors (the CLI-verified ones) in the unit suite,

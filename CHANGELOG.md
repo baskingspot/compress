@@ -7,6 +7,12 @@ All notable changes to compress are recorded here. The format follows
 
 ### Added
 
+- `brotli.encode.Level` and `brotli.encode.Options`: quality classes `@"0"`
+  through `@"3"` for the brotli encoder, defaulting to `@"3"` (the previous
+  bytes and speed). `brotli.encode.compress`, `brotli.Writer.init`, and
+  `brotli.Writer.streamAll` take `Options`; the one-shot is byte-identical to
+  the CLI's file form at each of q0-q3, and `Level.fromInt` returns `null`
+  for the unimplemented q4-q11.
 - `lz4.encode.compressBlock` and `lz4.decode.decompressBlock`: raw LZ4 blocks
   over caller-owned buffers, with `lz4.encode.maxCompressedLength` for sizing
   and the decoded length supplied as the decode target's length. No allocation,

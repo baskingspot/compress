@@ -94,6 +94,27 @@ and dependency with a license that is not ours.
   written from the RFC; the reference is the differential oracle. Attribution:
   Copyright the Brotli Authors, https://github.com/google/brotli; the RFC's
   authors for the data.
+- `src/brotli/encode.zig`, `encode_match.zig`, `encode_huffman.zig`,
+  `encode_bits.zig`, `encode_math.zig`, `encode_params.zig`,
+  `encode_fragment.zig`, `encode_fragment_common.zig`,
+  `encode_fragment_two_pass.zig`, `encode_dict.zig`, `encode_dict_data.zig`,
+  `encode_static_data.zig`, `encode_dict.bin.base64`, and `Writer.zig`: the
+  brotli encoder at the reference's q0-q3 classes is ported from google/brotli
+  v1.2.1 (MIT) `c/enc/` (`encode.c`, `compress_fragment.c`,
+  `compress_fragment_two_pass.c`, `brotli_bit_stream.c`,
+  `entropy_encode.c`, `entropy_encode_static.h`, `hash.h`,
+  `hash_longest_match_quickly_inc.h`, `hash_base.h`, `backward_references_inc.h`,
+  `command.h`, `prefix.h`, `quality.h`, `params.h`, `fast_log.c`,
+  `dictionary_hash.c`/`dictionary_hash_inc.h`, `encoder_dict.c`) and
+  `c/tools/brotli.c`'s window/chunk rules. The fast static-dictionary table is
+  generated from the shipped dictionary and NDBITS by
+  `scripts/brotli_encoder_dict_gen.py`; the static entropy tables are
+  transcribed from `entropy_encode_static.h` and `encode.c`. The source of
+  record tag is v1.2.1: the flake's nixpkgs resolves brotli 1.2.1, and
+  google/brotli's `c/enc` and `c/tools` are byte-for-byte identical between
+  v1.2.0 and v1.2.1 (only the decoder's T9 fix and the version header
+  moved; the two CLIs emit identical bytes on the research's 132-row sweep).
+  Attribution: Copyright the Brotli Authors, https://github.com/google/brotli.
 - `src/flate/decode.zig` lineage: the two-level Huffman decode table (a
   9-bit primary table plus a chained chase for longer codes) follows the
   algorithm in zlib's `doc/algorithm.txt` (zlib license, studied), as used by

@@ -81,7 +81,7 @@ export fn encode(codec: u32, level: u32, source_len: u32) i32 {
                 .{ .level = lvl },
             ) catch return -3;
         },
-        5 => compress.brotli.encode.compress(source, &output) catch return -3,
+        5 => compress.brotli.encode.compress(source, &output, .{}) catch return -3,
         else => return -1,
     };
     return @intCast(n);

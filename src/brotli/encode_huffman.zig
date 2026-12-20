@@ -11,6 +11,13 @@
 const std = @import("std");
 const assert = std.debug.assert;
 
+const fastmem = @import("fastmem");
+
+const bits_mod = @import("encode_bits.zig");
+const BitWriter = bits_mod.BitWriter;
+const EmitError = bits_mod.EmitError;
+const static_tables = @import("encode_static_data.zig");
+
 /// One node of the builder's merge: a leaf carries its symbol in `value`
 /// (`left < 0`), an internal node carries its children's pool indices.
 /// The reference's `HuffmanTree`.
@@ -35,10 +42,16 @@ fn lessThan(a: Node, b: Node) bool {
     return a.value > b.value;
 }
 
+/// The fast builder's comparator: count only, no symbol tie-break
+/// (`SortHuffmanTree` in `brotli_bit_stream.c`).
+fn lessFast(a: Node, b: Node) bool {
+    return a.count < b.count;
+}
+
 /// The reference's `SortHuffmanTreeItems`: insertion sort below 13 items,
 /// Shell sort over the fixed gaps above. Ported as written — a different
 /// sort with the same comparator can produce a different tree.
-fn sortItems(items: []Node) void {
+fn sortItems(items: []Node, comptime less: fn (Node, Node) bool) void {
     const n = items.len;
     if (n < 13) {
         var i: usize = 1;
@@ -46,7 +59,7 @@ fn sortItems(items: []Node) void {
             const tmp = items[i];
             var k: usize = i;
             var j: usize = i - 1;
-            while (lessThan(tmp, items[j])) {
+            while (less(tmp, items[j])) {
                 items[k] = items[j];
                 k = j;
                 if (j == 0) break;
@@ -63,7 +76,7 @@ fn sortItems(items: []Node) void {
         while (i < n) : (i += 1) {
             const tmp = items[i];
             var j: usize = i;
-            while (j >= gap and lessThan(tmp, items[j - gap])) : (j -= gap) {
+            while (j >= gap and less(tmp, items[j - gap])) : (j -= gap) {
                 items[j] = items[j - gap];
             }
             items[j] = tmp;
@@ -123,7 +136,7 @@ pub fn createTree(data: []const u32, tree_limit: u8, tree: []Node, depth: []u8) 
             depth[@intCast(tree[0].value)] = 1;
             break;
         }
-        sortItems(tree[0..n]);
+        sortItems(tree[0..n], lessThan);
         tree[n] = sentinel;
         tree[n + 1] = sentinel;
         var leaf: usize = 0;
@@ -336,6 +349,348 @@ pub fn writeHuffmanTree(
             previous_value = value;
         }
         i += reps;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tree emission (§3.4, §3.5) and the fast builder
+// ---------------------------------------------------------------------------
+
+/// The per-tree scratch for the general emission's §3.5 run-length
+/// serialization. Every caller owns one (the one-shot's `Scratch`, a fragment
+/// arena, or a local stack variable).
+pub const EmitScratch = struct {
+    tree_symbols: [704]u8 = undefined,
+    tree_extra_bits: [704]u8 = undefined,
+    code_length_depth: [18]u8 = undefined,
+    code_length_bits: [18]u16 = undefined,
+};
+
+/// §3.4's simple form: the two-bit form code, NSYM-1, the symbols in
+/// depth-sorted order, and the tree-select bit at NSYM 4.
+fn storeSimpleHuffmanTree(
+    comptime W: type,
+    w: *W,
+    depths: []const u8,
+    symbols: []usize,
+    max_bits: u6,
+) EmitError!void {
+    try w.writeBits(1, 2);
+    try w.writeBits(symbols.len - 1, 2);
+    // The reference's in-place selection sort: by depth, ascending.
+    for (0..symbols.len) |i| {
+        for (i + 1..symbols.len) |j| {
+            if (depths[symbols[j]] < depths[symbols[i]]) {
+                const tmp = symbols[j];
+                symbols[j] = symbols[i];
+                symbols[i] = tmp;
+            }
+        }
+    }
+    for (symbols) |symbol| try w.writeBits(symbol, max_bits);
+    if (symbols.len == 4) try w.writeBits(@intFromBool(depths[symbols[0]] == 1), 1);
+}
+
+/// §3.5's static code for the code-length code's own lengths: symbols 0-5
+/// with the fixed bit patterns.
+const code_length_order = [18]u8{ 1, 2, 3, 4, 0, 5, 17, 6, 16, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
+const code_length_symbols = [6]u8{ 0, 7, 3, 2, 1, 15 };
+const code_length_bit_lengths = [6]u8{ 2, 4, 3, 2, 2, 4 };
+
+/// §3.5 — `BrotliStoreHuffmanTreeOfHuffmanTreeToBitMask`: HSKIP and the
+/// code-length code's own lengths, in the fixed order, with trailing zeros
+/// dropped.
+fn storeCodeLengthCode(
+    comptime W: type,
+    w: *W,
+    num_codes: usize,
+    depths: []const u8,
+) EmitError!void {
+    var skip_some: usize = 0;
+    var codes_to_store: usize = code_length_order.len;
+    if (num_codes > 1) {
+        while (codes_to_store > 0) : (codes_to_store -= 1) {
+            if (depths[code_length_order[codes_to_store - 1]] != 0) break;
+        }
+    }
+    if (depths[code_length_order[0]] == 0 and depths[code_length_order[1]] == 0) {
+        skip_some = 2;
+        if (depths[code_length_order[2]] == 0) skip_some = 3;
+    }
+    try w.writeBits(skip_some, 2);
+    var i = skip_some;
+    while (i < codes_to_store) : (i += 1) {
+        const l = depths[code_length_order[i]];
+        try w.writeBits(code_length_symbols[l], @intCast(code_length_bit_lengths[l]));
+    }
+}
+
+/// §3.5 — `BrotliStoreHuffmanTreeToBitMask`: the serialized depth sequence
+/// under the code-length code, plus the 16/17 repeats' extra bits.
+fn storeTreeToBitMask(
+    comptime W: type,
+    w: *W,
+    symbols: []const u8,
+    extra_bits: []const u8,
+    depths: []const u8,
+    bits: []const u16,
+) EmitError!void {
+    for (symbols, extra_bits) |symbol, extra| {
+        try w.writeBits(bits[symbol], @intCast(depths[symbol]));
+        switch (symbol) {
+            16 => try w.writeBits(extra, 2),
+            17 => try w.writeBits(extra, 3),
+            else => {},
+        }
+    }
+}
+
+/// §3.5 — `BrotliStoreHuffmanTree`: the complex form. The depth sequence is
+/// run-length serialized, the code-length code is built over the 18 symbols
+/// (tree limit 5), and both are emitted.
+pub fn storeHuffmanTree(
+    comptime W: type,
+    w: *W,
+    depths: []const u8,
+    tree: []Node,
+    scratch: *EmitScratch,
+) EmitError!void {
+    var tree_size: usize = 0;
+    writeHuffmanTree(depths, &scratch.tree_symbols, &scratch.tree_extra_bits, &tree_size);
+    var histogram: [18]u32 = @splat(0);
+    for (scratch.tree_symbols[0..tree_size]) |symbol| histogram[symbol] += 1;
+    var num_codes: usize = 0;
+    var code: usize = 0;
+    for (histogram, 0..) |count, i| {
+        if (count != 0) {
+            if (num_codes == 0) {
+                code = i;
+                num_codes = 1;
+            } else if (num_codes == 1) {
+                num_codes = 2;
+                break;
+            }
+        }
+    }
+    const cl_depth = &scratch.code_length_depth;
+    fastmem.set(u8, cl_depth, 0);
+    createTree(&histogram, 5, tree, cl_depth);
+    convertBitDepthsToSymbols(cl_depth, &scratch.code_length_bits);
+    try storeCodeLengthCode(W, w, num_codes, cl_depth);
+    if (num_codes == 1) cl_depth[code] = 0;
+    try storeTreeToBitMask(
+        W,
+        w,
+        scratch.tree_symbols[0..tree_size],
+        scratch.tree_extra_bits[0..tree_size],
+        cl_depth,
+        &scratch.code_length_bits,
+    );
+}
+
+/// The reference's `BuildAndStoreHuffmanTree`: count the used symbols; one
+/// symbol takes the four-bit form, up to four the simple form, and the rest
+/// the complex form.
+pub fn buildAndStoreHuffmanTree(
+    comptime W: type,
+    w: *W,
+    histogram: []const u32,
+    alphabet_size: u16,
+    tree: []Node,
+    depths: []u8,
+    bits: []u16,
+    scratch: *EmitScratch,
+) EmitError!void {
+    var count: usize = 0;
+    var s4: [4]usize = @splat(0);
+    for (histogram, 0..) |count_i, i| {
+        if (count_i != 0) {
+            if (count < 4) {
+                s4[count] = i;
+            } else if (count > 4) {
+                break;
+            }
+            count += 1;
+        }
+    }
+    var max_bits: u6 = 0;
+    var counter = alphabet_size - 1;
+    while (counter != 0) : (counter >>= 1) max_bits += 1;
+    if (count <= 1) {
+        try w.writeBits(1, 4);
+        try w.writeBits(s4[0], max_bits);
+        depths[s4[0]] = 0;
+        bits[s4[0]] = 0;
+        return;
+    }
+    fastmem.set(u8, depths[0..histogram.len], 0);
+    createTree(histogram, 15, tree, depths);
+    convertBitDepthsToSymbols(depths[0..histogram.len], bits[0..histogram.len]);
+    if (count <= 4) {
+        try storeSimpleHuffmanTree(W, w, depths, s4[0..count], max_bits);
+    } else {
+        try storeHuffmanTree(W, w, depths[0..histogram.len], tree, scratch);
+    }
+}
+
+/// §3.5's static code-length code, 40 bits.
+fn storeStaticCodeLengthCode(comptime W: type, w: *W) EmitError!void {
+    try w.writeBits(0x000000FF55555554, 40);
+}
+
+/// q2's `StoreStaticCommandHuffmanTree`: 59 bits (56 + 3 zero).
+pub fn storeStaticCommandHuffmanTree(comptime W: type, w: *W) EmitError!void {
+    try w.writeBits(0x0092624416307003, 56);
+    try w.writeBits(0, 3);
+}
+
+/// q2's `StoreStaticDistanceHuffmanTree`: 28 bits.
+pub fn storeStaticDistanceHuffmanTree(comptime W: type, w: *W) EmitError!void {
+    try w.writeBits(0x000000000369DC03, 28);
+}
+
+/// The reference's `BrotliBuildAndStoreHuffmanTreeFast`: the fast builder
+/// used by q0/q1's literal trees and q2's fresh trees. It sorts by count
+/// only (no symbol tie-break), caps depth at 14, and in the complex form
+/// always emits the fixed 40-bit code-length code and the precomputed RLE
+/// tables from `entropy_encode_static.h`. `histogram_total` is the sum of
+/// the histogram's counts; the builder trims its alphabet at the highest
+/// symbol the total accounts for.
+pub fn buildAndStoreHuffmanTreeFast(
+    comptime W: type,
+    w: *W,
+    histogram: []const u32,
+    histogram_total: usize,
+    max_bits: u6,
+    depth: []u8,
+    bits_table: []u16,
+    tree: []Node,
+) EmitError!void {
+    var count: usize = 0;
+    var symbols: [4]usize = @splat(0);
+    var length: usize = 0;
+    var total = histogram_total;
+    while (total != 0) {
+        if (histogram[length] != 0) {
+            if (count < 4) symbols[count] = length;
+            count += 1;
+            total -= histogram[length];
+        }
+        length += 1;
+    }
+    if (count <= 1) {
+        try w.writeBits(1, 4);
+        try w.writeBits(symbols[0], max_bits);
+        depth[symbols[0]] = 0;
+        bits_table[symbols[0]] = 0;
+        return;
+    }
+    fastmem.set(u8, depth[0..length], 0);
+    var count_limit: u32 = 1;
+    while (true) : (count_limit *%= 2) {
+        var node_index: usize = 0;
+        var l = length;
+        while (l != 0) {
+            l -= 1;
+            if (histogram[l] != 0) {
+                tree[node_index] = .{
+                    .count = @max(histogram[l], count_limit),
+                    .left = -1,
+                    .value = @intCast(l),
+                };
+                node_index += 1;
+            }
+        }
+        const n = node_index;
+        sortItems(tree[0..n], lessFast);
+        tree[n] = sentinel;
+        tree[n + 1] = sentinel;
+        var i: usize = 0;
+        var j: usize = n + 1;
+        var k: usize = n - 1;
+        while (k > 0) : (k -= 1) {
+            var left: usize = undefined;
+            var right: usize = undefined;
+            if (tree[i].count <= tree[j].count) {
+                left = i;
+                i += 1;
+            } else {
+                left = j;
+                j += 1;
+            }
+            if (tree[i].count <= tree[j].count) {
+                right = i;
+                i += 1;
+            } else {
+                right = j;
+                j += 1;
+            }
+            const parent_index = 2 * n - k;
+            tree[parent_index] = .{
+                .count = tree[left].count +% tree[right].count,
+                .left = @intCast(left),
+                .value = @intCast(right),
+            };
+            tree[parent_index + 1] = sentinel;
+        }
+        if (setDepth(2 * n - 1, tree, depth, 14)) break;
+    }
+    convertBitDepthsToSymbols(depth[0..length], bits_table[0..length]);
+    if (count <= 4) {
+        try w.writeBits(1, 2);
+        try w.writeBits(count - 1, 2);
+        for (0..count) |i| {
+            for (i + 1..count) |j| {
+                if (depth[symbols[j]] < depth[symbols[i]]) {
+                    const tmp = symbols[j];
+                    symbols[j] = symbols[i];
+                    symbols[i] = tmp;
+                }
+            }
+        }
+        for (symbols[0..count]) |symbol| try w.writeBits(symbol, max_bits);
+        if (count == 4) try w.writeBits(@intFromBool(depth[symbols[0]] == 1), 1);
+        return;
+    }
+    try storeStaticCodeLengthCode(W, w);
+    var previous_value: u8 = 8;
+    var pos: usize = 0;
+    while (pos < length) {
+        const value = depth[pos];
+        var reps: usize = 1;
+        var k = pos + 1;
+        while (k < length and depth[k] == value) : (k += 1) reps += 1;
+        pos += reps;
+        if (value == 0) {
+            try w.writeBits(
+                static_tables.zero_reps_bits[reps],
+                @intCast(static_tables.zero_reps_depth[reps]),
+            );
+        } else {
+            if (previous_value != value) {
+                try w.writeBits(
+                    static_tables.code_length_bits[value],
+                    @intCast(static_tables.code_length_depth[value]),
+                );
+                reps -= 1;
+            }
+            if (reps < 3) {
+                while (reps != 0) {
+                    reps -= 1;
+                    try w.writeBits(
+                        static_tables.code_length_bits[value],
+                        @intCast(static_tables.code_length_depth[value]),
+                    );
+                }
+            } else {
+                reps -= 3;
+                try w.writeBits(
+                    static_tables.nonzero_reps_bits[reps],
+                    @intCast(static_tables.nonzero_reps_depth[reps]),
+                );
+            }
+            previous_value = value;
+        }
     }
 }
 

@@ -327,8 +327,8 @@ The pin is the CLI, and the CLI's file form is not always the reference
   per-level working arrays as its stack locals: at `q3` the 256-KiB bucket
   table, the delayed-command buffer, and the tree-build scratch — about
   600 KiB; at `q1` the 512-KiB fragment table, the command and literal
-  buffers for one 128-KiB block, and the fragment arena — about 870 KiB; at
-  `q0` about 140 KiB. Give encoding threads 1.5 MiB or more; a `Writer`
+  buffers for one 128-KiB block, and the fragment arena — about 900 KiB; at
+  `q0` about 150 KiB. Give encoding threads 1.5 MiB or more; a `Writer`
   keeps all of its state in its `Buffer`.
 - **Reader input.** `input` needs a buffer of at least 4 bytes (the widest
   field the bit reader assembles is 24 bits); `Io.Reader.fixed` always
@@ -362,23 +362,25 @@ repeat, run, and digits inputs at five qualities, the `-w 10` ring vector,
 and one 34,382-byte mixed text — each decoded byte-exact through both the
 one-shot and the streaming reader, with a check on every decode that no byte
 past the decoded length was written. The encoder's half: every shape round
-trips through `compress` and through a `Writer` at every window class (the
-streaming form fed everything at once emits the one-shot's exact bytes), a
-`Writer`'s forced flush is a valid stream prefix, the empty input and the
-one-byte input are pinned to the CLI's own bytes. The 45-vector reference
-corpus is not vendored.
+trips through `compress` and through a `Writer` at every window class and
+every implemented level, the compact per-quality CLI rows (and q2's
+>128-command fresh-tree row) are byte-identical, the empty and one-byte
+inputs are pinned to the CLI's own bytes per level, and a `Writer`'s forced
+flush stays a valid stream. The 45-vector reference corpus is not vendored.
 `just fuzz 1M` runs the fuzz targets (safe only): the decoder's corpus,
 mutation, differential, and layer targets, and the encoder's round trip —
 every stream `compress` or a `Writer` writes decodes back to its input, with
 the guard past the decoded length untouched.
 `just brotli-oracle` cross-checks both directions against the pinned reference
-CLI (brotli 1.2.0) and andybalholm/brotli. Decode: the CLI's quality sweep
-(eight inputs × qualities 0..11), its window, file, metadata, and
-trailing-byte rows, and the Go port's own 40 streams, with the truncation
+CLI (brotli 1.2.1 in the flake; the encoder source is identical to 1.2.0's
+and the check admits 1.2.0 up) and andybalholm/brotli. Decode: the CLI's
+quality sweep (eight inputs × qualities 0..11), its window, file, metadata,
+and trailing-byte rows, and the Go port's own 40 streams, with the truncation
 and corruption batteries asserting the references' verdicts. Encode: our
-one-shot's stream is byte-identical to the CLI's file form on every row, and
-every stream our encoder writes — one-shot and `Writer`, every window — is
-decoded by the CLI, the Go reference, and our own decoder.
+one-shot's stream is byte-identical to the CLI's file form at every
+implemented quality (q0-q3) on every row, and every stream our encoder writes
+— one-shot and `Writer`, every implemented quality and window — is decoded by
+the CLI, the Go reference, and our own decoder.
 `just bench` runs the local benchmarks; local numbers are not performance
 claims.
 
