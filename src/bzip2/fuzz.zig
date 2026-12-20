@@ -442,6 +442,8 @@ fn applyMutation(
     run: usize,
     value: usize,
 ) []const u8 {
+    // aarch64-macos takes fastmem's generic Zig unroll path; raise the quota.
+    @setEvalBranchQuota(100_000);
     assert(out.len >= base.len + growth_max);
     const len = base.len;
     switch (op) {

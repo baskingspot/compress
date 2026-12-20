@@ -94,6 +94,8 @@ const Mutation = enum(u8) {
 
 /// Apply one mutation to `source` into `out` and return the slice.
 fn mutate(source: []const u8, op: Mutation, at: usize, value: usize, out: []u8) []const u8 {
+    // aarch64-macos takes fastmem's generic Zig unroll path; raise the quota.
+    @setEvalBranchQuota(100_000);
     const len = source.len;
     switch (op) {
         .none => {

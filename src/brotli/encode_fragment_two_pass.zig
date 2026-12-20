@@ -364,6 +364,8 @@ fn createCommands(
 /// trees from `cmd_histo`, the q1 compact-command remap hoops, and the full
 /// 704-symbol command tree plus the 64-symbol distance tree.
 fn buildAndStoreCommandPrefixCode(arena: *FragmentArena, storage: *Storage) EmitError!void {
+    // aarch64-macos takes fastmem's generic Zig unroll path; raise the quota.
+    @setEvalBranchQuota(100_000);
     fastmem.set(u8, arena.tmp_depth[0..], 0);
     huffman.createTree(
         arena.cmd_histo[0..64],

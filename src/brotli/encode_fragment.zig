@@ -141,6 +141,8 @@ fn buildAndStoreLiteralPrefixCode(
 /// the command bits through the compact-to-full alphabet remap hoops, and
 /// stores the full 704-symbol command tree and 64-symbol distance tree.
 fn buildAndStoreCommandPrefixCode(arena: *FragmentArena, storage: *Storage) EmitError!void {
+    // aarch64-macos takes fastmem's generic Zig unroll path; raise the quota.
+    @setEvalBranchQuota(100_000);
     fastmem.set(u8, arena.tmp_depth[0..], 0);
     huffman.createTree(
         arena.cmd_histo[0..64],
