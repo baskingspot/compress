@@ -11,7 +11,9 @@ const std = @import("std");
 const testing = std.testing;
 
 const bits = @import("bits.zig");
+const block = @import("block.zig");
 const buffer = @import("buffer.zig");
+const bwt = @import("bwt.zig");
 const common = @import("common.zig");
 const crc32 = @import("crc32.zig");
 const frame = @import("frame.zig");
@@ -19,7 +21,9 @@ const huffman = @import("huffman.zig");
 
 test {
     _ = bits;
+    _ = block;
     _ = buffer;
+    _ = bwt;
     _ = common;
     _ = crc32;
     _ = frame;
