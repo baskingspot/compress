@@ -151,21 +151,7 @@ pub const State = struct {
     /// and the repeat distances (`lzma_decoder_reset`). The dictionary size
     /// and property values stay.
     pub fn resetState(self: *State) void {
-        const probs = self.probs;
-        fastmem.set(u16, probs.is_match[0..], prob_init);
-        fastmem.set(u16, probs.is_rep[0..], prob_init);
-        fastmem.set(u16, probs.is_rep_g0[0..], prob_init);
-        fastmem.set(u16, probs.is_rep_g1[0..], prob_init);
-        fastmem.set(u16, probs.is_rep_g2[0..], prob_init);
-        fastmem.set(u16, probs.is_rep0_long[0..], prob_init);
-        for (&probs.pos_slot) |*tree| fastmem.set(u16, tree[0..], prob_init);
-        fastmem.set(u16, probs.pos_decoders[0..], prob_init);
-        fastmem.set(u16, probs.pos_align[0..], prob_init);
-        resetLen(&probs.len);
-        resetLen(&probs.rep_len);
-        const shift: u4 = @intCast(self.lc + self.lp);
-        const lit_count: usize = @as(usize, literal_coder_size) << shift;
-        fastmem.set(u16, probs.lit[0..lit_count], prob_init);
+        resetProbs(self.probs, self.lc + self.lp);
         self.state = 0;
         self.reps = .{ 0, 0, 0, 0 };
     }
@@ -325,9 +311,29 @@ pub const State = struct {
 };
 
 /// The `(1 << bits) - 1` low-bits mask used for `posState` and the literal
-/// position context.
-fn posMask(bits: u8) u64 {
+/// position context. Shared by the decoder and encoder position contexts.
+pub fn posMask(bits: u8) u64 {
     return (@as(u64, 1) << @intCast(bits)) - 1;
+}
+
+/// Reset the probability model's fixed tables and the `1 << lc_lp` literal
+/// coder tables to `prob_init`. Shared by the LZMA decoder's state reset and
+/// the encoder's state reset (LZMA2's state-reset chunk modes).
+pub fn resetProbs(probs: *Probs, lc_lp: u8) void {
+    fastmem.set(u16, probs.is_match[0..], prob_init);
+    fastmem.set(u16, probs.is_rep[0..], prob_init);
+    fastmem.set(u16, probs.is_rep_g0[0..], prob_init);
+    fastmem.set(u16, probs.is_rep_g1[0..], prob_init);
+    fastmem.set(u16, probs.is_rep_g2[0..], prob_init);
+    fastmem.set(u16, probs.is_rep0_long[0..], prob_init);
+    for (&probs.pos_slot) |*tree| fastmem.set(u16, tree[0..], prob_init);
+    fastmem.set(u16, probs.pos_decoders[0..], prob_init);
+    fastmem.set(u16, probs.pos_align[0..], prob_init);
+    resetLen(&probs.len);
+    resetLen(&probs.rep_len);
+    const shift: u4 = @intCast(lc_lp);
+    const lit_count: usize = @as(usize, literal_coder_size) << shift;
+    fastmem.set(u16, probs.lit[0..lit_count], prob_init);
 }
 
 fn resetLen(len: *LenProbs) void {
@@ -351,24 +357,24 @@ fn decodeLen(rc: *range.Decoder, len: *LenProbs, pos_state: usize) range.StepErr
 }
 
 /// `UpdateState_Literal`.
-fn updateLiteral(state: u8) u8 {
+pub fn updateLiteral(state: u8) u8 {
     if (state < 4) return 0;
     if (state < 10) return state - 3;
     return state - 6;
 }
 
 /// `UpdateState_Match`.
-fn updateMatch(state: u8) u8 {
+pub fn updateMatch(state: u8) u8 {
     return if (state < 7) 7 else 10;
 }
 
 /// `UpdateState_Rep`.
-fn updateRep(state: u8) u8 {
+pub fn updateRep(state: u8) u8 {
     return if (state < 7) 8 else 11;
 }
 
 /// `UpdateState_ShortRep`.
-fn updateShortRep(state: u8) u8 {
+pub fn updateShortRep(state: u8) u8 {
     return if (state < 7) 9 else 11;
 }
 

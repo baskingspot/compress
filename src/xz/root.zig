@@ -23,8 +23,11 @@ test {
     _ = @import("fuzz.zig");
     _ = @import("golden.zig");
     _ = @import("lzma.zig");
+    _ = @import("lzma_encode.zig");
     _ = @import("lzma2.zig");
+    _ = @import("match_encode.zig");
     _ = @import("range.zig");
+    _ = @import("range_encode.zig");
     _ = Reader;
     testing.refAllDecls(@This());
 }
