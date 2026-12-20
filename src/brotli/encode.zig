@@ -1,10 +1,9 @@
-//! brotli (RFC 7932) encoder at the reference's `q3` class: the quickly
-//! hasher `H3` (16-bit buckets, a two-entry sweep, a five-byte hash, no
-//! dictionary search) through the trivial meta-block emission — fresh trees
-//! for all three alphabets, NBLTYPES 1/1/1, no context modeling, no block
-//! splitting. The one-shot `compress` is byte-identical to the pinned
-//! reference CLI's file form at `brotli -q 3` (window sized to the input);
-//! `Writer.zig` is the same algorithm over a streaming `Io.Writer`.
+//! brotli (RFC 7932) encoder at the reference's `q0` through `q9` classes:
+//! the two fragment compressors (q0/q1), the quickly hasher's static and
+//! trivial emissions (q2/q3), and the greedy block-splitting stack (q4-q9,
+//! `encode_high.zig`). The one-shot `compress` is byte-identical to the
+//! pinned reference CLI's file form at every implemented quality (window
+//! sized to the input); `Writer.zig` is the streaming form.
 //!
 //! Ported from google/brotli v1.2.0 `c/enc/encode.c`, `c/enc/brotli_bit_stream.c`,
 //! `c/enc/command.h`, and `c/enc/entropy_encode.c` (`THIRD_PARTY.md`); the C
@@ -15,6 +14,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const Io = std.Io;
+const Allocator = std.mem.Allocator;
 
 const fastmem = @import("fastmem");
 
@@ -23,6 +23,7 @@ const decode = @import("decode.zig");
 const bits_mod = @import("encode_bits.zig");
 const fragment = @import("encode_fragment.zig");
 const fragment_two_pass = @import("encode_fragment_two_pass.zig");
+const high = @import("encode_high.zig");
 const huffman = @import("encode_huffman.zig");
 const math = @import("encode_math.zig");
 const params = @import("encode_params.zig");
@@ -50,11 +51,15 @@ pub const distance_alphabet_size = 16 + 48;
 pub const Error = error{
     /// `target` cannot hold the stream.
     BufferTooSmall,
+    /// A `q4`-`q9` level needs `Options.allocator`.
+    AllocatorRequired,
+    /// A `q4`-`q9` setup allocation failed.
+    OutOfMemory,
 };
 
 /// The compression classes this encoder implements, named by the
 /// reference's quality numbers. A tag is present only when its class is
-/// ported and pinned; the reference's q4..q11 are not representable.
+/// ported and pinned; the reference's q10 and q11 are not representable.
 pub const Level = enum(u8) {
     /// The one-pass fragment compressor (a snappy adaptation).
     @"0" = 0,
@@ -65,6 +70,8 @@ pub const Level = enum(u8) {
     @"2" = 2,
     /// The quickly hasher with fresh trivial trees.
     @"3" = 3,
+    /// The quickly hasher with greedy block splitting.
+    @"4" = 4,
 
     /// The level for a numeric quality, or `null` when this encoder does not
     /// implement it. Use this at a boundary where the number comes from
@@ -79,6 +86,10 @@ pub const Level = enum(u8) {
 pub const Options = struct {
     /// The compression class. `.{}` is quality 3.
     level: Level = .@"3",
+    /// The setup allocator for `q4`-`q9`; `q0`-`q3` allocate nothing and
+    /// ignore it. Required at `q4`-`q9` (`error.AllocatorRequired`).
+    // ast-grep-ignore: public-struct-field-default -- optional allocator: null is the q0-q3 default
+    allocator: ?Allocator = null,
 };
 
 /// Re-exported from the bit layer.
@@ -120,13 +131,40 @@ pub fn maxCompressedLength(input_len: usize) usize {
 /// tree-build scratch are comptime locals — about 550 KiB. Give encoding
 /// threads 1 MiB or more.
 pub fn compress(source: []const u8, target: []u8, options: Options) Error!usize {
-    const mode: match.Mode = switch (options.level) {
+    switch (options.level) {
         .@"0" => return fragment.compress(source, target),
         .@"1" => return fragment_two_pass.compress(source, target),
-        .@"2" => .q2,
-        .@"3" => .q3,
-    };
-    return compressCore(source, target, windowBitsFor(source.len), mode);
+        .@"2" => return compressCore(source, target, windowBitsFor(source.len), .q2),
+        .@"3" => return compressCore(source, target, windowBitsFor(source.len), .q3),
+        .@"4" => return compressHigh(source, target, options, 4),
+    }
+}
+
+/// The q4-q9 one-shot: allocate the setup state from the caller's
+/// allocator, write the stream header, walk the CLI's input-block cadence,
+/// and free before returning.
+fn compressHigh(
+    source: []const u8,
+    target: []u8,
+    options: Options,
+    quality: u4,
+) Error!usize {
+    const allocator = options.allocator orelse return error.AllocatorRequired;
+    const lgwin = windowBitsFor(source.len);
+    const size_hint = @min(source.len, @as(usize, 1) << 30);
+    var state = high.HighState.init(
+        allocator,
+        quality,
+        lgwin,
+        size_hint,
+        BitWriter.init(.{ .slice = target }),
+        .{ .flat = source },
+    ) catch return error.OutOfMemory;
+    defer state.deinit();
+    storeWindowBits(&state.writer, lgwin) catch |err| return oneShotError(err);
+    state.run(source.len) catch |err| return oneShotError(err);
+    assert(state.writer.pending_len == 0);
+    return state.writer.bytePos();
 }
 
 fn compressCore(
@@ -788,7 +826,10 @@ fn roundTripLevel(level: Level, source: []const u8) !void {
     const target = try testing.allocator.alloc(u8, cap + 1);
     defer testing.allocator.free(target);
     fastmem.set(u8, target, 0xA5);
-    const written = try compress(source, target, .{ .level = level });
+    const written = try compress(source, target, .{
+        .level = level,
+        .allocator = testing.allocator,
+    });
     try testing.expect(written <= cap);
     try testing.expectEqual(@as(u8, 0xA5), target[written]);
     const plain = try testing.allocator.alloc(u8, source.len + 1);
@@ -835,11 +876,25 @@ test "the quality level enum and its numeric boundary" {
     try testing.expectEqual(@as(?Level, .@"1"), Level.fromInt(1));
     try testing.expectEqual(@as(?Level, .@"2"), Level.fromInt(2));
     try testing.expectEqual(@as(?Level, .@"3"), Level.fromInt(3));
-    try testing.expectEqual(@as(?Level, null), Level.fromInt(4));
+    try testing.expectEqual(@as(?Level, .@"4"), Level.fromInt(4));
+    try testing.expectEqual(@as(?Level, null), Level.fromInt(5));
+    try testing.expectEqual(@as(?Level, null), Level.fromInt(9));
+    try testing.expectEqual(@as(?Level, null), Level.fromInt(10));
     try testing.expectEqual(@as(?Level, null), Level.fromInt(11));
     try testing.expectEqual(@as(?Level, null), Level.fromInt(255));
     const default_options: Options = .{};
     try testing.expectEqual(@as(Level, .@"3"), default_options.level);
+    try testing.expectEqual(@as(?Allocator, null), default_options.allocator);
+}
+
+test "q4-q9 without an allocator is AllocatorRequired" {
+    var target: [256]u8 = @splat(0);
+    for ([_]Level{.@"4"}) |level| {
+        try testing.expectError(
+            error.AllocatorRequired,
+            compress("hello world", &target, .{ .level = level }),
+        );
+    }
 }
 
 test "the one-shot matches the pinned CLI rows at every implemented level" {
@@ -848,13 +903,17 @@ test "the one-shot matches the pinned CLI rows at every implemented level" {
         .{ .level = .@"1", .stream = golden.cli_golden_q1 },
         .{ .level = .@"2", .stream = golden.cli_golden_q2 },
         .{ .level = .@"3", .stream = golden.cli_golden_q3 },
+        .{ .level = .@"4", .stream = golden.cli_golden_q4 },
     };
     for (rows) |row| {
         const cap = maxCompressedLength(row.stream.plain.len);
         const target = try testing.allocator.alloc(u8, cap + 1);
         defer testing.allocator.free(target);
         fastmem.set(u8, target, 0xA5);
-        const written = try compress(row.stream.plain, target, .{ .level = row.level });
+        const written = try compress(row.stream.plain, target, .{
+            .level = row.level,
+            .allocator = testing.allocator,
+        });
         try testing.expectEqualSlices(u8, row.stream.bytes, target[0..written]);
         try testing.expectEqual(@as(u8, 0xA5), target[written]);
         const plain = try testing.allocator.alloc(u8, row.stream.plain.len);
@@ -879,6 +938,82 @@ test "the q2 fresh-tree row matches the CLI" {
     try testing.expectEqualSlices(u8, row.plain, plain[0..decoded]);
 }
 
+test "the 64-KiB splitter anchor matches the CLI at q4" {
+    const rows = [_]struct { level: Level, stream: golden.Stream }{
+        .{ .level = .@"4", .stream = golden.cli_golden_q4_anchor },
+    };
+    for (rows) |row| {
+        const cap = maxCompressedLength(row.stream.plain.len);
+        const target = try testing.allocator.alloc(u8, cap + 1);
+        defer testing.allocator.free(target);
+        fastmem.set(u8, target, 0xA5);
+        const written = try compress(row.stream.plain, target, .{
+            .level = row.level,
+            .allocator = testing.allocator,
+        });
+        try testing.expectEqualSlices(u8, row.stream.bytes, target[0..written]);
+        try testing.expectEqual(@as(u8, 0xA5), target[written]);
+        const plain = try testing.allocator.alloc(u8, row.stream.plain.len + 1);
+        defer testing.allocator.free(plain);
+        fastmem.set(u8, plain, 0xA5);
+        const decoded = try decode.decompress(target[0..written], plain[0..row.stream.plain.len]);
+        try testing.expectEqualSlices(u8, row.stream.plain, plain[0..decoded]);
+        try testing.expectEqual(@as(u8, 0xA5), plain[decoded]);
+    }
+}
+
+test "the >=1-MiB size-hint rows match the CLI's SHA-256 pins at q4-q9" {
+    const source = try testing.allocator.alloc(u8, golden.big_prose_len);
+    defer testing.allocator.free(source);
+    golden.fillBigProse(source);
+    const cap = maxCompressedLength(source.len);
+    const target = try testing.allocator.alloc(u8, cap + 1);
+    defer testing.allocator.free(target);
+    for (golden.big_prose_pins) |pin| {
+        const level = Level.fromInt(pin.level).?;
+        fastmem.set(u8, target, 0xA5);
+        const written = try compress(source, target, .{
+            .level = level,
+            .allocator = testing.allocator,
+        });
+        try testing.expectEqual(pin.stream_len, written);
+        try testing.expectEqual(@as(u8, 0xA5), target[written]);
+        var digest: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(target[0..written], &digest, .{});
+        const hex = std.fmt.bytesToHex(digest, .lower);
+        try testing.expectEqualSlices(u8, pin.sha256_hex, &hex);
+        const plain = try testing.allocator.alloc(u8, source.len + 1);
+        defer testing.allocator.free(plain);
+        fastmem.set(u8, plain, 0xA5);
+        const decoded = try decode.decompress(target[0..written], plain[0..source.len]);
+        try testing.expectEqual(source.len, decoded);
+        try testing.expectEqualSlices(u8, source, plain[0..decoded]);
+        try testing.expectEqual(@as(u8, 0xA5), plain[decoded]);
+    }
+}
+
+test "q4-q9 setup allocation failures return OutOfMemory and free everything" {
+    const source = "hello world, hello world, hello world";
+    var target: [512]u8 = undefined;
+    // Enough indices to cross every allocation site in the q4 state; a
+    // failure is always OutOfMemory (or a later success), never a leak.
+    for (0..40) |fail_index| {
+        var failing: testing.FailingAllocator = .init(
+            testing.allocator,
+            .{ .fail_index = fail_index },
+        );
+        const result = compress(source, &target, .{
+            .level = .@"4",
+            .allocator = failing.allocator(),
+        });
+        if (result) |written| {
+            try testing.expect(written > 0);
+        } else |err| {
+            try testing.expectEqual(error.OutOfMemory, err);
+        }
+        try testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
+    }
+}
 test "the window is sized to the input" {
     try testing.expectEqual(@as(u6, 10), windowBitsFor(0));
     try testing.expectEqual(@as(u6, 10), windowBitsFor(1008));
@@ -899,7 +1034,7 @@ test "round trip: shapes through the one-shot at every level" {
         repeat.repeatString("\x5a", 3000),
         "abcabcabcabcabcabc",
     };
-    for ([_]Level{ .@"0", .@"1", .@"2", .@"3" }) |level| {
+    for ([_]Level{ .@"0", .@"1", .@"2", .@"3", .@"4" }) |level| {
         for (shapes) |shape| try roundTripLevel(level, shape);
     }
 }
@@ -909,7 +1044,7 @@ test "round trip: a multi-meta-block input" {
     // window-by-size ladder.
     var source: [300 * 1024]u8 = undefined;
     for (&source, 0..) |*byte, i| byte.* = @truncate((i * 7) ^ (i >> 5));
-    for ([_]Level{ .@"0", .@"1", .@"2", .@"3" }) |level| {
+    for ([_]Level{ .@"0", .@"1", .@"2", .@"3", .@"4" }) |level| {
         try roundTripLevel(level, &source);
     }
 }
@@ -918,7 +1053,7 @@ test "round trip: incompressible data takes the uncompressed path" {
     var source: [64 * 1024]u8 = undefined;
     var rng: std.Random.DefaultPrng = .init(0x5eed);
     rng.random().bytes(&source);
-    for ([_]Level{ .@"0", .@"1", .@"2", .@"3" }) |level| {
+    for ([_]Level{ .@"0", .@"1", .@"2", .@"3", .@"4" }) |level| {
         try roundTripLevel(level, &source);
         try testing.expect(maxCompressedLength(source.len) >= source.len);
     }

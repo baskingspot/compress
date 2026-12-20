@@ -79,7 +79,10 @@ pub fn main(init: std.process.Init) !u8 {
         const source = try file_reader.interface.allocRemaining(arena, .limited(max_stream_len));
         const cap = brotli.encode.maxCompressedLength(source.len);
         const target = try arena.alloc(u8, cap);
-        const written = brotli.encode.compress(source, target, .{ .level = level }) catch |err| {
+        const written = brotli.encode.compress(source, target, .{
+            .level = level,
+            .allocator = arena,
+        }) catch |err| {
             print("brotli-oracle: {s}\n", .{@errorName(err)});
             return 1;
         };
@@ -106,7 +109,7 @@ pub fn main(init: std.process.Init) !u8 {
                     &file_reader.interface,
                     &stdout_writer.interface,
                     buffer,
-                    .{ .level = level },
+                    .{ .level = level, .allocator = arena },
                 ) catch |err| {
                     print("brotli-oracle: {s}\n", .{@errorName(err)});
                     return 1;

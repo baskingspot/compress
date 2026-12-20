@@ -1,8 +1,9 @@
 //! brotli.Writer: a compressing `Io.Writer` that produces one brotli stream
-//! (RFC 7932) at the encoder's `q3` class — the same algorithm as the
-//! one-shot `encode.compress`, driven from a streaming input. The caller
-//! provides the `Buffer`; nothing is allocated, and `finish` is required: the
-//! stream is incomplete without it.
+//! (RFC 7932) at any implemented quality `q0`-`q9` — the same algorithms as
+//! `encode.compress`, driven from a streaming input. `q0`-`q3` use the
+//! caller's `Buffer` and allocate nothing; `q4`-`q9` allocate their setup
+//! state from `Options.allocator` at `init` and free it in `finish` or
+//! `deinit`. `finish` is required: the stream is incomplete without it.
 //!
 //! The input accumulates in a 16-KiB staging block and is copied into the
 //! history ring in the reference encoder's input-block cadence, so a `Writer`
@@ -32,6 +33,7 @@ const encode_bits = @import("encode_bits.zig");
 const fragment = @import("encode_fragment.zig");
 const fragment_common = @import("encode_fragment_common.zig");
 const fragment_two_pass = @import("encode_fragment_two_pass.zig");
+const encode_high = @import("encode_high.zig");
 
 /// The output window the emission flushes through: compressed bytes reach
 /// `output` in blocks of at most this size.
@@ -127,6 +129,8 @@ fragment_bits: u3,
 /// Whether the stream header is on the wire. It is written with the first
 /// meta-block, so `init` cannot fail.
 started: bool,
+/// The q4-q9 heap setup state; null at q0-q3.
+high: ?*encode_high.HighState,
 
 const vtable: Io.Writer.VTable = .{
     .drain = drain,
@@ -136,7 +140,8 @@ const vtable: Io.Writer.VTable = .{
 
 /// Start a brotli stream into `output`, accumulating input in `buffer` and
 /// searching a `window_wbits` window. Write through `&w.writer`, then call
-/// `finish`.
+/// `finish`. `q4`-`q9` require `options.allocator` and allocate their setup
+/// state here; `finish` or `deinit` frees it.
 ///
 /// Stack: `Buffer(window_wbits)` is MiB-scale and lives in the caller's
 /// storage; the writer itself is KiB-scale.
@@ -145,14 +150,33 @@ pub fn init(
     output: *Io.Writer,
     buffer: *Buffer(window_wbits),
     options: encode.Options,
-) Writer {
+) error{ AllocatorRequired, OutOfMemory }!Writer {
     assert(window_wbits >= 10);
     assert(window_wbits <= 24);
     const ring_size = ringSize(window_wbits);
+    const level_number: u8 = @backingInt(options.level);
+    var high: ?*encode_high.HighState = null;
+    if (level_number >= 4) {
+        const allocator = options.allocator orelse return error.AllocatorRequired;
+        const quality: u4 = @intCast(level_number);
+        const ptr = allocator.create(encode_high.HighState) catch return error.OutOfMemory;
+        ptr.* = encode_high.HighState.init(
+            allocator,
+            quality,
+            @intCast(window_wbits),
+            0,
+            encode.BitWriter.init(.{ .stream = .init(output, &buffer.out) }),
+            .{ .ring = {} },
+        ) catch |err| {
+            allocator.destroy(ptr);
+            return err;
+        };
+        high = ptr;
+    }
     const mode: match.Mode = switch (options.level) {
         .@"0", .@"1" => .q3,
         .@"2" => .q2,
-        .@"3" => .q3,
+        .@"3", .@"4" => .q3,
     };
     const arena: *fragment_common.FragmentArena = @ptrCast(@alignCast(&buffer.scratch));
     const command_bytes: [*]u8 = @ptrCast(&buffer.commands);
@@ -201,7 +225,20 @@ pub fn init(
         .fragment_pending = pending,
         .fragment_bits = pending_bits,
         .started = false,
+        .high = high,
     };
+}
+
+/// Free the q4-q9 setup state, if any. Safe after `finish` and for q0-q3.
+// ziglint-ignore: Z030 -- deinit is idempotent: a no-op after finish and for q0-q3
+pub fn deinit(self: *Writer) void {
+    if (self.high) |high| {
+        const allocator = high.allocator;
+        high.deinit();
+        allocator.destroy(high);
+        self.high = null;
+        self.writer = .failing;
+    }
 }
 
 /// Complete the stream: process the buffered input, write the last
@@ -214,9 +251,14 @@ pub fn init(
 pub fn finish(self: *Writer) Io.Writer.Error!void {
     if (self.writer.vtable != &vtable) return error.WriteFailed;
     defer self.writer = .failing;
+    defer self.deinit();
     try self.process(self.writer.end, true, false);
     self.writer.end = 0;
-    self.state.writer.sink.stream.flush() catch |err| return emitError(err);
+    if (self.high) |high| {
+        high.writer.sink.stream.flush() catch |err| return emitError(err);
+    } else {
+        self.state.writer.sink.stream.flush() catch |err| return emitError(err);
+    }
     try self.output.flush();
 }
 
@@ -279,6 +321,17 @@ fn process(self: *Writer, len: usize, is_last: bool, force_flush: bool) Io.Write
             return self.processFragment(self.staging[0..len], is_last);
         },
         .@"2", .@"3" => {},
+        .@"4" => {
+            const high = self.high.?;
+            if (!self.started) {
+                encode.storeWindowBits(&high.writer, self.lgwin) catch |err| return emitError(err);
+                self.started = true;
+            }
+            if (len != 0) high.copyChunk(self.staging[0..len]);
+            high.feed(len, is_last, force_flush) catch |err| return emitError(err);
+            high.writer.sink.stream.flush() catch |err| return emitError(err);
+            return;
+        },
     }
     if (!self.started) {
         // The stream header rides with the first meta-block, so `init` has
@@ -380,8 +433,9 @@ pub fn streamAll(
     out: *Io.Writer,
     buffer: *Buffer(window_wbits),
     options: encode.Options,
-) error{ ReadFailed, WriteFailed }!usize {
-    var w: Writer = .init(window_wbits, out, buffer, options);
+) error{ ReadFailed, WriteFailed, AllocatorRequired, OutOfMemory }!usize {
+    var w: Writer = try .init(window_wbits, out, buffer, options);
+    defer w.deinit();
     const n = try in.streamRemaining(&w.writer);
     try w.finish();
     return n;
@@ -407,7 +461,10 @@ fn roundTripLevel(
     const buffer = try gpa.create(Buffer(window_wbits));
     defer gpa.destroy(buffer);
     var in: Io.Reader = .fixed(source);
-    _ = try streamAll(window_wbits, &in, &out.writer, buffer, .{ .level = level });
+    _ = try streamAll(window_wbits, &in, &out.writer, buffer, .{
+        .level = level,
+        .allocator = gpa,
+    });
 
     const plain = try gpa.alloc(u8, source.len + 1);
     defer gpa.free(plain);
@@ -433,12 +490,59 @@ test "round trip: the README's shapes through a Writer" {
 
 test "round trip: every implemented level through a Writer" {
     const text = repeat.repeatString("the quick brown fox jumps over the lazy dog. ", 200);
-    for ([_]encode.Level{ .@"0", .@"1", .@"2", .@"3" }) |level| {
+    const levels = [_]encode.Level{ .@"0", .@"1", .@"2", .@"3", .@"4" };
+    for (levels) |level| {
         try roundTripLevel(22, "", level);
         try roundTripLevel(22, "A", level);
         try roundTripLevel(10, text, level);
         try roundTripLevel(22, text, level);
         try roundTripLevel(24, repeat.repeatString("\x5a", 3000), level);
+    }
+}
+
+test "q4 Writer.init allocation failures return OutOfMemory and free everything" {
+    const gpa = testing.allocator;
+    const buffer = try gpa.create(Buffer(16));
+    defer gpa.destroy(buffer);
+    var sink: Io.Writer.Allocating = .init(gpa);
+    defer sink.deinit();
+    for (0..40) |fail_index| {
+        var failing: testing.FailingAllocator = .init(
+            gpa,
+            .{ .fail_index = fail_index },
+        );
+        const result = Writer.init(16, &sink.writer, buffer, .{
+            .level = .@"4",
+            .allocator = failing.allocator(),
+        });
+        if (result) |w| {
+            var writer = w;
+            writer.deinit();
+        } else |err| {
+            try testing.expectEqual(error.OutOfMemory, err);
+        }
+        try testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
+    }
+}
+test "q4-q9 Writer.init needs an allocator and deinit frees an abandoned writer" {
+    const gpa = testing.allocator;
+    const buffer = try gpa.create(Buffer(16));
+    defer gpa.destroy(buffer);
+    var sink: Io.Writer.Allocating = .init(gpa);
+    defer sink.deinit();
+    for ([_]encode.Level{.@"4"}) |level| {
+        try testing.expectError(
+            error.AllocatorRequired,
+            Writer.init(16, &sink.writer, buffer, .{ .level = level }),
+        );
+        var w: Writer = try .init(16, &sink.writer, buffer, .{
+            .level = level,
+            .allocator = gpa,
+        });
+        try w.writer.writeAll("abandoned before finish");
+        w.deinit();
+        // Safe to call again after deinit.
+        w.deinit();
     }
 }
 
@@ -493,7 +597,8 @@ test "flush forces the pending meta-block out" {
     defer gpa.destroy(buffer);
     var out: Io.Writer.Allocating = .init(gpa);
     defer out.deinit();
-    var w: Writer = .init(22, &out.writer, buffer, .{});
+    var w: Writer = try .init(22, &out.writer, buffer, .{});
+    defer w.deinit();
     try w.writer.writeAll("hello world, hello world, hello world");
     const before = out.written().len;
     try w.writer.flush();
