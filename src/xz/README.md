@@ -54,7 +54,7 @@ fn decodeStreaming(gpa: std.mem.Allocator, in: *std.Io.Reader, out: *std.Io.Writ
 
 `xz.Reader.streamAll(xz.Reader.default_dict_len, in, out, &buffer)` decodes
 every Stream and Stream Padding in `in`; `just example xz decode FILE.xz >
-FILE` runs the example CLI.
+OUT` runs the example CLI.
 
 ## API
 
@@ -186,7 +186,7 @@ Reader.streamAll(comptime dict_len: usize, in: *Io.Reader, out: *Io.Writer,
   specific error (`BadMagic`, `BadStreamFlags`, and so on) in `err`.
 - **Empty input.** Zero bytes is `Truncated` from `decompress` and from a
   `Reader`: no Stream began. `streamAll` treats a zero-byte input as the walk's
-  clean end (zero Streams). An empty *Stream* is the 32-byte Header + empty
+  clean end (zero Streams). An empty _Stream_ is the 32-byte Header + empty
   Index + Footer and decodes to zero bytes; a Block with the empty LZMA2
   stream (the single byte `0x00`) is also legal.
 - **LZMA2 chunk layer.** The chunk wire format is not in the vendored xz

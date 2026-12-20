@@ -1,4 +1,4 @@
-//! Compression codecs in pure Zig: Snappy, LZ4, DEFLATE, gzip, zlib, Zstandard, and Brotli.
+//! Compression codecs in pure Zig: Snappy, LZ4, DEFLATE, gzip, zlib, Zstandard, Brotli, and xz.
 //!
 //! One module; each codec is a namespace under it. Codecs import only `std`
 //! and `fastmem`, plus the shared `src/internal/` by relative import (gzip and
@@ -34,6 +34,12 @@ pub const lz4 = @import("lz4/root.zig");
 /// `src/snappy/README.md`. Format:
 /// docs/specs/snappy-format-description.txt.
 pub const snappy = @import("snappy/root.zig");
+/// xz (`.xz` container) over its private LZMA2 and LZMA1 core: the one-shot
+/// `decode.decompress` and the streaming `Reader` with `Reader.Buffer`.
+/// Caller-owned buffers, no heap allocation; the encoder is a later change.
+/// API: `src/xz/README.md`. Formats: docs/specs/xz-file-format.txt and
+/// docs/specs/lzma-specification.txt.
+pub const xz = @import("xz/root.zig");
 /// zlib (RFC 1950) over `flate`: one-shot `encode.compress` and
 /// `decode.decompress`, and the streaming `Reader` and `Writer`. Caller-owned
 /// buffers, no heap allocation. API: `src/zlib/README.md`. Format:
@@ -54,6 +60,11 @@ test {
     _ = lz4;
     _ = zlib;
     _ = zstd;
+    _ = xz.decode.decompress;
+    _ = xz.decode.DecompressError;
+    _ = xz.Reader.Buffer;
+    _ = xz.Reader.streamOne;
+    _ = xz.Reader.streamAll;
     // The consumer surface, spelled the way a consumer spells it: names are
     // reached through the codec namespaces, and nothing is flat at the root.
     _ = brotli.encode.compress;
