@@ -43,6 +43,7 @@ const encode = @import("encode.zig");
 const frame = @import("frame.zig");
 const golden = @import("golden.zig");
 const match_compress = @import("match_compress.zig");
+const opt_compress = @import("opt_compress.zig");
 const Reader = @import("Reader.zig");
 const sequences_compress = @import("sequences_compress.zig");
 const split_compress = @import("split_compress.zig");
@@ -85,6 +86,7 @@ fn sequenceCapacity(comptime window_log: usize) usize {
 pub fn Buffer(comptime max_level: encode.Level, comptime window_log: usize) type {
     comptime assert(window_log >= 10 and window_log <= 31);
     const capacity = block_compress.tableCapacity(@backingInt(max_level));
+    const OptStorage = if (@backingInt(max_level) >= 11) opt_compress.State else struct {};
     return struct {
         /// The finder's source: `historyLength(window_log)` bytes of
         /// retained history, then the accumulating block.
@@ -110,6 +112,18 @@ pub fn Buffer(comptime max_level: encode.Level, comptime window_log: usize) type
         tag_table: [capacity.tag_entries]u8,
         /// The block's sequence list.
         sequences: [sequenceCapacity(window_log)]sequences_compress.Sequence,
+        /// The optimal parser's state, present only for a buffer whose
+        /// capacity reaches levels 11-12 (zero-sized below).
+        opt_state: OptStorage = undefined,
+
+        const Self = @This();
+
+        /// The optimal parser's state pointer, or null when this buffer's
+        /// capacity is below levels 11-12.
+        fn optState(self: *Self) ?*opt_compress.State {
+            if (comptime @backingInt(max_level) >= 11) return &self.opt_state;
+            return null;
+        }
     };
 }
 
@@ -130,13 +144,13 @@ pub const level3_default_window_log: usize = 21;
 
 /// The default window log for a level: each `clevels.h` default row's `W`
 /// — 19 for level 1, 20 for level 2, 21 for levels 3-8, and 22 for levels
-/// 9-10.
+/// 9-12.
 pub fn defaultWindowLog(level: encode.Level) usize {
     return switch (level) {
         .@"1" => default_window_log,
         .@"2" => level2_default_window_log,
         .@"3", .@"4", .@"5", .@"6", .@"7", .@"8" => level3_default_window_log,
-        .@"9", .@"10" => 22,
+        .@"9", .@"10", .@"11", .@"12" => 22,
     };
 }
 
@@ -224,8 +238,8 @@ pub fn init(
 ) Writer {
     assert(@backingInt(options.level) <= @backingInt(max_level));
     // A dictionary's match paths are implemented at levels 1-3 only; the
-    // public pumps return `error.DictionaryUnsupported` above that, and a
-    // direct `init` asserts the same precondition.
+    // public pumps return `error.DictionaryUnsupported` above that (4-12),
+    // and a direct `init` asserts the same precondition.
     assert(options.dict == null or @backingInt(options.level) <= 3);
     const window_len = historyLength(window_log);
     const block_len = blockLength(window_log);
@@ -265,6 +279,10 @@ pub fn init(
     // goes into the header. A dictionary with no content attaches nothing but
     // still seeds the state and names the ID (the C's `cdictLen == 0`
     // carve-out).
+    if (buffer.optState()) |opt| {
+        opt_compress.init(opt);
+        w.state.opt = opt;
+    }
     w.dictionary = options.dict;
     if (options.dict) |d| {
         block_compress.seedFromDict(&w.state, d);
@@ -366,8 +384,9 @@ pub const StreamAllError = Io.Reader.StreamRemainingError || error{DictionaryUns
 pub const StreamAllocError = StreamAllError || error{OutOfMemory};
 
 /// `streamAll` with the level's default window log: 19 for level 1 (about
-/// 1.5 MiB), 20 for level 2 (about 2.2 MiB), 21 for level 3 (about 3.6 MiB).
-/// Allocates `Buffer(options.level, defaultWindowLog(options.level))` from
+/// 1.5 MiB), 20 for level 2 (about 2.2 MiB), 21 for levels 3-8 (3.7 to 8.9
+/// MiB), 22 for levels 9-12 (about 15.9 to 47.1 MiB). Allocates
+/// `Buffer(options.level, defaultWindowLog(options.level))` from
 /// `allocator` for the call and frees it before returning; the writer itself
 /// allocates nothing. Returns `error.OutOfMemory`, before reading any input,
 /// if the allocation fails. A caller who wants a different window, or no
@@ -392,6 +411,8 @@ pub fn streamAllAlloc(
         .@"8" => streamAllAllocLevel(.@"8", allocator, in, out, options),
         .@"9" => streamAllAllocLevel(.@"9", allocator, in, out, options),
         .@"10" => streamAllAllocLevel(.@"10", allocator, in, out, options),
+        .@"11" => streamAllAllocLevel(.@"11", allocator, in, out, options),
+        .@"12" => streamAllAllocLevel(.@"12", allocator, in, out, options),
     };
 }
 
@@ -1459,6 +1480,14 @@ test "Writer: the buffer sizes are the documented ones" {
         @as(usize, 27_131_912),
         @sizeOf(Buffer(.@"10", 22)),
     );
+    try testing.expectEqual(
+        @as(usize, 27_346_568),
+        @sizeOf(Buffer(.@"11", 22)),
+    );
+    try testing.expectEqual(
+        @as(usize, 49_366_664),
+        @sizeOf(Buffer(.@"12", 22)),
+    );
     // A small window keeps the level's table capacity: the dictionary's
     // widths do not follow the window.
     try testing.expectEqual(
@@ -1479,12 +1508,12 @@ fn headerLenFor(frame_bytes: []const u8) usize {
     return frame.magic_len + header.bytes_consumed;
 }
 
-/// The implemented levels 4-10, in order.
+/// The implemented levels 4-12, in order.
 const lazy_levels = [_]encode.Level{
-    .@"4", .@"5", .@"6", .@"7", .@"8", .@"9", .@"10",
+    .@"4", .@"5", .@"6", .@"7", .@"8", .@"9", .@"10", .@"11", .@"12",
 };
 
-test "Writer: levels 4 through 10 round-trip through the landed Reader" {
+test "Writer: levels 4 through 12 round-trip through the landed Reader" {
     // RFC 8878 §3.1.1 — each lazy-family streaming class decodes to the
     // source through the landed Reader, across the size classes and shapes.
     var source: [320 * 1024]u8 = undefined;
@@ -1509,22 +1538,24 @@ test "Writer: levels 4 through 10 round-trip through the landed Reader" {
     }
 }
 
-test "Writer: levels 4 through 10 slide the window on small windows" {
+test "Writer: levels 4 through 12 slide the window on small windows" {
     // The lazy finders' tables and insertion cursor survive a mid-stream
     // window slide (`compact`), including the row matcher (content-keyed
     // rows) and the hash chain's slot-aligned slide.
     var source: [40 * 1024]u8 = undefined;
     golden.fillShape(.mixed, &source);
-    inline for ([_]encode.Level{ .@"4", .@"5", .@"6", .@"8", .@"9", .@"10" }) |level| {
+    inline for ([_]encode.Level{
+        .@"4", .@"5", .@"6", .@"8", .@"9", .@"10", .@"11", .@"12",
+    }) |level| {
         _ = try expectRoundTripLevel(level, 14, &source, 4096, .{ .level = level });
         _ = try expectRoundTripLevel(level, 15, &source, 1000, .{ .level = level });
         _ = try expectRoundTripLevel(level, 17, &source, 0, .{ .level = level });
     }
 }
 
-test "Writer: levels 4 through 10 refuse dictionaries above level 3" {
+test "Writer: levels 4 through 12 refuse dictionaries above level 3" {
     // RFC 8878 §5 — the CLI enables dedicated dictionary search for the
-    // greedy/lazy families; the dictionary path for levels 4-10 is not
+    // greedy/lazy families; the dictionary path for levels 4-12 is not
     // implemented, so the pumps refuse rather than diverge from `zstd -D`.
     const gpa = testing.allocator;
     const trained = try gpa.create(Dictionary);

@@ -41,6 +41,7 @@ const lazy_compress = @import("lazy_compress.zig");
 const literals = @import("literals.zig");
 const literals_compress = @import("literals_compress.zig");
 const match_compress = @import("match_compress.zig");
+const opt_compress = @import("opt_compress.zig");
 const sequences = @import("sequences.zig");
 const sequences_compress = @import("sequences_compress.zig");
 const xxh64 = @import("xxh64.zig");
@@ -66,11 +67,11 @@ pub const hash_table_max = 1 << 15;
 /// Levels 1-3 keep their fast/dfast widths: level 1 long H15 (its dictionary
 /// attach's widest class) and no small table; level 2 long H16 (the default
 /// dictionary class) + small C14 (the <= 256-KiB dfast row); level 3 long
-/// H17 + small C16. Levels 4-10 add dfast's H18/C18 pair (level 4), the row
+/// H17 + small C16. Levels 4-12 add dfast's H18/C18 pair (level 4), the row
 /// tables' hash+tag widths (H19/H20/H21/H22 at the default row for levels
-/// 5-10, capped by the captured lower levels), and the lazy chain/btlazy2
-/// chain widths (at most C18 from level 4's dfast row; the <= 16-KiB
-/// btlazy2 row's C15 fits inside it).
+/// 5-11, H23 for level 12), and the lazy chain/btlazy2/btopt binary-tree
+/// widths (level 4's C18, level 12's <= 256-KiB btlazy2 C19; the
+/// <= 16-KiB btopt C15 fits inside).
 pub const TableCapacity = struct {
     long_entries: usize,
     small_entries: usize,
@@ -80,7 +81,7 @@ pub const TableCapacity = struct {
 /// The finder-table capacity for a level capacity (the highest level a
 /// `Buffer` serves). Comptime: the `Buffer` types size their arrays from it.
 pub fn tableCapacity(comptime max_level: u8) TableCapacity {
-    comptime assert(max_level >= 1 and max_level <= 10);
+    comptime assert(max_level >= 1 and max_level <= 12);
     return switch (max_level) {
         1 => .{ .long_entries = 1 << 15, .small_entries = 0, .tag_entries = 0 },
         2 => .{ .long_entries = 1 << 16, .small_entries = 1 << 14, .tag_entries = 0 },
@@ -93,7 +94,8 @@ pub fn tableCapacity(comptime max_level: u8) TableCapacity {
         5, 6 => .{ .long_entries = 1 << 19, .small_entries = 1 << 18, .tag_entries = 1 << 19 },
         7, 8 => .{ .long_entries = 1 << 20, .small_entries = 1 << 18, .tag_entries = 1 << 20 },
         9 => .{ .long_entries = 1 << 21, .small_entries = 1 << 18, .tag_entries = 1 << 21 },
-        10 => .{ .long_entries = 1 << 22, .small_entries = 1 << 18, .tag_entries = 1 << 22 },
+        10, 11 => .{ .long_entries = 1 << 22, .small_entries = 1 << 18, .tag_entries = 1 << 22 },
+        12 => .{ .long_entries = 1 << 23, .small_entries = 1 << 19, .tag_entries = 1 << 23 },
         else => unreachable,
     };
 }
@@ -101,7 +103,8 @@ pub fn tableCapacity(comptime max_level: u8) TableCapacity {
 /// The live table widths a frame's parameters slice from the buffer:
 /// `long` for the fast/dfast hash table or the lazy family's row/hash
 /// table, `small` for dfast's small table or the lazy chain/btree table,
-/// `tag` for the row tag table.
+/// `tag` for the row tag table; the optimal parser's HC3 table lives in
+/// `opt_compress.State` alongside the price/match tables.
 pub const TableLengths = struct {
     long: usize,
     small: usize,
@@ -120,7 +123,7 @@ pub fn tableLengths(params: match_compress.Params) TableLengths {
             .{ .long = hash_entries, .small = 0, .tag = hash_entries }
         else
             .{ .long = hash_entries, .small = chain_entries, .tag = 0 },
-        .btlazy2 => .{ .long = hash_entries, .small = chain_entries, .tag = 0 },
+        .btlazy2, .btopt => .{ .long = hash_entries, .small = chain_entries, .tag = 0 },
         else => unreachable,
     };
 }
@@ -228,6 +231,11 @@ pub fn rebaseFrame(
             rebaseVirtual(tables.small, slide, true);
             state.finder.rebase(slide);
         },
+        .btopt => {
+            rebaseVirtual(tables.long, slide, false);
+            rebaseVirtual(tables.small, slide, false);
+            if (state.opt) |opt| opt.rebase(slide);
+        },
         else => unreachable,
     }
 }
@@ -254,6 +262,10 @@ pub const State = struct {
     /// lazy skipping); the fast and dfast finders keep everything in their
     /// position tables.
     finder: lazy_compress.State,
+    /// The optimal parser's per-frame state (the price model, match tables,
+    /// HC3 table, and insertion cursors), held in the caller's `Buffer` for
+    /// levels that can run `btopt`; null on the fast/dfast/lazy families.
+    opt: ?*opt_compress.State = null,
 
     /// A frame's encoding state before its first block: empty entropy tables,
     /// the §3.1.1.5 repcode seed, and the first-block rule armed.
@@ -264,6 +276,7 @@ pub const State = struct {
         .checksum = .init,
         .first_block = true,
         .finder = lazy_compress.State.init,
+        .opt = null,
     };
 
     /// Fold one Compressed or RLE block's decoded bytes — the block's source
@@ -419,6 +432,24 @@ fn scanBlock(
                 tables.small,
                 tables.tag,
                 &state.finder,
+                &state.rep,
+                store,
+            );
+        },
+        .btopt => {
+            // Levels 11-12's btopt class (and the strategy's future levels)
+            // runs no dictionary: the refusal is in `encode`/`Writer` before
+            // a frame starts.
+            assert(dict.content.len == 0);
+            assert(state.opt != null);
+            opt_compress.find(
+                source,
+                block_start,
+                block_size,
+                params,
+                tables.long,
+                tables.small,
+                state.opt.?,
                 &state.rep,
                 store,
             );
