@@ -123,6 +123,31 @@ and dependency with a license that is not ours.
   v1.2.0 and v1.2.1 (only the decoder's T9 fix and the version header
   moved; the two CLIs emit identical bytes on the research's 132-row sweep).
   Attribution: Copyright the Brotli Authors, https://github.com/google/brotli.
+- `src/bzip2/`: the decoder follows libbzip2 1.0.8 (bzip2-1.0.6 license)
+  `decompress.c`, `huffman.c`, `bzlib.c`, `bzlib_private.h`, `crctable.c`,
+  and `randtable.c`: the framing and tree layers, the
+  `BZ2_hbCreateDecodeTables` construction and `GET_MTF_VAL` loop, the
+  inverse-BWT link walk, the RLE1 state machine, the randomized-block mask
+  schedule, and the CRC-32/BZIP2 kernel. The algorithm is ported, not the
+  code. Attribution: Copyright (C) 1996-2019 Julian R Seward,
+  https://sourceware.org/bzip2/.
+- `src/bzip2/golden.zig` golden fixtures: ported from dsnet/compress
+  (BSD-3-Clause) `bzip2/reader_test.go` (minimal symbol maps, JunkPadding,
+  HelloWorld, the two block/stream concatenations, NonReversibleBWT,
+  RLE1-1..5, RLE2-1/2/6, PrefixTrees1..3, PrefixBits2/4/5/7, MinTrees,
+  MaxTrees, MinTreeSels, InvalidTreeSels1/2, EmptyBlock, InvalidSymMap) and
+  golang/go (BSD-3-Clause) `src/compress/bzip2/bzip2_test.go` (`TestReader`
+  inline vectors and issue 5747/8363/13941 regressions). Attribution:
+  Copyright Joe Tsai and The Go Authors, https://github.com/dsnet/compress;
+  Copyright the Go Authors, https://github.com/golang/go.
+- `src/bzip2/testdata/`: `pass-random1/2`, `pass-sawtooth`, and
+  `fail-issue5747` vendored from golang/go (BSD-3-Clause)
+  `src/compress/bzip2/testdata/`; `max-tree-sels.bz2` from dsnet/compress
+  (BSD-3-Clause) `bzip2/reader_test.go`; `sample1..3.bz2` and `sample3.ref`
+  from libbzip2 1.0.8 (bzip2-1.0.6 license). Attribution: Copyright the Go
+  Authors, https://github.com/golang/go; Copyright Joe Tsai and The Go
+  Authors, https://github.com/dsnet/compress; Copyright (C) 1996-2019 Julian
+  R Seward, https://sourceware.org/bzip2/.
 - `src/flate/decode.zig` lineage: the two-level Huffman decode table (a
   9-bit primary table plus a chained chase for longer codes) follows the
   algorithm in zlib's `doc/algorithm.txt` (zlib license, studied), as used by

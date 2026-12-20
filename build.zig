@@ -2,10 +2,10 @@ const std = @import("std");
 const Build = std.Build;
 const comptimePrint = std.fmt.comptimePrint;
 
-/// The codecs with an example CLI (examples/<codec>.zig). brotli's and xz's
-/// are decode-only.
+/// The codecs with an example CLI (examples/<codec>.zig). bzip2's, brotli's,
+/// and xz's are decode-only.
 const example_codecs = [_][]const u8{
-    "brotli", "snappy", "lz4", "flate", "gzip", "zlib", "zstd", "xz",
+    "bzip2", "brotli", "snappy", "lz4", "flate", "gzip", "zlib", "zstd", "xz",
 };
 
 /// The codecs with a local bench (src/<codec>/bench.zig).
@@ -13,7 +13,7 @@ const bench_codecs = [_][]const u8{ "snappy", "lz4", "flate", "gzip", "zlib", "z
 
 /// The codecs with an oracle harness (src/<codec>/oracle.zig).
 const oracle_codecs = [_][]const u8{
-    "brotli", "flate", "gzip", "snappy", "lz4", "zlib", "zstd", "xz",
+    "bzip2", "brotli", "flate", "gzip", "snappy", "lz4", "zlib", "zstd", "xz",
 };
 
 /// One binary fixture the golden data commits as base64 text: `path` is the
@@ -24,6 +24,17 @@ const oracle_codecs = [_][]const u8{
 const Fixture = struct { path: []const u8 };
 
 const fixtures = [_]Fixture{
+    .{ .path = "src/bzip2/testdata/fail-issue5747.bz2.base64" },
+    .{ .path = "src/bzip2/testdata/max-tree-sels.bz2.base64" },
+    .{ .path = "src/bzip2/testdata/pass-random1.bin.base64" },
+    .{ .path = "src/bzip2/testdata/pass-random1.bz2.base64" },
+    .{ .path = "src/bzip2/testdata/pass-random2.bin.base64" },
+    .{ .path = "src/bzip2/testdata/pass-random2.bz2.base64" },
+    .{ .path = "src/bzip2/testdata/pass-sawtooth.bz2.base64" },
+    .{ .path = "src/bzip2/testdata/sample1.bz2.base64" },
+    .{ .path = "src/bzip2/testdata/sample2.bz2.base64" },
+    .{ .path = "src/bzip2/testdata/sample3.bz2.base64" },
+    .{ .path = "src/bzip2/testdata/sample3.ref.base64" },
     .{ .path = "src/brotli/dictionary.bin.base64" },
     .{ .path = "src/brotli/encode_dict.bin.base64" },
     .{ .path = "src/brotli/testdata/cli_golden_q0.br.base64" },

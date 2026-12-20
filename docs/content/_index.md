@@ -2,7 +2,7 @@
 title = "compress"
 +++
 
-Compression codecs in pure Zig: Snappy, LZ4, DEFLATE, gzip, zlib, Zstandard, Brotli, and xz.
+Compression codecs in pure Zig: Snappy, LZ4, DEFLATE, gzip, zlib, Zstandard, Brotli, bzip2, and xz.
 
 One module, a namespace per codec, the same buffer discipline everywhere: the caller owns every buffer, the default APIs do not allocate, and every failure has a name. Streaming goes through `std.Io`. The encoders target the speed class — the zstd encoder is byte-identical to `zstd -1`, `zstd -2`, and `zstd -3` at levels 1, 2, and 3 — and the zstd decoder verifies what the C library does not.
 
@@ -80,6 +80,7 @@ just test
 | [`zstd`](api/#compress.zstd)     | Zstandard, RFC 8878   | encode, decode, streaming, dictionaries      |
 | [`brotli`](api/#compress.brotli) | Brotli, RFC 7932      | encode (qualities 0-3), decode, streaming    |
 | [`xz`](api/#compress.xz)         | xz, LZMA2             | decode, streaming                            |
+| [`bzip2`](api/#compress.bzip2)   | bzip2                 | decode, streaming                            |
 
 `flate` is the kernel: `gzip` and `zlib` are containers over it, each adding its framing, its checksum, and its own error names. `snappy`, `lz4`, `zstd`, `brotli`, and `xz` are self-contained.
 
@@ -218,3 +219,4 @@ plot` from the recorded run.
 - There is no zstd dictionary trainer. The `zstd` CLI trains, and this package consumes.
 - The zstd encoder implements levels 1, 2, and 3. The CLI's other levels are different encoders, and `Level` cannot represent them.
 - `xz` is a decoder only, for `.xz` Streams whose Blocks use a single LZMA2 filter: the BCJ, ARM64, and Delta filters are refused with `UnsupportedFilter`, the legacy `.lzma` format is out of scope, and reserved Check IDs are refused (`UnsupportedCheck`).
+- bzip2 is decode-only here: `bzip2.encode` and `bzip2.Writer` are not present. The decoder reads levels 1 through 9, including randomized blocks.

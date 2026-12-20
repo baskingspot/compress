@@ -1,4 +1,5 @@
-//! Compression codecs in pure Zig: Snappy, LZ4, DEFLATE, gzip, zlib, Zstandard, Brotli, and xz.
+//! Compression codecs in pure Zig: Snappy, LZ4, DEFLATE, gzip, zlib,
+//! Zstandard, Brotli, bzip2, and xz.
 //!
 //! One module; each codec is a namespace under it. Codecs import only `std`
 //! and `fastmem`, plus the shared `src/internal/` by relative import (gzip and
@@ -13,6 +14,12 @@ const testing = std.testing;
 /// Caller-owned buffers, no heap allocation. API: `src/brotli/README.md`.
 /// Format: docs/specs/rfc7932-brotli.txt.
 pub const brotli = @import("brotli/root.zig");
+/// bzip2: one-shot `decode.decompress` and the streaming `Reader` over
+/// caller-owned buffers, no heap allocation. The encoder lands later; the
+/// decoder reads levels 1-9, including randomized blocks. API:
+/// `src/bzip2/README.md`. Format: no vendored spec; libbzip2 1.0.8 is the
+/// contract (`docs/specs/README.md`).
+pub const bzip2 = @import("bzip2/root.zig");
 /// Raw DEFLATE (RFC 1951): one-shot `encode.compress` and `decode.decompress`,
 /// and the streaming `Reader` and `Writer`. Caller-owned buffers, no heap
 /// allocation. API: `src/flate/README.md`. Format:
@@ -55,6 +62,7 @@ pub const zlib = @import("zlib/root.zig");
 pub const zstd = @import("zstd/root.zig");
 
 test {
+    _ = bzip2;
     _ = brotli;
     _ = flate;
     _ = snappy;
@@ -84,6 +92,9 @@ test {
     _ = gzip.decode.decompress;
     _ = gzip.Reader.streamAll;
     _ = gzip.Writer.streamAll;
+    _ = bzip2.decode.decompress;
+    _ = bzip2.decode.DecompressError;
+    _ = bzip2.Reader.streamAll;
     _ = lz4.encode.Options;
     _ = lz4.encode.Level;
     _ = lz4.encode.compressBlock;

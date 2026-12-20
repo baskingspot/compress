@@ -44,19 +44,21 @@ All notable changes to compress are recorded here. The format follows
   `lz4.decode.decompress`, with XXH32 header, block, and content checksums,
   linked blocks, skippable frames, and `lz4.encode.Level` 2-12 (lz4mid, hash
   chains, and the optimal parser, byte-identical to liblz4 v1.10.0 on
-  independent blocks; level 1 is the fast class). `lz4.Writer` and `lz4.Reader` stream frames with the named
-  `lz4.Writer.Buffer` and `lz4.Reader.Buffer`.
+  independent blocks; level 1 is the fast class). `lz4.Writer` and `lz4.Reader`
+  stream frames with the named `lz4.Writer.Buffer` and `lz4.Reader.Buffer`.
 - `lz4.encode.compressBlockLevel`, `lz4.encode.compressBlockWithHistory`,
   `lz4.decode.decompressBlockBounded`, and
   `lz4.decode.decompressBlockWithHistory` for leveled and linked raw blocks.
+- `bzip2.decode.decompress`, `decompressBuffered`, `decompressCounted`, and the
+  streaming `bzip2.Reader`: a bzip2 decoder over caller-owned buffers and the
+  3,637,440-byte `decode.Buffer`, reading levels 1 through 9 and randomized
+  blocks, with a 17-name `DecompressError` and no heap allocation. The encoder
+  (`bzip2.encode` and `bzip2.Writer`) is not included.
 
 ### Changed
 
 - `lz4.encode.maxCompressedLength` now returns the one-shot frame bound; the
   raw-block bound moved to `lz4.encode.maxCompressedBlockLength`.
-
-### Changed
-
 - `zstd.Writer.DefaultBuffer` is now `Buffer(.@"1", 19)` at about 1.5 MiB (was
   2.2 MiB), sized for the level-1 finder tables instead of the level-3
   envelope. `zstd.Dictionary` grows to about 1.3 MiB (1,341,048 bytes) to carry
