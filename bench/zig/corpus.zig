@@ -36,6 +36,38 @@
 //! before writing it, and checks `brotli --version` against the 1.2.0 floor
 //! (`brotli_cli_min_version`) first.
 //!
+//! The `.lz4` frames come from the lz4 CLI (v1.10.0, from the flake) at level
+//! 1 (`lz4 -1 -c`), the fast class the zc one-shot and the liblz4 arm's rows
+//! measure. The CLI's stdout form uses the smallest block size holding the
+//! input (64 KiB here) and the content checksum, without a content size field
+//! (the CLI's `--content-size` flag opts into one); the zc one-shot and the
+//! liblz4 arm store the size. The frames are the decode rows' reference
+//! bytes, so every decoder reads the same input; the encode rows compare each
+//! arm's own encoder. The generator decodes each frame with our decoder
+//! (`compress.lz4.decode.decompress`) and requires the raw bytes back before
+//! writing it, and checks `lz4 --version` against the pinned release
+//! (`lz4_cli_version`) first.
+//!
+//! The `.bz2` streams come from the bzip2 CLI (1.0.8, from the flake) at level
+//! 9 (`bzip2 -9 -c`), the CLI and library default and the class the zc
+//! one-shot and the bzip2 arm measure; our level-9 stream is byte-identical to
+//! the CLI's. The generator decodes each stream with our decoder
+//! (`compress.bzip2.decode.decompress`) and requires the raw bytes back before
+//! writing it, and checks `bzip2 --version` against the pinned release
+//! (`bzip2_cli_version`) first.
+//!
+//! The `.xz` streams come from the xz CLI at fast-mode preset 1 (`xz -1 -c`,
+//! a 1 MiB dictionary and CRC-64), the class our default level 1 and the
+//! liblzma arm's `lzma_easy_buffer_encode` preset 1 measure: a class pin, not
+//! byte parity, so the blobs are the reference encoder's output and every
+//! arm's decoder reads the same bytes. The generator decodes each stream with
+//! our decoder (`compress.xz.decode.decompress`) and requires the raw bytes
+//! back before writing it, so an encoder bug in the CLI fails the run instead
+//! of entering the corpus. `xz --version` is checked against the 5.8.4 floor
+//! (`xz_cli_min_version`) first: the flake's nixpkgs pins no xz version, so,
+//! as with brotli, any release from the validated one up is admitted and the
+//! anchor catches a release that moves the encoder.
+//!
 //! After writing every file the generator checks the result against the
 //! committed anchor, file by file, and fails naming any disagreement. The
 //! manifest is written next to the bytes only if it reproduces the anchor.
@@ -121,6 +153,37 @@ const brotli_cli_min_version: SemanticVersion = .{ .major = 1, .minor = 2, .patc
 /// The brotli CLI quality of every shape's `.br` stream: 11, the CLI's
 /// default (`-Z`, `--best`).
 const brotli_cli_quality = "11";
+
+/// The pinned lz4 CLI version the `.lz4` reference frames come from
+/// (v1.10.0, the flake): every run checks `lz4 --version` against it once, so
+/// a different PATH binary cannot silently produce frames the committed
+/// corpus was not generated with.
+const lz4_cli_version = "v1.10.0";
+
+/// The lz4 CLI level of every shape's `.lz4` frame: 1, the fast class every
+/// arm's level-1 row measures.
+const lz4_cli_level = "-1";
+
+/// The pinned bzip2 CLI version the `.bz2` reference streams come from
+/// (1.0.8, the flake's release): checked on every run like the zstd and lz4
+/// pins.
+const bzip2_cli_version = "Version 1.0.8";
+
+/// The bzip2 CLI level of every shape's `.bz2` stream: 9, the CLI and
+/// library default, matching the zc one-shot's default level.
+const bzip2_cli_level = "-9";
+
+/// The xz CLI version floor the `.xz` reference streams are validated
+/// against: 5.8.4, the release the port was validated against. The flake
+/// takes xz from nixpkgs, which pins no version, so every run admits any
+/// release from 5.8.4 up rather than matching it exactly (the brotli rule);
+/// the anchor check still catches a release that moves the encoder.
+const xz_cli_min_version: SemanticVersion = .{ .major = 5, .minor = 8, .patch = 4 };
+
+/// The xz CLI preset of every shape's `.xz` stream: 1, the fast-mode class
+/// (`xz -1`: 1 MiB dictionary, CRC-64) matching our default level 1 and the
+/// liblzma arm's preset 1.
+const xz_cli_level = "-1";
 
 /// The four one-shot encoders' error unions: they share the payload (`usize`,
 /// the produced length) and their error sets coerce to this one, so
@@ -224,6 +287,9 @@ pub fn main(init: std.process.Init) !void {
     try refuseCommittedDir(arena, dir_path);
     try checkCliVersion(io, arena, "zstd", zstd_cli_version);
     try checkBrotliCliVersion(io, arena);
+    try checkCliVersion(io, arena, "lz4", lz4_cli_version);
+    try checkCliVersion(io, arena, "bzip2", bzip2_cli_version);
+    try checkXzCliVersion(io, arena);
 
     // The prose shape's source: the committed vendored RFC, read from the
     // repo root (the generator runs from there, as the CLI invocations do).
@@ -251,15 +317,21 @@ pub fn main(init: std.process.Init) !void {
             try writeBlob(io, arena, dir, &sums, base_name, "snappy", target, compress.snappy.encode.compressBlock(raw, target));
             try writeZstdBlob(io, arena, dir, dir_path, shape, base_name, raw);
             try writeBrotliBlob(io, arena, dir, dir_path, base_name, raw);
+            try writeLz4Blob(io, arena, dir, dir_path, base_name, raw);
+            try writeBzip2Blob(io, arena, dir, dir_path, base_name, raw);
+            try writeXzBlob(io, arena, dir, dir_path, base_name, raw);
         }
     }
 
     // The CLI-written streams: hash them into the manifest, sorted, after the
-    // generated rows — the .zst frames, then the .br streams, the order the
-    // anchor grew in — so the manifest reproduces the committed SHA256SUMS
-    // byte for byte.
+    // generated rows — the .zst frames, the .br streams, the .lz4 frames, the
+    // .bz2 streams, then the .xz streams, the order the anchor grew in — so
+    // the manifest reproduces the committed SHA256SUMS byte for byte.
     try hashSorted(io, arena, dir, &sums, ".zst");
     try hashSorted(io, arena, dir, &sums, ".br");
+    try hashSorted(io, arena, dir, &sums, ".lz4");
+    try hashSorted(io, arena, dir, &sums, ".bz2");
+    try hashSorted(io, arena, dir, &sums, ".xz");
 
     // The committed anchor is what the harness trusts, so the generated
     // bytes must reproduce it before the manifest is written.
@@ -380,6 +452,122 @@ fn writeBrotliBlob(
     }
 }
 
+/// Compress `raw` with the lz4 CLI at `lz4_cli_level` and write the frame
+/// as `<base_name>.lz4`, but only after our decoder reproduces the raw bytes
+/// exactly: the reference tool encodes and our decoder checks. The manifest
+/// entry is added by the sorted `.lz4` pass in main.
+fn writeLz4Blob(
+    io: Io,
+    arena: Allocator,
+    dir: Io.Dir,
+    dir_path: []const u8,
+    base_name: []const u8,
+    raw: []const u8,
+) !void {
+    const path = try std.fmt.allocPrint(arena, "{s}/{s}", .{ dir_path, base_name });
+    const result = try std.process.run(arena, io, .{
+        .argv = &.{ "lz4", lz4_cli_level, "-c", "--", path },
+    });
+    switch (result.term) {
+        .exited => |code| if (code != 0) {
+            std.debug.print("corpus: lz4 CLI failed on {s}: {s}\n", .{ base_name, result.stderr });
+            return error.Lz4CliFailed;
+        },
+        else => return error.Lz4CliFailed,
+    }
+    const back = try arena.alloc(u8, raw.len);
+    const n = compress.lz4.decode.decompress(result.stdout, back) catch |err| {
+        std.debug.print("corpus: our lz4 decoder rejected the CLI frame for {s}: {s}\n", .{
+            base_name, @errorName(err),
+        });
+        return err;
+    };
+    if (n != raw.len or !mem.eql(u8, back, raw)) return error.Lz4BlobMismatch;
+    const name = try std.fmt.allocPrint(arena, "{s}.lz4", .{base_name});
+    try writeCliBlob(io, arena, dir, name, result.stdout);
+}
+
+/// Compress `raw` with the bzip2 CLI at `bzip2_cli_level` and write the
+/// stream as `<base_name>.bz2`, but only after our decoder reproduces the raw
+/// bytes exactly. The manifest entry is added by the sorted `.bz2` pass in
+/// main.
+fn writeBzip2Blob(
+    io: Io,
+    arena: Allocator,
+    dir: Io.Dir,
+    dir_path: []const u8,
+    base_name: []const u8,
+    raw: []const u8,
+) !void {
+    const path = try std.fmt.allocPrint(arena, "{s}/{s}", .{ dir_path, base_name });
+    const result = try std.process.run(arena, io, .{
+        .argv = &.{ "bzip2", bzip2_cli_level, "-c", "--", path },
+    });
+    switch (result.term) {
+        .exited => |code| if (code != 0) {
+            std.debug.print("corpus: bzip2 CLI failed on {s}: {s}\n", .{ base_name, result.stderr });
+            return error.Bzip2CliFailed;
+        },
+        else => return error.Bzip2CliFailed,
+    }
+    const back = try arena.alloc(u8, raw.len);
+    const n = compress.bzip2.decode.decompress(result.stdout, back) catch |err| {
+        std.debug.print("corpus: our bzip2 decoder rejected the CLI stream for {s}: {s}\n", .{
+            base_name, @errorName(err),
+        });
+        return err;
+    };
+    if (n != raw.len or !mem.eql(u8, back, raw)) return error.Bzip2BlobMismatch;
+    const name = try std.fmt.allocPrint(arena, "{s}.bz2", .{base_name});
+    try writeCliBlob(io, arena, dir, name, result.stdout);
+}
+
+/// Compress `raw` with the xz CLI at `xz_cli_level` and write the stream as
+/// `<base_name>.xz`, but only after our decoder reproduces the raw bytes
+/// exactly. The manifest entry is added by the sorted `.xz` pass in main.
+fn writeXzBlob(
+    io: Io,
+    arena: Allocator,
+    dir: Io.Dir,
+    dir_path: []const u8,
+    base_name: []const u8,
+    raw: []const u8,
+) !void {
+    const path = try std.fmt.allocPrint(arena, "{s}/{s}", .{ dir_path, base_name });
+    const result = try std.process.run(arena, io, .{
+        .argv = &.{ "xz", xz_cli_level, "-c", "--", path },
+    });
+    switch (result.term) {
+        .exited => |code| if (code != 0) {
+            std.debug.print("corpus: xz CLI failed on {s}: {s}\n", .{ base_name, result.stderr });
+            return error.XzCliFailed;
+        },
+        else => return error.XzCliFailed,
+    }
+    const back = try arena.alloc(u8, raw.len);
+    const n = compress.xz.decode.decompress(result.stdout, back) catch |err| {
+        std.debug.print("corpus: our xz decoder rejected the CLI stream for {s}: {s}\n", .{
+            base_name, @errorName(err),
+        });
+        return err;
+    };
+    if (n != raw.len or !mem.eql(u8, back, raw)) return error.XzBlobMismatch;
+    const name = try std.fmt.allocPrint(arena, "{s}.xz", .{base_name});
+    try writeCliBlob(io, arena, dir, name, result.stdout);
+}
+
+/// Write a CLI-produced blob as `name`, skipping the write when the file
+/// already holds exactly these bytes.
+fn writeCliBlob(io: Io, arena: Allocator, dir: Io.Dir, name: []const u8, bytes: []const u8) !void {
+    const current: ?[]u8 = dir.readFileAlloc(io, name, arena, .unlimited) catch |err| switch (err) {
+        error.FileNotFound => null,
+        else => |e| return e,
+    };
+    if (current == null or !mem.eql(u8, current.?, bytes)) {
+        try dir.writeFile(io, .{ .sub_path = name, .data = bytes });
+    }
+}
+
 /// Hash every `ext` file in `dir` into the manifest, in name order.
 fn hashSorted(
     io: Io,
@@ -456,6 +644,37 @@ fn checkBrotliCliVersion(io: Io, arena: Allocator) !void {
             brotli_cli_min_version.major,
             brotli_cli_min_version.minor,
             brotli_cli_min_version.patch,
+            mem.trim(u8, reported, " \t\r\n"),
+        });
+        return error.CliVersionMismatch;
+    }
+}
+
+/// The semantic version after `xz (XZ Utils) ` in `xz --version` output, or
+/// null when the output does not carry one.
+fn parseXzVersion(reported: []const u8) ?SemanticVersion {
+    const prefix = "xz (XZ Utils) ";
+    const at = mem.find(u8, reported, prefix) orelse return null;
+    const rest = reported[at + prefix.len ..];
+    const end = mem.findAny(u8, rest, " \t\r\n") orelse rest.len;
+    return SemanticVersion.parse(rest[0..end]) catch null;
+}
+
+/// `xz --version` against the 5.8.4 floor: parse the semantic version after
+/// the `xz (XZ Utils) ` prefix and require at least `xz_cli_min_version`.
+fn checkXzCliVersion(io: Io, arena: Allocator) !void {
+    const reported = try cliVersion(io, arena, "xz");
+    const found = parseXzVersion(reported) orelse {
+        std.debug.print("corpus: unexpected `xz --version` output: {s}\n", .{
+            mem.trim(u8, reported, " \t\r\n"),
+        });
+        return error.CliVersionMismatch;
+    };
+    if (SemanticVersion.order(found, xz_cli_min_version) == .lt) {
+        std.debug.print("corpus: `xz --version` is older than {d}.{d}.{d}: {s}\n", .{
+            xz_cli_min_version.major,
+            xz_cli_min_version.minor,
+            xz_cli_min_version.patch,
             mem.trim(u8, reported, " \t\r\n"),
         });
         return error.CliVersionMismatch;
