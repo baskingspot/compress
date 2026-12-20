@@ -14,9 +14,10 @@ library. Assembly appears only when Zig cannot express an instruction, only in
 a thin feature-gated kernel with a generic fallback, and only after
 disassembly proves the Zig route loses.
 
-Non-goals until the core codec set ships: archiving formats (zip, tar),
-parallel codecs (pgzip-style), dictionary training, s2 extensions, xz/lzma
-(std.compress already ships those).
+Non-goals: archiving formats (zip, tar — an archive is not a stream codec;
+see the 2026-12-20 IDEAS.md entry), parallel codecs (pgzip-style),
+dictionary training, s2 extensions. xz/lzma left this list on 2026-12-20
+(Matt's call, "the codec expansion" below).
 
 ## Facts that the plan uses
 
@@ -425,6 +426,28 @@ level-1 and decode rows re-measured as controls
 the flate level-6 literal-heavy rows (2.3-3.1x behind zlib-ng's level 6,
 1.2-2.0x behind libdeflate's on the 32K shapes) and the zstd level-3 C
 gap (1.04-2.39x, worst on the Intel targets).
+
+## The codec expansion (2026-12-20)
+
+After declining ZIP, the remaining single-stream gaps Matt called: LZ4 frame
+plus HC, bzip2, xz/lzma, the other zstd encoder levels, and the other brotli
+encoder qualities. Each runs the codec loop and lands with its own research
+note, README API sketch, tests, oracle lane, fuzz targets, and docs.
+
+- LZ4: the frame format (Reader/Writer, one-shot, skippable frames, XXH32
+  checksums, linked blocks) and the HC levels 1-12 over the existing block
+  codec.
+- bzip2: decoder and encoder, levels 1-9, one-shot and streaming.
+- xz/lzma: the .xz container over LZMA2 both directions, caller-owned
+  dictionary buffers, checks; decode-first.
+- zstd: the remaining CLI-scale encoder levels, byte-pinned to the pinned
+  CLI per level that lands; the rest stay `error.Unimplemented`.
+- brotli: the remaining encoder qualities over the q3 seat, byte-pinned
+  where the reference port reaches it.
+
+Acceptance: each workstream's oracle recipe, `just test`, `just check`, and
+`just lint` green on main; README, guide, CHANGELOG, and the module AGENTS
+updated; every unimplemented level or quality a named refusal.
 
 ## Decisions made
 
