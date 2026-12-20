@@ -63,6 +63,11 @@ pub fn final(state: u32) u32 {
     return ~state;
 }
 
+/// One byte of the raw-register update (`C:bzlib_private.h:167-172`).
+pub inline fn updateByte(state: u32, byte: u8) u32 {
+    return (state << 8) ^ table[((state >> 24) ^ byte) & 0xFF];
+}
+
 /// One-shot CRC-32/BZIP2 over `bytes`.
 pub fn hash(bytes: []const u8) u32 {
     return final(update(initial, bytes));

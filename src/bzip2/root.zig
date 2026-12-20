@@ -16,6 +16,8 @@ const buffer = @import("buffer.zig");
 const bwt = @import("bwt.zig");
 const common = @import("common.zig");
 const crc32 = @import("crc32.zig");
+const encode_bwt = @import("encode_bwt.zig");
+const encode_huffman = @import("encode_huffman.zig");
 const frame = @import("frame.zig");
 const huffman = @import("huffman.zig");
 
@@ -36,6 +38,8 @@ test {
     _ = common;
     _ = crc32;
     _ = decode;
+    _ = encode_bwt;
+    _ = encode_huffman;
     _ = frame;
     _ = Reader;
     _ = huffman;
