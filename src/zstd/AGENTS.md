@@ -1093,14 +1093,22 @@ the record of what the divergence was.
   a frame's tail so the trailer step runs through `rebase`. The encode
   targets exercise the finder's own assertion that every emitted offset stays
   strictly below the declared Window_Size (`§3.1.1.4`), so a fuzz run checks
-  it on every input.
+  it on every input. `fuzzEncodeRoundTrip` selects levels 1-12; its levels
+  11-12 iterations are bounded to the <= 16-KiB btopt class and use lazily
+  page-allocated `.@"12"` buffers, so the ~43 MiB workspace does not grow the
+  binary's BSS or the per-iteration working set.
 - **The encoder.** Landed: the round-trip gates (encoder → reader identity over
-  the corpus shapes and the fixture classes, sentinel-checked, one-shot and
-  streaming), the CLI's own level-1 bytes pinned for eleven inputs
+  the corpus shapes and the fixture classes at levels 1-12, sentinel-checked,
+  one-shot and streaming), the CLI's own level-1 bytes pinned for eleven inputs
   (`golden.zig`'s `encode_*` group, each rebuilt from the corpus shape
-  definitions and compared whole-frame), the CLI's own *streaming* bytes pinned
-  for five inputs (`encode_stream_*`, the same shapes through a pipe, which
-  `Writer` reproduces byte for byte), the block-form checks (Raw at exactly
+  definitions and compared whole-frame), the CLI's own file-form bytes pinned
+  per level for levels 2-12 (`encode2_*` .. `encode12_*`: the seven size-class
+  points over the text shape plus the rle shape, and the words-shape 4096-B
+  anchors for levels 11-12's btopt parser), `opt_compress`'s price-model unit
+  vectors, HC3 search test, and recorded-cparams table test, the CLI's own
+  *streaming* bytes pinned for five inputs (`encode_stream_*`, the same shapes
+  through a pipe, which `Writer` reproduces byte for byte), the block-form
+  checks (Raw at exactly
   Block_Size, RLE after the first block, the windowed five-block frame), the
   header forms (the one-shot's exact FCS in its smallest form; the Writer's
   FCS-unknown two-field header), the empty frame's 13 bytes in both forms, the
@@ -1149,8 +1157,10 @@ the record of what the divergence was.
   (`scripts/zstd_oracle.py`, the harness in `src/zstd/oracle.zig`): every
   input is encoded through both public forms at levels 1-12 and checked all
   the way around — `zstd -t`, the CLI's decode, klauspost's `DecodeAll` and
-  streaming decoder, our own decode — and the one-shot's file form is
-  byte-compared with `zstd -1` through `-12` up to each level's job size;
+  streaming decoder, our own decode (the streaming `Reader` through the
+  harness's `decode-stream` mode, so the lane spawns no `zig build` per row) —
+  and the one-shot's file form is byte-compared with `zstd -1` through `-12`
+  up to each level's job size;
   the level-1 Writer is byte-compared with the `zstd -1` pipe form
   (split-triggering rows excepted). The six level-2 class-boundary rows and
   the level-4..12 boundary/shape rows (text boundaries, random, rle, mixed)

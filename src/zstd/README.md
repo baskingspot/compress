@@ -341,8 +341,9 @@ state — so `encode` exposes only the names above.
   shift) is stored raw; a block of one repeated byte becomes an RLE block,
   except the frame's first block, which is never RLE (a zstd ≤ 1.4.3 CLI
   convention); literals pick their Huffman modes from the C's ladder (floor
-  64 literals through btlazy2, a dictionary-valid tree at 6; `preferRepeat`
-  below lazy only), and sequences use the C's fast heuristic (with
+  64 literals through btlazy2, 32 at btopt, a dictionary-valid tree at 6;
+  `preferRepeat` below lazy only), and sequences use the C's fast heuristic
+  (with
   `mult = 10 - strategy`: fast 9, dfast 8, greedy 7) through greedy and the
   integer bit-cost comparison (default vs previous vs compressed table) from
   lazy up. The finder above the ladder is the level and size class's:

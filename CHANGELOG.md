@@ -7,6 +7,16 @@ All notable changes to compress are recorded here. The format follows
 
 ### Added
 
+- `zstd.encode.Level` gains `@"11"` and `@"12"`: lazy2 in the default size
+  class, btlazy2 in the <= 256 KiB and <= 128 KiB classes, and the `btopt`
+  optimal parser (with level 12's minMatch 3 HC3 table) in the <= 16 KiB
+  class, byte-identical to the pinned CLI's `zstd -11` and `zstd -12` file
+  form up to each level's 16 MiB job size. `encode.Buffer` and
+  `Writer.Buffer` grow to about 42.8 MiB and 47.1 MiB at level 12 for the
+  optimal parser's state and the wider level-12 tables; `encode.compress`
+  returns `error.BufferRequired` for levels 4-12, and a dictionary at levels
+  4-12 returns `error.DictionaryUnsupported`. Levels 13 and up remain
+  unrepresentable.
 - `zstd.encode.Level` gains `@"4"` through `@"10"`: the greedy, lazy, lazy2,
   and btlazy2 encoder classes (with level 4's dfast/greedy size-class
   crossover) across all four `clevels.h` size classes, byte-identical to the
