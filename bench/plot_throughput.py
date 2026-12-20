@@ -1,9 +1,9 @@
 """Render the light and dark throughput charts from the newest scorecard.
 
-One row per codec, two dots per row: encode and decode. Each dot is the median
-throughput across the corpus shapes, and the line through it is the shape
-range, so the reader sees both the rate and how much the input moves it. The x
-axis is a shared log scale in GB/s. Only the brand palette is used.
+One row per codec, two bars per row: encode and decode. Each bar is the median
+throughput across the corpus shapes and targets, so the reader sees the rate
+at 64 KiB. The x axis is a shared log scale in GB/s. Only the brand palette is
+used, and the run stamp (toolchain and date) comes from the scorecard.
 
     uv run --project bench python bench/plot_throughput.py
 """
@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCORECARDS = ROOT / "docs/slop/results"
 OUTPUT = ROOT / "docs/static"
 
-CODECS = ("snappy", "flate", "gzip", "zlib", "zstd", "brotli")
+CODECS = ("snappy", "lz4", "flate", "gzip", "zlib", "zstd", "brotli", "xz", "bzip2")
 SHAPES = ("rle", "text", "html", "prose", "words", "mixed", "skewlit", "random")
 SIZE = 65536
 
@@ -34,7 +34,9 @@ X_MAX = 20.0
 X_TICKS = (0.0, 5.0, 10.0, 15.0, 20.0)
 
 WIDTH = 760
-HEIGHT = 300
+# Nine rows: 290 px of plot height keeps each row near 32 px, the six-row
+# chart's legibility at the original 190 px.
+HEIGHT = 400
 LEFT = 88.0
 RIGHT = 52.0
 TOP = 66.0
@@ -102,7 +104,27 @@ def label(value: float) -> str:
     return f"{value:.2f}" if value < 1 else f"{value:.1f}"
 
 
-def render(theme: dict[str, str], name: str, series: dict[tuple[str, str], list[float]]) -> Path:
+def stamp_label(scorecard: dict[str, Any]) -> str:
+    """The footer's right-hand stamp: the scorecard's toolchain and run date.
+
+    The toolchain is stored as the zc driver's `zig <version>` string; the
+    label capitalizes `zig` to match the prose style. An older scorecard
+    without a toolchain shows the date alone.
+    """
+    date = str(scorecard.get("date", ""))
+    toolchain = scorecard.get("toolchain")
+    if isinstance(toolchain, str) and toolchain:
+        label = toolchain[:1].upper() + toolchain[1:]
+        return f"{label} · {date}" if date else label
+    return date
+
+
+def render(
+    theme: dict[str, str],
+    name: str,
+    series: dict[tuple[str, str], list[float]],
+    stamp: str,
+) -> Path:
     middle = medians(series)
     parts = [
         (
@@ -178,7 +200,7 @@ def render(theme: dict[str, str], name: str, series: dict[tuple[str, str], list[
         text(
             WIDTH - RIGHT,
             HEIGHT - 14,
-            "Zig 0.16.0 · 2026-10-17",
+            stamp,
             size=6.5,
             fill=theme["muted"],
             anchor="end",
@@ -188,7 +210,8 @@ def render(theme: dict[str, str], name: str, series: dict[tuple[str, str], list[
         text(
             LEFT,
             HEIGHT - 14,
-            "flate, gzip, zlib, and zstd at level 1; brotli at quality 3. Five rounds.",
+            "snappy blocks; lz4, flate, gzip, zlib, zstd, xz at level 1; "
+            "brotli at quality 3; bzip2 at level 9. Five rounds.",
             size=6.5,
             fill=theme["muted"],
         )
@@ -229,8 +252,9 @@ def main() -> int:
         "encode": HEAT,
         "decode": PAPER,
     }
-    render(light, "throughput.svg", series)
-    render(dark, "throughput-dark.svg", series)
+    stamp = stamp_label(scorecard)
+    render(light, "throughput.svg", series, stamp)
+    render(dark, "throughput-dark.svg", series, stamp)
     return 0
 
 
