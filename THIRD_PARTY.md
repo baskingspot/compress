@@ -19,8 +19,9 @@ and dependency with a license that is not ours.
   https://github.com/pierrec/lz4.
 - `src/lz4/hc.zig`: a port of the high-compression algorithms in lz4/lz4
   v1.10.0 (BSD-2-Clause) `lib/lz4hc.c`: `LZ4MID_compress` (level 2) and
-  `LZ4HC_compress_hashChain` (levels 3-9), including the hash/chain search,
-  lazy match selection, pattern analysis, and the token encoder. The algorithm
+  `LZ4HC_compress_hashChain` (levels 3-9) and `LZ4HC_compress_optimal`
+  (levels 10-12), including the hash/chain search, lazy match selection,
+  pattern analysis, the optimal parser, and the token encoder. The algorithm
   is ported, not the code; independent-block output is byte-compared against
   the pinned C seat. Attribution: Copyright (C) 2011-2020, Yann Collet,
   https://github.com/lz4/lz4.

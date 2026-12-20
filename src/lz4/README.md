@@ -54,7 +54,7 @@ fn roundTripFrame(gpa: std.mem.Allocator, source: []const u8) !void {
 ```
 
 Streaming, through the `std.Io` interfaces. The named buffer types are large
-(8,454,144 bytes for `Reader.Buffer` and 8,716,296 bytes for
+(8,454,144 bytes for `Reader.Buffer` and 8,781,880 bytes for
 `Writer.Buffer`): keep them in static or heap storage, not on the stack. The
 one-call pumps take the buffer so they stack only the small writer or reader
 state:
@@ -112,13 +112,15 @@ lz4.decode.decompressBlockWithHistory(source: []const u8, target: []u8,
     // referenced (offsets are at most 65,535)
 
 // Compression levels: the frame/CLI scale. Level 1 is the fast block encoder
-// (valid LZ4, not byte-pinned to liblz4). Levels 2-9 are byte-identical to
+// (valid LZ4, not byte-pinned to liblz4). Levels 2-12 are byte-identical to
 // liblz4 v1.10.0 `LZ4_compress_HC(level)` on independent blocks: 2 is lz4mid,
 // 3-9 are hash chains with 4/8/16/32/64/128/256 searches (9 adds pattern
-// analysis).
+// analysis), and 10-12 are the optimal parser with 96/512/16384 searches
+// (target lengths 64/128/4096; 12 is the ultra mode).
 lz4.encode.Level = enum(u8) { @"1" = 1, @"2" = 2, @"3" = 3, @"4" = 4,
-    @"5" = 5, @"6" = 6, @"7" = 7, @"8" = 8, @"9" = 9 }
-lz4.encode.Level.fromInt(number: u8) ?Level // null for unimplemented levels
+    @"5" = 5, @"6" = 6, @"7" = 7, @"8" = 8, @"9" = 9, @"10" = 10,
+    @"11" = 11, @"12" = 12 }
+lz4.encode.Level.fromInt(number: u8) ?Level // null above 12
 lz4.encode.compressBlockLevel(source: []const u8, target: []u8, level: Level)
     error{BufferTooSmall}!usize
 lz4.encode.compressBlockWithHistory(source: []const u8, target: []u8,
@@ -144,16 +146,16 @@ lz4.encode.Options = struct {
 // is reduced to the smallest standard size fitting the source, a single-block
 // frame forces independent blocks, and a zero-length source omits the content
 // size field. The output matches liblz4 v1.10.0 LZ4F_compressFrame bytes for
-// equal preferences at levels 2-9; level 1 is class parity only.
+// equal preferences at levels 2-12; level 1 is class parity only.
 lz4.encode.maxCompressedLength(input_len: usize) usize
     // input_len + 8 * ceil(input_len / 65536) + 27 (saturating): the frame bound
     // with every block checksummed at the 64 KB declared size, a 19-byte header,
     // EndMark, and a content checksum
 lz4.encode.compress(source: []const u8, target: []u8, options: Options)
     error{BufferTooSmall}!usize
-    // stack form: 64 KB blocks about 320 KiB, 256 KB about 512 KiB, 1 MB about
-    // 1.25 MiB, 4 MB about 4.25 MiB (the encoder state plus one block staging)
-lz4.encode.Buffer // one-shot scratch: 4 MiB block staging + encoder state (~4.25 MiB)
+    // stack form: 64 KB blocks about 384 KiB, 256 KB about 576 KiB, 1 MB about
+    // 1.3 MiB, 4 MB about 4.3 MiB (the encoder state plus one block staging)
+lz4.encode.Buffer // one-shot scratch: 4 MiB block staging + encoder state (4,522,040 bytes)
 lz4.encode.compressBuffered(source: []const u8, target: []u8, buffer: *Buffer,
     options: Options) error{BufferTooSmall}!usize
 
@@ -185,7 +187,7 @@ lz4.decode.DecompressError = error{
 // failed writer returns error.WriteFailed forever). Content size is always
 // omitted (the streaming length is unknown).
 lz4.Writer.Buffer // 4 MiB block assembly + 4 MiB compressed staging + 64 KiB linked
-    // history + encoder state (8,716,296 bytes)
+    // history + encoder state (8,781,880 bytes)
 lz4.Writer.init(output: *Io.Writer, buffer: *Buffer, options: encode.Options) Writer
 lz4.Writer.initInPlace(w: *Writer, output: *Io.Writer, buffer: *Buffer,
     options: encode.Options) void
@@ -247,7 +249,7 @@ naming every field.
   (inputs shorter than 14 bytes are literals, the last match starts at least
   12 bytes before the end, and at least five trailing bytes are literals).
   Level 1 output is valid LZ4 with no promise of matching another encoder's
-  bytes. Levels 2-9 are byte-identical to liblz4 v1.10.0 `LZ4_compress_HC` on
+  bytes. Levels 2-12 are byte-identical to liblz4 v1.10.0 `LZ4_compress_HC` on
   independent blocks; linked-block HC frames are valid and decode everywhere,
   but do not promise byte parity with liblz4's streaming continue state.
 - **Frame encode.** One frame: magic `0x184D2204`, descriptor, zero or more
@@ -282,7 +284,7 @@ naming every field.
   skippable user data is up to 2^32-1 bytes and is discarded without
   allocation; content size is an informational u64, compared only at the
   footer and never used to size a buffer. `Reader.Buffer` is 8,454,144 bytes
-  and `Writer.Buffer` is 8,716,296 bytes; `encode.Buffer` is 4,456,456 bytes.
+  and `Writer.Buffer` is 8,781,880 bytes; `encode.Buffer` is 4,522,040 bytes.
 
 ## Limitations
 
@@ -291,7 +293,7 @@ A `Reader` decodes one frame at a time and leaves the next frame unread; use
 `streamAll` or a loop of readers for concatenated frames. `Writer` cannot
 declare a content size because it does not know the length ahead of time.
 Linked blocks are decoded fully; random access within a linked frame is not
-available. The optimal-parser levels above 9 are not implemented.
+available.
 
 ## Testing and benchmarks
 
@@ -299,7 +301,7 @@ available. The optimal-parser levels above 9 are not implemented.
 vectors, the CLI-generated frame fixtures, the corrupt-frame matrix, linked
 and skippable flows, the streaming lifecycle regressions, and sentinel
 overrun checks on every decode. `just lz4-oracle` cross-checks blocks, HC
-levels 2-9, and frames against pierrec/lz4 v4.1.34, the pinned liblz4 v1.10.0
+levels 2-12, and frames against pierrec/lz4 v4.1.34, the pinned liblz4 v1.10.0
 C seat and CLI, Python `lz4` 4.4.5, and lz4_flex 0.14.2 in both directions.
 `just fuzz 10M` runs the fuzz targets and `just bench` the local benchmarks.
 Local numbers are not claims; a claim names the run that produced it.

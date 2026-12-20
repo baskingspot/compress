@@ -100,7 +100,7 @@ pub fn main(init: std.process.Init) !u8 {
     if (mem.eql(u8, args[1], "encode-level")) {
         if (args.len != 4) return 1;
         const level_number = parseInt(u8, args[3], 10) catch {
-            print("lz4-oracle: level must be 1-9\n", .{});
+            print("lz4-oracle: level must be 1-12\n", .{});
             return 1;
         };
         const level = lz4.encode.Level.fromInt(level_number) orelse {

@@ -12,9 +12,9 @@ All notable changes to compress are recorded here. The format follows
   sizing and the decoded length supplied as the decode target's length.
 - LZ4 frame format: `lz4.encode.compress`/`compressBuffered` and
   `lz4.decode.decompress`, with XXH32 header, block, and content checksums,
-  linked blocks, skippable frames, and `lz4.encode.Level` 2-9 (lz4mid and hash
-  chains, byte-identical to liblz4 v1.10.0 on independent blocks; level 1 is
-  the fast class). `lz4.Writer` and `lz4.Reader` stream frames with the named
+  linked blocks, skippable frames, and `lz4.encode.Level` 2-12 (lz4mid, hash
+  chains, and the optimal parser, byte-identical to liblz4 v1.10.0 on
+  independent blocks; level 1 is the fast class). `lz4.Writer` and `lz4.Reader` stream frames with the named
   `lz4.Writer.Buffer` and `lz4.Reader.Buffer`.
 - `lz4.encode.compressBlockLevel`, `lz4.encode.compressBlockWithHistory`,
   `lz4.decode.decompressBlockBounded`, and

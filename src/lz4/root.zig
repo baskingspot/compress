@@ -1,6 +1,6 @@
 //! LZ4 blocks and frames: the raw block codec (`encode.compressBlock`,
 //! `decode.decompressBlock`), one-shot frames (`encode.compress`,
-//! `decode.decompress`), compression levels 1-9, and the streaming `Writer`
+//! `decode.decompress`), compression levels 1-12, and the streaming `Writer`
 //! and `Reader`. Depends on `std`, `fastmem`, and the shared `src/internal/`
 //! helpers; allocates nothing.
 //!

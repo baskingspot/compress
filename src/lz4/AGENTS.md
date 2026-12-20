@@ -38,9 +38,8 @@ headings cited by name; the frame spec has no numbered sections).
   liblz4's streaming continue-state bytes. The pinned C implementation is
   the nixpkgs lz4 1.10.0 library; Python's `lz4` 4.4.5 bundles liblz4 1.9.4,
   whose level 2 is fast rather than lz4mid (T8) and is not the level-2 pin.
-  Levels 10-12 (optimal parser) are attempted only after 2-9 pass byte parity
-  and are included only if they pin cleanly; otherwise `Level.fromInt` returns
-  null for them.
+  Levels 10-12 (optimal parser) are implemented and byte-pinned to
+  `LZ4_compress_HC(10..12)`; `Level.fromInt` returns null above 12.
 - The encoder keeps the existing raw block bound under the new public name
   `encode.maxCompressedBlockLength` (LZ4's `CompressBlockBound`,
   `n + n / 255 + 16`). The parent decision redefines `encode.maxCompressedLength`
@@ -62,16 +61,16 @@ headings cited by name; the frame spec has no numbered sections).
   parameter): `Reader.Buffer` = 4 MiB compressed staging + 4 MiB decoded
   serving region + 64 KiB history, 8,454,144 bytes; `Writer.Buffer` = 4 MiB
   block assembly + 4 MiB compressed staging + 64 KiB history + encoder scratch,
-  8,716,296 bytes; `encode.Buffer` = 4 MiB block staging + encoder scratch,
-  4,456,456 bytes. The three sizes are pinned by tests. The encoder scratch is a union of the fast tables (139,264 B)
-  and the HC state (hash 128 KiB + chain 128 KiB + a 4-byte cursor, 262,152 B
-  as a union variant). `encode.compress` dispatches on `options.block_size` to
+  8,781,880 bytes; `encode.Buffer` = 4 MiB block staging + encoder scratch,
+  4,522,040 bytes. The three sizes are pinned by tests. The encoder scratch
+  is a union of the fast tables (139,264 B) and the HC state (hash 128 KiB +
+  chain 128 KiB + the 65,584-byte optimal DP array + the cursor, 327,736 B as
+  a union variant). `encode.compress` dispatches on `options.block_size` to
   per-size `noinline` helpers so only the chosen size's staging array is on
-  the stack; the 4 MiB block form needs ~4.25 MiB of stack and
-  `compressBuffered` is the constrained thread route. The optimal-parser
-  scratch is not reserved because levels 10-12 are not implemented. `Writer.streamAll` and `Reader.streamFrame/streamAll` take
-  the caller's buffer instead of stacking 8+ MiB (the `ulimit -s 8192`
-  precedent in the root AGENTS.md).
+  the stack; the 4 MiB block form needs ~4.3 MiB of stack and
+  `compressBuffered` is the constrained thread route. `Writer.streamAll` and
+  `Reader.streamFrame/streamAll` take the caller's buffer instead of stacking
+  8+ MiB (the `ulimit -s 8192` precedent in the root AGENTS.md).
 - Frame policy matches the note's D4: one-shot decode and `Reader` skip
   leading skippable frames and decode one standard frame; one-shot ignores
   trailing bytes, `Reader` leaves them unread and consumes exactly through
@@ -154,9 +153,9 @@ headings cited by name; the frame spec has no numbered sections).
   omit the FLG version bits (valid linked is `40 40 c0`, independent
   `60 40 82`), and the compressed literal block's size word is 12 (`0x0c`,
   token + 11 literals), not 11.
-- `just lz4-oracle` runs 9,859 rows (`EXPECTED_ROWS` pinned): the original
+- `just lz4-oracle` runs 10,071 rows (`EXPECTED_ROWS` pinned): the original
   block rows against pierrec/lz4 v4.1.34, Python `lz4` 4.4.5 (liblz4 1.9.4),
-  and lz4_flex 0.14.2; HC levels 2-9 byte parity against the pinned C liblz4
+  and lz4_flex 0.14.2; HC levels 2-12 byte parity against the pinned C liblz4
   1.10.0 seat (`scripts/lz4_c`); independent frame byte parity against
   `LZ4F_compressFrame`; the frame option matrix decoded through C, Python, Go,
   and Rust and their frames decoded by ours; the CLI v1.10.0 flag matrix; and

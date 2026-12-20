@@ -146,7 +146,7 @@ snappy-oracle:
     go build -C scripts/snappy_klauspost -o ../../zig-out/bin/snappy-klauspost .
     uv run scripts/snappy_oracle.py
 
-[doc("Check LZ4 blocks, HC levels 2-9, and frames against pierrec/lz4, liblz4 1.10.0, python lz4, lz4_flex, and the lz4 CLI in both directions")]
+[doc("Check LZ4 blocks, HC levels 2-12, and frames against pierrec/lz4, liblz4 1.10.0, python lz4, lz4_flex, and the lz4 CLI in both directions")]
 [group("conformance")]
 lz4-oracle:
     zig build lz4-oracle-harness

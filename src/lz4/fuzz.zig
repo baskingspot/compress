@@ -228,12 +228,12 @@ test "lz4 fuzz: frame round trip" {
     try testing.fuzz({}, fuzzFrameRoundTrip, .{});
 }
 
-/// HC levels 2-9 on small structured inputs: block encode/decode round trips,
+/// HC levels 2-12 on small structured inputs: block encode/decode round trips,
 /// the encoder tail rules, and the linked-history form.
 fn fuzzHcRoundTrip(_: void, smith: *Smith) anyerror!void {
     var source_buf: [512]u8 = undefined;
     const source = source_buf[0..buildShape(smith, &source_buf)];
-    const level_number = rangeAtMost(smith, 2, 9);
+    const level_number = rangeAtMost(smith, 2, 12);
     const level = encode.Level.fromInt(@intCast(level_number)).?;
     var compressed: [encode.maxCompressedBlockLength(512)]u8 = undefined;
     const cn = try encode.compressBlockLevel(source, &compressed, level);

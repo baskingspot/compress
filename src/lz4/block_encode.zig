@@ -61,27 +61,104 @@ pub const EncodeState = union(enum) {
 };
 
 /// Which block strategy a level selects.
-pub const Strategy = enum { fast, lz4mid, hash_chain };
+pub const Strategy = enum { fast, lz4mid, hash_chain, optimal };
 
 /// The parameters for one block encode.
 pub const Params = struct {
     strategy: Strategy,
     searches: i32,
     pattern_analysis: bool,
+    sufficient_len: i32,
+    full_update: bool,
 };
 
 /// Map a numeric liblz4 frame/CLI level to its block strategy parameters.
 pub fn paramsForLevel(level: u8) Params {
     return switch (level) {
-        1 => .{ .strategy = .fast, .searches = 0, .pattern_analysis = false },
-        2 => .{ .strategy = .lz4mid, .searches = 0, .pattern_analysis = false },
-        3 => .{ .strategy = .hash_chain, .searches = 4, .pattern_analysis = false },
-        4 => .{ .strategy = .hash_chain, .searches = 8, .pattern_analysis = false },
-        5 => .{ .strategy = .hash_chain, .searches = 16, .pattern_analysis = false },
-        6 => .{ .strategy = .hash_chain, .searches = 32, .pattern_analysis = false },
-        7 => .{ .strategy = .hash_chain, .searches = 64, .pattern_analysis = false },
-        8 => .{ .strategy = .hash_chain, .searches = 128, .pattern_analysis = false },
-        9 => .{ .strategy = .hash_chain, .searches = 256, .pattern_analysis = true },
+        1 => .{
+            .strategy = .fast,
+            .searches = 0,
+            .pattern_analysis = false,
+            .sufficient_len = 0,
+            .full_update = false,
+        },
+        2 => .{
+            .strategy = .lz4mid,
+            .searches = 0,
+            .pattern_analysis = false,
+            .sufficient_len = 0,
+            .full_update = false,
+        },
+        3 => .{
+            .strategy = .hash_chain,
+            .searches = 4,
+            .pattern_analysis = false,
+            .sufficient_len = 0,
+            .full_update = false,
+        },
+        4 => .{
+            .strategy = .hash_chain,
+            .searches = 8,
+            .pattern_analysis = false,
+            .sufficient_len = 0,
+            .full_update = false,
+        },
+        5 => .{
+            .strategy = .hash_chain,
+            .searches = 16,
+            .pattern_analysis = false,
+            .sufficient_len = 0,
+            .full_update = false,
+        },
+        6 => .{
+            .strategy = .hash_chain,
+            .searches = 32,
+            .pattern_analysis = false,
+            .sufficient_len = 0,
+            .full_update = false,
+        },
+        7 => .{
+            .strategy = .hash_chain,
+            .searches = 64,
+            .pattern_analysis = false,
+            .sufficient_len = 0,
+            .full_update = false,
+        },
+        8 => .{
+            .strategy = .hash_chain,
+            .searches = 128,
+            .pattern_analysis = false,
+            .sufficient_len = 0,
+            .full_update = false,
+        },
+        9 => .{
+            .strategy = .hash_chain,
+            .searches = 256,
+            .pattern_analysis = true,
+            .sufficient_len = 0,
+            .full_update = false,
+        },
+        10 => .{
+            .strategy = .optimal,
+            .searches = 96,
+            .pattern_analysis = true,
+            .sufficient_len = 64,
+            .full_update = false,
+        },
+        11 => .{
+            .strategy = .optimal,
+            .searches = 512,
+            .pattern_analysis = true,
+            .sufficient_len = 128,
+            .full_update = false,
+        },
+        12 => .{
+            .strategy = .optimal,
+            .searches = 16384,
+            .pattern_analysis = true,
+            .sufficient_len = 4096,
+            .full_update = true,
+        },
         else => unreachable,
     };
 }
@@ -333,6 +410,19 @@ fn compressWithView(
                 target,
                 params.searches,
                 params.pattern_analysis,
+                limited,
+                &state.hc,
+            );
+        },
+        .optimal => {
+            state.* = .{ .hc = undefined };
+            return hc.compressOptimal(
+                View,
+                view,
+                target,
+                params.searches,
+                @intCast(params.sufficient_len),
+                params.full_update,
                 limited,
                 &state.hc,
             );

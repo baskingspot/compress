@@ -25,7 +25,7 @@ pub const flate = @import("flate/root.zig");
 pub const gzip = @import("gzip/root.zig");
 /// LZ4: raw blocks (`encode.compressBlock`, `decode.decompressBlock`), the
 /// frame format with XXH32 checksums, linked blocks and skippable frames,
-/// compression levels 1-9 (levels 2-9 byte-identical to liblz4 v1.10.0 on
+/// compression levels 1-12 (levels 2-12 byte-identical to liblz4 v1.10.0 on
 /// independent blocks), and streaming `Reader`/`Writer`. Caller-owned buffers,
 /// no heap allocation. API: `src/lz4/README.md`. Formats:
 /// docs/specs/lz4-block-format.md and docs/specs/lz4-frame-format.md.

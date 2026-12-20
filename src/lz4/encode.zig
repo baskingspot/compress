@@ -61,11 +61,12 @@ pub fn maxCompressedLength(input_len: usize) usize {
 /// The compression levels, named by the liblz4 frame/CLI scale.
 ///
 /// `@"1"` is the fast block encoder: valid LZ4 with no promise of matching
-/// liblz4's bytes. Levels 2-9 are byte-identical to liblz4 v1.10.0
-/// `LZ4_compress_HC(level)` on independent blocks: `@"2"` is lz4mid, and
-/// `@"3"..@"9"` are hash chains with 4, 8, 16, 32, 64, 128, and 256
-/// searches; level 9 enables pattern analysis. Linked-block output is valid
-/// and decodes everywhere but does not promise liblz4's streaming bytes.
+/// liblz4's bytes. Levels 2-12 are byte-identical to liblz4 v1.10.0
+/// `LZ4_compress_HC(level)` on independent blocks: `@"2"` is lz4mid,
+/// `@"3"..@"9"` are hash chains with 4, 8, 16, 32, 64, 128, and 256 searches
+/// (level 9 adds pattern analysis), and `@"10"..@"12"` are the optimal parser
+/// (96, 512, and 16384 searches). Linked-block output is valid and decodes
+/// everywhere but does not promise liblz4's streaming bytes.
 pub const Level = enum(u8) {
     /// The fast block encoder (the existing pierrec-derived finder): class
     /// parity with liblz4's fast frame path, not byte parity.
@@ -87,6 +88,15 @@ pub const Level = enum(u8) {
     /// Hash chain with 256 searches and pattern analysis, byte-pinned to
     /// `LZ4_compress_HC(9)` (the liblz4 default HC level).
     @"9" = 9,
+    /// Optimal parser with 96 searches and a 64-byte target match length,
+    /// byte-pinned to `LZ4_compress_HC(10)`.
+    @"10" = 10,
+    /// Optimal parser with 512 searches and a 128-byte target match length,
+    /// byte-pinned to `LZ4_compress_HC(11)`.
+    @"11" = 11,
+    /// Optimal parser with 16384 searches, a 4096-byte target, and full
+    /// updates (ultra), byte-pinned to `LZ4_compress_HC(12)`.
+    @"12" = 12,
 
     /// The level for a numeric value, or `null` when this encoder does not
     /// implement it. A literal needs no conversion.
@@ -164,7 +174,7 @@ fn paramsFor(level: Level) block_encode.Params {
 /// size fitting the source, a source that fits one block forces independent
 /// blocks, the content size is written only for a non-empty source when
 /// `options.store_content_size` is set, and a block that does not compress
-/// strictly smaller than its source is stored uncompressed. At levels 2-9 the
+/// strictly smaller than its source is stored uncompressed. At levels 2-12 the
 /// bytes match liblz4 v1.10.0 for equal preferences on independent blocks;
 /// level 1 is class parity only.
 ///
@@ -523,7 +533,9 @@ test "encode: level 1 dispatch matches compressBlock" {
     try testing.expectEqualSlices(u8, first[0..a], second[0..b]);
     try testing.expectEqual(@as(?Level, .@"1"), Level.fromInt(1));
     try testing.expectEqual(@as(?Level, .@"2"), Level.fromInt(2));
-    try testing.expectEqual(@as(?Level, null), Level.fromInt(10));
+    try testing.expectEqual(@as(?Level, .@"10"), Level.fromInt(10));
+    try testing.expectEqual(@as(?Level, .@"12"), Level.fromInt(12));
+    try testing.expectEqual(@as(?Level, null), Level.fromInt(13));
 }
 
 test "encode: history-aware block encode round-trips with history" {
@@ -727,7 +739,7 @@ test "encode frame: compressBuffered matches compress and Buffer pins its size" 
     const b = try compressBuffered(source, second, buffer, options);
     try testing.expectEqual(a, b);
     try testing.expectEqualSlices(u8, first[0..a], second[0..b]);
-    try testing.expectEqual(@as(usize, 4194304 + 262152), @sizeOf(Buffer));
+    try testing.expectEqual(@as(usize, 4_522_040), @sizeOf(Buffer));
 }
 
 test "encode frame: a short target reports BufferTooSmall without overrun" {
@@ -769,7 +781,7 @@ test "encode frame: maxCompressedLength is the documented bound" {
     defer gpa.free(out);
     const blocks = [_]BlockSize{ .@"64KB", .@"256KB", .@"1MB", .@"4MB" };
     for (blocks) |block_size| {
-        for (2..10) |lv| {
+        for (2..13) |lv| {
             const level: Level = Level.fromInt(@intCast(lv)).?;
             const n = try compress(source, out, .{
                 .level = level,
@@ -805,6 +817,10 @@ const two64_l3 =
     "\x81\x61\x61\x61\x62\x62\x61\x62\x61\x08\x00\x11\x62\x05\x00\x00\x06\x00\x03\x10" ++
     "\x00\x10\x62\x1d\x00\x04\x04\x00\x00\x07\x00\x04\x01\x00\x90\x62\x61\x62\x62\x61" ++
     "\x62\x61\x62\x61";
+const two64_l10 =
+    "\x81\x61\x61\x61\x62\x62\x61\x62\x61\x08\x00\x11\x62\x05\x00\x25\x62\x61\x10\x00" ++
+    "\x10\x62\x1d\x00\x04\x04\x00\x00\x07\x00\x04\x01\x00\x90\x62\x61\x62\x62\x61\x62" ++
+    "\x61\x62\x61";
 const text128_l2 =
     "\xf0\x10\x74\x68\x65\x20\x71\x75\x69\x63\x6b\x20\x62\x72\x6f\x77\x6e\x20\x66\x6f" ++
     "\x78\x20\x6a\x75\x6d\x70\x73\x20\x6f\x76\x65\x72\x20\x1f\x00\xf1\x05\x6c\x61\x7a" ++
@@ -822,16 +838,16 @@ const text128_frame_l9 =
     "\x20\x64\x6f\x67\x2e\x20\x61\x6e\x64\x20\x61\x67\x61\x69\x6e\x2c\x20\x38\x00\x30" ++
     "\x50\x72\x6f\x77\x6e\x20\x00\x00\x00\x00\xdd\xa1\x64\xd1";
 
-test "encode hc: levels 2-9 match liblz4 v1.10.0 block vectors" {
+test "encode hc: levels 2-12 match liblz4 v1.10.0 block vectors" {
     // docs/specs/lz4-block-format.md, "Compressed block format": the block
     // bytes are pinned to liblz4 v1.10.0 `LZ4_compress_HC(level)`.
     var two_input: [two64.len]u8 = undefined;
     internal.constant.copyInto(two64, &two_input);
     var two_out: [maxCompressedBlockLength(two64.len)]u8 = undefined;
-    for (2..10) |lv| {
+    for (2..13) |lv| {
         const level: Level = Level.fromInt(@intCast(lv)).?;
         const n = try compressBlockLevel(&two_input, &two_out, level);
-        const want = if (lv == 2) two64_l2 else two64_l3;
+        const want = if (lv == 2) two64_l2 else if (lv <= 9) two64_l3 else two64_l10;
         try testing.expectEqualSlices(u8, want, two_out[0..n]);
         try golden.expectEncoderBlock(&two_input, two_out[0..n]);
     }
@@ -840,7 +856,7 @@ test "encode hc: levels 2-9 match liblz4 v1.10.0 block vectors" {
     var text_input: [128]u8 = undefined;
     for (&text_input, 0..) |*byte, i| byte.* = phrase[i % phrase.len];
     var text_out: [maxCompressedBlockLength(text_input.len)]u8 = undefined;
-    for (2..10) |lv| {
+    for (2..13) |lv| {
         const level: Level = Level.fromInt(@intCast(lv)).?;
         const n = try compressBlockLevel(&text_input, &text_out, level);
         const want = switch (lv) {
@@ -852,7 +868,7 @@ test "encode hc: levels 2-9 match liblz4 v1.10.0 block vectors" {
     }
 }
 
-test "encode hc: level 9 frame bytes match liblz4 v1.10.0" {
+test "encode hc: level 9 and 12 frame bytes match liblz4 v1.10.0" {
     // docs/specs/lz4-frame-format.md, "Frame Descriptor", "Data Blocks", and
     // "General Structure — Content Checksum". Requesting 4 MB for a 128-byte
     // source must reduce to 64 KB and force independent blocks, giving the
@@ -861,20 +877,22 @@ test "encode hc: level 9 frame bytes match liblz4 v1.10.0" {
     var source: [128]u8 = undefined;
     for (&source, 0..) |*byte, i| byte.* = phrase[i % phrase.len];
     var target: [maxCompressedLength(source.len)]u8 = undefined;
-    const n = try compress(&source, &target, .{ .level = .@"9" });
-    try testing.expectEqualSlices(u8, text128_frame_l9, target[0..n]);
+    for ([_]Level{ .@"9", .@"12" }) |level| {
+        const n = try compress(&source, &target, .{ .level = level });
+        try testing.expectEqualSlices(u8, text128_frame_l9, target[0..n]);
 
-    const other = try compress(&source, &target, .{
-        .level = .@"9",
-        .block_size = .@"4MB",
-        .linked_blocks = true,
-    });
-    try testing.expectEqual(n, other);
-    try testing.expectEqualSlices(u8, text128_frame_l9, target[0..other]);
-    try expectFrameRoundTrip(target[0..other], &source);
+        const other = try compress(&source, &target, .{
+            .level = level,
+            .block_size = .@"4MB",
+            .linked_blocks = true,
+        });
+        try testing.expectEqual(n, other);
+        try testing.expectEqualSlices(u8, text128_frame_l9, target[0..other]);
+        try expectFrameRoundTrip(target[0..other], &source);
+    }
 }
 
-test "encode hc: levels 2-9 blocks and frames round-trip at every option" {
+test "encode hc: levels 2-12 blocks and frames round-trip at every option" {
     // docs/specs/lz4-block-format.md, "Compressed block format" and
     // docs/specs/lz4-frame-format.md, "Frame Descriptor" flags.
     const gpa = testing.allocator;
@@ -891,7 +909,7 @@ test "encode hc: levels 2-9 blocks and frames round-trip at every option" {
     defer gpa.free(decoded);
 
     const history = phrase;
-    for (2..10) |lv| {
+    for (2..13) |lv| {
         const level: Level = Level.fromInt(@intCast(lv)).?;
         const n = try compressBlockLevel(source, block_out, level);
         try golden.expectEncoderBlock(source, block_out[0..n]);

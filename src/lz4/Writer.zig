@@ -266,7 +266,7 @@ fn roundTrip(source: []const u8, options: encode.Options) !void {
 test "Writer: the buffer type pins its size" {
     // 4 MiB assembly + 4 MiB compressed staging + 64 KiB history + HC state
     // (the larger union variant, 262,152 bytes).
-    try testing.expectEqual(@as(usize, 8_716_296), @sizeOf(Buffer));
+    try testing.expectEqual(@as(usize, 8_781_880), @sizeOf(Buffer));
 }
 
 test "Writer: the header is lazy and written before the first byte" {
@@ -304,7 +304,7 @@ test "Writer: the frame matches the one-shot encoder with matching options" {
     const gpa = testing.allocator;
     const phrase = "the quick brown fox jumps over the lazy dog. ";
     const lengths = [_]usize{ 0, 5, 70_000 };
-    const levels = [_]encode.Level{ .@"1", .@"2", .@"9" };
+    const levels = [_]encode.Level{ .@"1", .@"2", .@"9", .@"12" };
     const buffer = try gpa.create(Buffer);
     defer gpa.destroy(buffer);
     for (lengths) |len| {

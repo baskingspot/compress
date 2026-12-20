@@ -24,6 +24,8 @@ const ml_mask: usize = (1 << ml_bits) - 1;
 const run_mask: usize = 15;
 const min_length = mflimit_margin + 1; // LZ4_minLength
 const distance_max: u32 = 65535;
+const opt_num: usize = 1 << 12;
+const trailing_literals: usize = 3;
 
 const hc_hash_log = 15;
 const hc_hashtable_size = 1 << hc_hash_log;
@@ -33,12 +35,22 @@ const mid_hashtable_size = 1 << mid_hash_log;
 
 const prefix_idx: u32 = 1 << 16;
 
+/// One optimal-parser state: a sequence ending at a position, or a literal.
+const OptEntry = struct {
+    price: i32,
+    off: i32,
+    mlen: i32,
+    litlen: i32,
+};
+
 /// The HC hash table (shared: lz4mid splits it into two 16-K-entry tables;
-/// the hash chain uses all 32 K entries) and the 64-K-entry delta chain.
+/// the hash chain and optimal parser use all 32 K entries), the 64-K-entry
+/// delta chain, and the optimal parser's DP array.
 pub const HcState = struct {
     hash_table: [hc_hashtable_size]u32,
     chain_table: [hc_dict_size]u16,
     next_to_update: u32,
+    opt: [opt_num + trailing_literals]OptEntry,
 };
 
 const Match = struct {
@@ -208,6 +220,7 @@ fn insertAndGetWiderMatch(
     longest_in: i32,
     max_attempts: i32,
     pattern_analysis: bool,
+    chain_swap: bool,
 ) Match {
     const ip_index: u32 = @intCast(ip + prefix_idx);
     const within_start_distance = prefix_idx + (distance_max + 1) > ip_index;
@@ -223,6 +236,7 @@ fn insertAndGetWiderMatch(
     var offset: i32 = 0;
     var s_back: i32 = 0;
     var longest: i32 = longest_in;
+    var match_chain_pos: u32 = 0;
 
     insert(View, view, state, ip);
     var match_index: u32 = state.hash_table[hashPtr(pattern)];
@@ -259,8 +273,37 @@ fn insertAndGetWiderMatch(
             }
         }
 
+        if (chain_swap and match_length == longest) {
+            assert(look_back_length == 0);
+            if (match_index + @as(u32, @intCast(longest)) <= ip_index) {
+                const k_trigger = 4;
+                var distance_to_next_match: u32 = 1;
+                const end: i32 = longest - minmatch + 1;
+                var step: i32 = 1;
+                var accel: i32 = 1 << k_trigger;
+                var pos: i32 = 0;
+                while (pos < end) {
+                    const index = (match_index + @as(u32, @intCast(pos))) & 0xffff;
+                    const candidate_dist: u32 = state.chain_table[index];
+                    step = accel >> k_trigger;
+                    accel += 1;
+                    if (candidate_dist > distance_to_next_match) {
+                        distance_to_next_match = candidate_dist;
+                        match_chain_pos = @intCast(pos);
+                        accel = 1 << k_trigger;
+                    }
+                    pos += step;
+                }
+                if (distance_to_next_match > 1) {
+                    if (distance_to_next_match > match_index) break;
+                    match_index -= distance_to_next_match;
+                    continue;
+                }
+            }
+        }
+
         const dist_next_match: u16 = state.chain_table[match_index & 0xffff];
-        if (pattern_analysis and dist_next_match == 1) {
+        if (pattern_analysis and dist_next_match == 1 and match_chain_pos == 0) {
             const match_candidate_idx: u32 = match_index - 1;
             if (repeat == .untested) {
                 if (((pattern & 0xFFFF) == (pattern >> 16)) and
@@ -334,8 +377,8 @@ fn insertAndGetWiderMatch(
             }
         }
 
-        const dbg_delta = state.chain_table[match_index & 0xffff];
-        match_index -= dbg_delta;
+        const follow = state.chain_table[(match_index + match_chain_pos) & 0xffff];
+        match_index -= follow;
     }
 
     return .{ .len = longest, .off = offset, .back = s_back };
@@ -361,6 +404,7 @@ fn insertAndFindBestMatch(
         minmatch - 1,
         max_attempts,
         pattern_analysis,
+        false,
     );
 }
 
@@ -688,6 +732,7 @@ pub fn compressChain(
                     m1.len,
                     max_attempts,
                     pattern_analysis,
+                    false,
                 );
                 start2 = addSigned(start2, m2.back);
             } else {
@@ -751,6 +796,7 @@ pub fn compressChain(
                         m2.len,
                         max_attempts,
                         pattern_analysis,
+                        false,
                     );
                     start3 = addSigned(start3, m3.back);
                 } else {
@@ -867,4 +913,353 @@ pub fn compressChain(
     }
 
     return emitLastLiteralsHc(View, view, target, op, anchor, total);
+}
+
+inline fn literalsPrice(litlen: i32) i32 {
+    assert(litlen >= 0);
+    var price = litlen;
+    if (litlen >= @as(i32, run_mask)) {
+        price += 1 + @divTrunc(litlen - @as(i32, run_mask), 255);
+    }
+    return price;
+}
+
+inline fn sequencePrice(litlen: i32, matchlen: i32) i32 {
+    assert(litlen >= 0);
+    assert(matchlen >= minmatch);
+    var price: i32 = 1 + 2;
+    price += literalsPrice(litlen);
+    if (matchlen >= @as(i32, ml_mask + minmatch)) {
+        price += 1 + @divTrunc(matchlen - @as(i32, ml_mask + minmatch), 255);
+    }
+    return price;
+}
+
+/// liblz4's `LZ4HC_FindLongerMatch`: a wider-match search with pattern
+/// analysis and chain swapping. Returns a zero match when nothing beats
+/// `min_len`.
+fn findLongerMatch(
+    comptime View: type,
+    view: View,
+    state: *HcState,
+    ip: usize,
+    i_high_limit: usize,
+    min_len: i32,
+    nb_searches: i32,
+) Match {
+    const found = insertAndGetWiderMatch(
+        View,
+        view,
+        state,
+        ip,
+        ip,
+        i_high_limit,
+        min_len,
+        nb_searches,
+        true,
+        true,
+    );
+    assert(found.back == 0);
+    if (found.len <= min_len) return no_match;
+    return found;
+}
+
+fn optAt(state: *HcState, index: i32) *OptEntry {
+    assert(index >= 0);
+    return &state.opt[@intCast(index)];
+}
+
+inline fn optPrice(state: *HcState, index: i32) i32 {
+    return optAt(state, index).price;
+}
+
+/// Levels 10-12: liblz4's `LZ4HC_compress_optimal`. Independent-block output
+/// is byte-pinned to `LZ4_compress_HC(10..12)`.
+pub fn compressOptimal(
+    comptime View: type,
+    view: View,
+    target: []u8,
+    nb_searches: i32,
+    sufficient_len_in: usize,
+    full_update: bool,
+    limited: bool,
+    state: *HcState,
+) error{BufferTooSmall}!usize {
+    const block_start = view.blockStart();
+    const total = view.totalLen();
+    var ip: usize = block_start;
+    var anchor: usize = ip;
+    var op: usize = 0;
+
+    fastmem.set(u32, &state.hash_table, 0);
+    state.next_to_update = prefix_idx;
+    // The DP array is written before it is read; clearing keeps unwritten
+    // slots deterministic in safe builds.
+    fastmem.set(u32, @ptrCast(&state.opt), 0);
+
+    var sufficient_len = sufficient_len_in;
+    if (sufficient_len >= opt_num) sufficient_len = opt_num - 1;
+
+    if (total >= mflimit_margin) {
+        const mflimit = total - mflimit_margin;
+        const matchlimit = total - lastliterals;
+        while (ip <= mflimit) {
+            op = try optimalStep(
+                View,
+                view,
+                state,
+                target,
+                &ip,
+                &anchor,
+                op,
+                mflimit,
+                matchlimit,
+                nb_searches,
+                sufficient_len,
+                full_update,
+                limited,
+            );
+        }
+    }
+    return emitLastLiteralsHc(View, view, target, op, anchor, total);
+}
+
+/// One outer iteration of the optimal parser: find a match at `ip`, build
+/// the DP prices, backtrack, and encode the chosen sequences. Updates `ip`,
+/// `anchor`, and returns the new output offset.
+fn optimalStep(
+    comptime View: type,
+    view: View,
+    state: *HcState,
+    target: []u8,
+    ip_ptr: *usize,
+    anchor_ptr: *usize,
+    op_in: usize,
+    mflimit: usize,
+    matchlimit: usize,
+    nb_searches: i32,
+    sufficient_len: usize,
+    full_update: bool,
+    limited: bool,
+) error{BufferTooSmall}!usize {
+    var ip = ip_ptr.*;
+    var anchor = anchor_ptr.*;
+    var op = op_in;
+    const llen: i32 = @intCast(ip - anchor);
+
+    const first_match = findLongerMatch(
+        View,
+        view,
+        state,
+        ip,
+        matchlimit,
+        minmatch - 1,
+        nb_searches,
+    );
+    if (first_match.len == 0) {
+        ip += 1;
+        ip_ptr.* = ip;
+        anchor_ptr.* = anchor;
+        return op;
+    }
+    if (@as(usize, @intCast(first_match.len)) > sufficient_len) {
+        const ml: usize = @intCast(first_match.len);
+        op = try encodeSequenceLimited(
+            View,
+            view,
+            target,
+            op,
+            anchor,
+            ip,
+            ml,
+            @intCast(first_match.off),
+            limited,
+        );
+        ip += ml;
+        anchor = ip;
+        ip_ptr.* = ip;
+        anchor_ptr.* = anchor;
+        return op;
+    }
+
+    // Initial literal prices for positions 0..MINMATCH-1.
+    var r_pos: i32 = 0;
+    while (r_pos < @as(i32, minmatch)) : (r_pos += 1) {
+        optAt(state, r_pos).* = .{
+            .price = literalsPrice(llen + r_pos),
+            .off = 0,
+            .mlen = 1,
+            .litlen = llen + r_pos,
+        };
+    }
+    // Initial match prices.
+    var mlen: i32 = minmatch;
+    while (mlen <= first_match.len) : (mlen += 1) {
+        optAt(state, mlen).* = .{
+            .price = sequencePrice(llen, mlen),
+            .off = first_match.off,
+            .mlen = mlen,
+            .litlen = llen,
+        };
+    }
+    var last_match_pos: i32 = first_match.len;
+    var add_lit: i32 = 1;
+    while (add_lit <= @as(i32, trailing_literals)) : (add_lit += 1) {
+        optAt(state, last_match_pos + add_lit).* = .{
+            .price = optPrice(state, last_match_pos) + literalsPrice(add_lit),
+            .off = 0,
+            .mlen = 1,
+            .litlen = add_lit,
+        };
+    }
+
+    var cur: i32 = 1;
+    var encode_early = false;
+    var best_mlen: i32 = 0;
+    var best_off: i32 = 0;
+    while (cur < last_match_pos) : (cur += 1) {
+        const cur_ptr = ip + @as(usize, @intCast(cur));
+        if (cur_ptr > mflimit) break;
+        if (full_update) {
+            if (optPrice(state, cur + 1) <= optPrice(state, cur) and
+                optPrice(state, cur + @as(i32, minmatch)) < optPrice(state, cur) + 3)
+            {
+                continue;
+            }
+        } else {
+            if (optPrice(state, cur + 1) <= optPrice(state, cur)) continue;
+        }
+        const min_len: i32 = if (full_update) minmatch - 1 else last_match_pos - cur;
+        const new_match = findLongerMatch(
+            View,
+            view,
+            state,
+            cur_ptr,
+            matchlimit,
+            min_len,
+            nb_searches,
+        );
+        if (new_match.len == 0) continue;
+        if (@as(usize, @intCast(new_match.len)) > sufficient_len or
+            new_match.len + cur >= @as(i32, opt_num))
+        {
+            best_mlen = new_match.len;
+            best_off = new_match.off;
+            last_match_pos = cur + 1;
+            encode_early = true;
+            break;
+        }
+        updateOptimalPrices(state, cur, new_match, &last_match_pos);
+    }
+    if (!encode_early) {
+        best_mlen = optAt(state, last_match_pos).mlen;
+        best_off = optAt(state, last_match_pos).off;
+        cur = last_match_pos - best_mlen;
+    }
+
+    // Reverse traversal reconstructs the elected sequences in forward order.
+    var candidate_pos = cur;
+    var selected_mlen = best_mlen;
+    var selected_off = best_off;
+    while (true) {
+        const next_mlen = optAt(state, candidate_pos).mlen;
+        const next_off = optAt(state, candidate_pos).off;
+        optAt(state, candidate_pos).mlen = selected_mlen;
+        optAt(state, candidate_pos).off = selected_off;
+        selected_mlen = next_mlen;
+        selected_off = next_off;
+        if (next_mlen > candidate_pos) break;
+        assert(next_mlen > 0);
+        candidate_pos -= next_mlen;
+    }
+
+    var rel: i32 = 0;
+    while (rel < last_match_pos) {
+        const ml = optAt(state, rel).mlen;
+        const off = optAt(state, rel).off;
+        if (ml == 1) {
+            ip += 1;
+            rel += 1;
+            continue;
+        }
+        rel += ml;
+        assert(ml >= minmatch);
+        op = try encodeSequenceLimited(
+            View,
+            view,
+            target,
+            op,
+            anchor,
+            ip,
+            @intCast(ml),
+            @intCast(off),
+            limited,
+        );
+        ip += @intCast(ml);
+        anchor = ip;
+    }
+    ip_ptr.* = ip;
+    anchor_ptr.* = anchor;
+    return op;
+}
+
+/// The price-relaxation body of the optimal parser at `cur`: literal prices
+/// before the match, every match length, and the trailing literal entries.
+fn updateOptimalPrices(
+    state: *HcState,
+    cur: i32,
+    new_match: Match,
+    last_match_pos: *i32,
+) void {
+    const base_litlen = optAt(state, cur).litlen;
+    var litlen: i32 = 1;
+    while (litlen < @as(i32, minmatch)) : (litlen += 1) {
+        const price = optPrice(state, cur) - literalsPrice(base_litlen) +
+            literalsPrice(base_litlen + litlen);
+        const pos = cur + litlen;
+        if (price < optPrice(state, pos)) {
+            optAt(state, pos).* = .{
+                .price = price,
+                .off = 0,
+                .mlen = 1,
+                .litlen = base_litlen + litlen,
+            };
+        }
+    }
+    const match_ml = new_match.len;
+    var ml: i32 = minmatch;
+    while (ml <= match_ml) : (ml += 1) {
+        const pos = cur + ml;
+        var price: i32 = 0;
+        var ll: i32 = 0;
+        if (optAt(state, cur).mlen == 1) {
+            ll = optAt(state, cur).litlen;
+            const prev: i32 = if (cur > ll) optPrice(state, cur - ll) else 0;
+            price = prev + sequencePrice(ll, ml);
+        } else {
+            ll = 0;
+            price = optPrice(state, cur) + sequencePrice(0, ml);
+        }
+        if (pos > last_match_pos.* + @as(i32, trailing_literals) or
+            price <= optPrice(state, pos))
+        {
+            if (ml == match_ml and last_match_pos.* < pos) last_match_pos.* = pos;
+            optAt(state, pos).* = .{
+                .price = price,
+                .off = new_match.off,
+                .mlen = ml,
+                .litlen = ll,
+            };
+        }
+    }
+    var add_lit: i32 = 1;
+    while (add_lit <= @as(i32, trailing_literals)) : (add_lit += 1) {
+        const pos = last_match_pos.* + add_lit;
+        optAt(state, pos).* = .{
+            .price = optPrice(state, last_match_pos.*) + literalsPrice(add_lit),
+            .off = 0,
+            .mlen = 1,
+            .litlen = add_lit,
+        };
+    }
 }

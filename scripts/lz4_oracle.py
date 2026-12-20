@@ -5,7 +5,7 @@ empty and tiny inputs, compressible, random, and two-symbol data, and the
 13-byte, 16-KiB, and 64-KiB boundaries, plus the mutation sweep and
 hand-composed valid/corrupt rows.
 
-High-compression rows: levels 2-9 of `encode.compressBlockLevel` are
+High-compression rows: levels 2-12 of `encode.compressBlockLevel` are
 byte-identical to the pinned liblz4 v1.10.0 C seat's `LZ4_compress_HC` over
 four shapes and eleven sizes. The Python `lz4` package bundles liblz4 1.9.4,
 whose level 2 is fast rather than lz4mid, so the C seat (`scripts/lz4_c`) is
@@ -14,7 +14,7 @@ the level-parity pin.
 Frame rows: our one-shot frames across the option matrix decode through the
 C seat, Python `lz4.frame`, the Go pierrec/lz4 reader, and the Rust lz4_flex
 frame reader; reference frames from those seats and the pinned CLI decode
-through our harness; independent frames at levels 2-9 match the C seat's
+through our harness; independent frames at levels 2-12 match the C seat's
 `LZ4F_compressFrame` bytes; concatenated, skippable, trailing, and corrupt
 frames pin the flow and refusal policy.
 
@@ -87,7 +87,7 @@ SIZES = (
 
 # The exact row count the run must produce: every family is seeded and fixed,
 # so a change in coverage edits this constant and nothing shrinks silently.
-EXPECTED_ROWS = 9859
+EXPECTED_ROWS = 10071
 
 # One mutation per base. The sweep's rows are the corpus's blocks times this.
 MUTATIONS_PER_BASE = 25
@@ -460,7 +460,7 @@ def check_cli_version() -> None:
 
 
 def hc_parity_rows() -> None:
-    """Levels 2-9 match liblz4 v1.10.0 LZ4_compress_HC byte for byte."""
+    """Levels 2-12 match liblz4 v1.10.0 LZ4_compress_HC byte for byte."""
     global rows
     sizes = (0, 1, 2, 13, 14, 64, 255, 1024, 4096, 16384, 65536)
     for size in sizes:
@@ -474,7 +474,7 @@ def hc_parity_rows() -> None:
             (f"hc rle {size}", b"A" * size),
         )
         for label, data in shapes:
-            for level in range(2, 10):
+            for level in range(2, 13):
                 ours = our_encode_level(data, level)
                 theirs = c_block_hc(data, level)
                 if ours != theirs:
@@ -499,7 +499,7 @@ def check_frame_parity(
 
 
 def frame_parity_rows() -> None:
-    """Independent one-shot frames match LZ4F_compressFrame (levels 2-9)."""
+    """Independent one-shot frames match LZ4F_compressFrame (levels 2-12)."""
     global rows
     small_configs = (
         (4, False, False, True, True),
@@ -511,7 +511,7 @@ def frame_parity_rows() -> None:
     for size in (0, 11, 1234):
         data = phrase_shape(size)
         for cfg in small_configs:
-            for level in range(2, 10):
+            for level in range(2, 13):
                 check_frame_parity(data, f"frame parity text {size}", (level, *cfg))
                 rows += 1
     for size in (65536, 70000):
@@ -520,12 +520,12 @@ def frame_parity_rows() -> None:
             (4, False, False, True, True),
             (4, False, True, True, True),
         ):
-            for level in (2, 3, 9):
+            for level in (2, 3, 9, 12):
                 check_frame_parity(data, f"frame parity text {size}", (level, *cfg))
                 rows += 1
     # optimalBSID reduces a 4 MB request to 256 KB for 180 KB of input.
     data = phrase_shape(180000)
-    for level in (2, 3, 9):
+    for level in (2, 3, 9, 12):
         check_frame_parity(data, "frame parity optimalBSID", (level, 7, False, False, True, True))
         rows += 1
 
@@ -586,6 +586,7 @@ def frame_interop_rows() -> None:
         (1, 5, False, False, True, True),
         (1, 6, False, False, True, False),
         (1, 7, False, True, False, True),
+        (12, 4, False, False, True, True),
     )
     our_frames: dict[str, bytes] = {}
     for name, data in frame_shapes():
@@ -908,7 +909,7 @@ def main() -> int:
     assert rows == EXPECTED_ROWS, f"lz4-oracle: {rows} rows, expected {EXPECTED_ROWS}"
     print(
         f"lz4-oracle: {rows} rows against pierrec/lz4 v4.1.34, liblz4 1.10.0, "
-        f"python lz4 4.4.5, and lz4_flex {flex_version()}: blocks, HC levels 2-9, "
+        f"python lz4 4.4.5, and lz4_flex {flex_version()}: blocks, HC levels 2-12, "
         "frames in both directions, the CLI frame matrix, concatenation, "
         "skippable frames, corruption, and the block mutation sweep: OK"
     )

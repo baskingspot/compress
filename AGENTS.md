@@ -27,7 +27,7 @@ it before you change a kernel or make a performance claim.
 - `src/lz4/`: LZ4 blocks and frames. `encode.zig` follows pierrec/lz4's fast
   match finder (THIRD_PARTY.md) and carries the one-shot frame encoder;
   `block_encode.zig` + `hc.zig` + `source.zig` are the private block encoders
-  (level 1 fast, levels 2-9 liblz4 v1.10.0 HC); `decode.zig` accepts any
+  (level 1 fast, levels 2-12 liblz4 v1.10.0 HC); `decode.zig` accepts any
   structurally valid block, without the encoder-side end margins, and the
   one-shot frame decoder; `frame.zig` + `xxh32.zig` are the wire primitives and
   checksum; `Writer.zig` + `Reader.zig` are the streaming `Io` layer with fixed
@@ -220,7 +220,7 @@ onto a nearly-full disk):
   corner, and the exact stream boundary; the layer is
   `scripts/zlib_oracle.py`).
 - `just lz4-oracle`: external-oracle conformance for LZ4 blocks, HC levels
-  2-9, and frames against pierrec/lz4 v4.1.34, liblz4 v1.10.0 (the C seat
+  2-12, and frames against pierrec/lz4 v4.1.34, liblz4 v1.10.0 (the C seat
   `scripts/lz4_c` and the CLI), Python `lz4` 4.4.5 (liblz4 1.9.4), and
   lz4_flex 0.14.2, both directions: C's exact-capacity decoder, foreign tails,
   the block mutation verdict sweep, HC byte parity, the frame option matrix,
