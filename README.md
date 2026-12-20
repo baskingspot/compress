@@ -27,7 +27,7 @@ imports only `std` and [fastmem](https://github.com/baskingspot/fastmem).
 | [`flate`](src/flate/README.md)   | raw DEFLATE, RFC 1951        | encode, decode, streaming, preset dictionary          |
 | [`gzip`](src/gzip/README.md)     | gzip, RFC 1952, over `flate` | encode, decode, streaming                             |
 | [`zlib`](src/zlib/README.md)     | zlib, RFC 1950, over `flate` | encode, decode, streaming, preset dictionary          |
-| [`zstd`](src/zstd/README.md)     | Zstandard, RFC 8878          | encode (levels 1-15), decode, streaming, dictionaries |
+| [`zstd`](src/zstd/README.md)     | Zstandard, RFC 8878          | encode (levels 1-19), decode, streaming, dictionaries |
 | [`brotli`](src/brotli/README.md) | Brotli, RFC 7932             | encode (qualities 0-11), decode, streaming            |
 | [`xz`](src/xz/README.md)         | xz, LZMA2                    | encode (levels 0-3), decode, streaming                |
 | [`bzip2`](src/bzip2/README.md)   | bzip2                        | encode (levels 1-9), decode, streaming                |

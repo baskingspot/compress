@@ -3,13 +3,18 @@
 //! / `ZSTD_compressBlock_btopt`): the binary-tree match list, the 8-bit
 //! fixed-point price model, and the HC3 table for `minMatch == 3`.
 //!
-//! Levels 11-15 run an optimal-parser class in some size class: `btopt`
-//! (`optLevel` 0) in the <= 16-KiB class of levels 11-12 and in the
-//! <= 256-KiB / <= 128-KiB classes of levels 13-15, and `btultra` (`optLevel`
-//! 2: fractional weights, no long-offset handicap, extra literal lookahead)
-//! in the <= 16-KiB class of levels 13-15. The parser's no-dictionary path is
-//! the one wired in; a dictionary at levels 4-15 is refused before a frame
-//! starts (`encode.Error.DictionaryUnsupported`). The opt state (the two
+//! Levels 11-19 run an optimal-parser class in some size class: `btopt`
+//! (`optLevel` 0) in the <= 16-KiB class of levels 11-12, in the
+//! <= 256-KiB / <= 128-KiB classes of levels 13-15, and in the default class
+//! of levels 16-17; `btultra` (`optLevel` 2: fractional weights, no
+//! long-offset handicap, extra literal lookahead) in the <= 16-KiB class of
+//! levels 13-15, the <= 256-KiB / <= 128-KiB classes of levels 16-17, the
+//! default class of level 18, and the <= 128-KiB class of level 18; and
+//! `btultra2` (`optLevel` 2 plus the two-pass first block, `ZSTD_initStats_ultra`)
+//! in level 18's <= 256-KiB / <= 16-KiB classes and every class of level 19.
+//! The parser's no-dictionary path is the one wired in; a dictionary at
+//! levels 4-19 is refused before a frame starts
+//! (`encode.Error.DictionaryUnsupported`). The opt state (the two
 //! 4099-entry match and price tables plus the four frequency tables) and the
 //! HC3 table live in the caller's level-capacity buffer, like the C's
 //! `optState_t` in the match-state workspace.
@@ -169,7 +174,9 @@ pub const State = struct {
     /// itself lives in the caller's level-capacity buffer.
     hash_log3: u6,
     /// `ms->nextToUpdate`, `ms->window.lowLimit`, `ms->window.dictLimit` in
-    /// the slice's virtual indices (`position + 2`).
+    /// the slice's virtual indices (`position + 2 + base_shift`, where the
+    /// per-frame shift lives in `block_compress.State.opt_base_shift` so the
+    /// level-capacity buffer sizes stay unchanged).
     next_to_update: u32,
     low_limit_v: u32,
     dict_limit_v: u32,
@@ -177,10 +184,12 @@ pub const State = struct {
     /// Rebase the state on a slice slide of `slide` bytes: the C's
     /// `ZSTD_reduceIndex` tail and `ZSTD_window_correctOverflow`
     /// (`zstd_compress.c:4526-4541`). `hash3_table` is the HC3 storage the
-    /// buffer lent the parser.
-    pub fn rebase(state: *State, hash3_table: []u32, slide: usize) void {
+    /// buffer lent the parser; `base_shift` is the frame's persistent
+    /// `btultra2` window-base offset.
+    pub fn rebase(state: *State, hash3_table: []u32, slide: usize, base_shift: u32) void {
         const drop: u32 = @intCast(slide);
-        const threshold: u32 = drop + window_start_index;
+        const floor = window_start_index + base_shift;
+        const threshold = drop + floor;
         if (state.hash_log3 > 0) {
             const live: usize = @as(usize, 1) << @intCast(state.hash_log3);
             assert(live <= hash3_table.len);
@@ -188,18 +197,18 @@ pub const State = struct {
                 entry.* = if (entry.* < threshold) 0 else entry.* - drop;
             }
         }
-        if (state.next_to_update < drop) {
-            state.next_to_update = 0;
+        if (state.next_to_update < threshold) {
+            state.next_to_update = floor;
         } else {
             state.next_to_update -= drop;
         }
         if (state.low_limit_v < threshold) {
-            state.low_limit_v = window_start_index;
+            state.low_limit_v = floor;
         } else {
             state.low_limit_v -= drop;
         }
         if (state.dict_limit_v < threshold) {
-            state.dict_limit_v = window_start_index;
+            state.dict_limit_v = floor;
         } else {
             state.dict_limit_v -= drop;
         }
@@ -481,11 +490,15 @@ const Ctx = struct {
     state: *State,
     window_size: u32,
     mls: u3,
-    /// The C's `optLevel`: 0 for `btopt`, 2 for `btultra`.
+    /// The C's `optLevel`: 0 for `btopt`, 2 for `btultra` and `btultra2`.
     opt_level: u2,
     sufficient_len: u32,
     bt_log: u5,
     bt_mask: u32,
+    /// The C's `window.base -= srcSize` shift of `ZSTD_initStats_ultra`: the
+    /// virtual index of slice position `p` is `p + window_start_index +
+    /// base_shift`. Zero except during `btultra2`'s second first-block pass.
+    base_shift: u32,
 
     /// `ZSTD_getLowestMatchIndex` (`zstd_compress_internal.h:1393-1406`) with
     /// no dictionary loaded.
@@ -507,7 +520,8 @@ fn insertBt1(
 ) u32 {
     const source = ctx.source;
     const hash_log = ctx.params.hash_log;
-    const idx_pos = idx_v - window_start_index;
+    assert(idx_v >= window_start_index + ctx.base_shift);
+    const idx_pos = idx_v - window_start_index - ctx.base_shift;
     const h = hashAtMls(mls, source, idx_pos, hash_log);
     var match_index = ctx.hash_table[h];
     const curr = idx_v;
@@ -527,7 +541,8 @@ fn insertBt1(
     while (nb_compares > 0 and match_index >= window_low) : (nb_compares -= 1) {
         const next_node: usize = 2 * @as(usize, @intCast(match_index & bt_mask));
         var match_length = @min(common_smaller, common_larger);
-        const match_pos = match_index - window_start_index;
+        assert(match_index >= window_start_index + ctx.base_shift);
+        const match_pos = match_index - window_start_index - ctx.base_shift;
         match_length += count(source, idx_pos + match_length, match_pos + match_length, iend);
         if (match_length > best_length) {
             best_length = match_length;
@@ -595,10 +610,11 @@ fn insertAndFindFirstIndexHash3(
     assert(hash_log3 > 0);
     assert(@as(usize, 1) << @intCast(hash_log3) <= ctx.hash3_table.len);
     var idx = next_to_update3.*;
-    const target: u32 = @intCast(ip_pos + window_start_index);
+    const target: u32 = @intCast(ip_pos + window_start_index + ctx.base_shift);
     const hash = hash3At(ctx.source, ip_pos, hash_log3);
     while (idx < target) : (idx += 1) {
-        const pos = idx - window_start_index;
+        assert(idx >= window_start_index + ctx.base_shift);
+        const pos = idx - window_start_index - ctx.base_shift;
         ctx.hash3_table[hash3At(ctx.source, pos, hash_log3)] = idx;
     }
     next_to_update3.* = target;
@@ -617,7 +633,7 @@ fn btGetAllMatchesInner(
     length_to_beat: u32,
 ) u32 {
     const source = ctx.source;
-    const curr: u32 = @intCast(ip_pos + window_start_index);
+    const curr: u32 = @intCast(ip_pos + window_start_index + ctx.base_shift);
     const window_low = ctx.windowLow(curr);
     const match_low: u32 = if (window_low != 0) window_low else 1;
     const min_match: u32 = if (mls == 3) 3 else 4;
@@ -664,7 +680,8 @@ fn btGetAllMatchesInner(
     if (mls == 3 and best_length < 3) {
         const match_index3 = insertAndFindFirstIndexHash3(ctx, next_to_update3, ip_pos);
         if (match_index3 >= match_low and curr -% match_index3 < (1 << 18)) {
-            const match_pos = match_index3 - window_start_index;
+            assert(match_index3 >= window_start_index + ctx.base_shift);
+            const match_pos = match_index3 - window_start_index - ctx.base_shift;
             const mlen = count(source, ip_pos, match_pos, iend);
             if (mlen >= 3) {
                 best_length = mlen;
@@ -698,7 +715,8 @@ fn btGetAllMatchesInner(
     while (nb_compares > 0 and match_index >= match_low) : (nb_compares -= 1) {
         const next_node: usize = 2 * @as(usize, @intCast(match_index & bt_mask));
         var match_length = @min(common_smaller, common_larger);
-        const match_pos = match_index - window_start_index;
+        assert(match_index >= window_start_index + ctx.base_shift);
+        const match_pos = match_index - window_start_index - ctx.base_shift;
         match_length += count(source, ip_pos + match_length, match_pos + match_length, iend);
         if (match_length > best_length) {
             if (match_length > match_end_idx - match_index) {
@@ -761,7 +779,7 @@ fn btGetAllMatches(
     ll0: bool,
     length_to_beat: u32,
 ) u32 {
-    const curr_v: u32 = @intCast(ip_pos + window_start_index);
+    const curr_v: u32 = @intCast(ip_pos + window_start_index + ctx.base_shift);
     if (curr_v < ctx.state.next_to_update) return 0;
     const window_low = ctx.windowLow(curr_v);
     updateTreeInternal(mls, ctx, curr_v, iend, window_low);
@@ -1044,7 +1062,7 @@ fn optGeneric(
     const state = ctx.state;
     const source = ctx.source;
     const iend = block_start + block_size;
-    const prefix_start: usize = state.dict_limit_v - window_start_index;
+    const prefix_start: usize = state.dict_limit_v - window_start_index - ctx.base_shift;
     var anchor: usize = block_start;
     var ip_pos: usize = block_start;
     if (ip_pos == prefix_start) ip_pos += 1;
@@ -1205,10 +1223,11 @@ fn optGeneric(
 }
 
 /// Scan one block with the optimal parser (`ZSTD_compressBlock_btopt` /
-/// `ZSTD_compressBlock_btultra`, `zstd_opt.c:1446-1460,1509-1515`): `optLevel`
-/// 0 for `btopt`, 2 for `btultra`. `hash_table`, `chain_table`, and
-/// `hash3_table` are the frame's tables: the block layer sizes them from the
-/// frame parameters and zeroes them at frame start.
+/// `ZSTD_compressBlock_btultra` / `ZSTD_compressBlock_btultra2`,
+/// `zstd_opt.c:1446-1545`): `optLevel` 0 for `btopt`, 2 for `btultra`, and
+/// `btultra2`'s two-pass first block on top of `optLevel` 2. `hash_table`,
+/// `chain_table`, and `hash3_table` are the frame's tables: the block layer
+/// sizes them from the frame parameters and zeroes them at frame start.
 pub fn find(
     source: []const u8,
     block_start: usize,
@@ -1218,6 +1237,7 @@ pub fn find(
     chain_table: []u32,
     hash3_table: []u32,
     state: *State,
+    base_shift: *u32,
     rep: *[3]u32,
     store: *Store,
 ) void {
@@ -1227,14 +1247,21 @@ pub fn find(
     assert(chain_table.len == @as(usize, 1) << @intCast(params.chain_log));
     const window_size: u32 = @as(u32, 1) << @intCast(params.window_log);
     const iend = block_start + block_size;
-    const block_end_v: u32 = @intCast(iend + window_start_index);
-    if (block_end_v > window_size) {
-        const new_low = block_end_v - window_size;
+    const shift = base_shift.*;
+    // `ZSTD_window_enforceMaxDist(ms->window, ip, maxDist, ...)`
+    // (`zstd_compress.c:4629`): with no dictionary loaded the block-start
+    // index sets the low-limit floor (`blockEndIdx > maxDist` when `ip` is the
+    // block's first byte); the match finder's own window pulls it forward
+    // per position. For frames inside the window the block-start floor and
+    // the earlier block-end floor coincide; above the window the block-start
+    // floor is the C's exact bound (pinned by the 4.5/8.4-MiB rows).
+    const block_v: u32 = @intCast(block_start + window_start_index + shift);
+    if (block_v > window_size) {
+        const new_low = block_v - window_size;
         if (state.low_limit_v < new_low) state.low_limit_v = new_low;
         if (state.dict_limit_v < state.low_limit_v) state.dict_limit_v = state.low_limit_v;
     }
     if (state.next_to_update < state.low_limit_v) state.next_to_update = state.low_limit_v;
-    const block_v: u32 = @intCast(block_start + window_start_index);
     if (block_v > state.next_to_update + 384) {
         const excess = block_v - state.next_to_update - 384;
         state.next_to_update = block_v - @min(192, excess);
@@ -1264,7 +1291,34 @@ pub fn find(
         .sufficient_len = @intCast(@min(@as(usize, params.target_length), opt_num - 1)),
         .bt_log = @intCast(params.chain_log - 1),
         .bt_mask = (@as(u32, 1) << @intCast(params.chain_log - 1)) - 1,
+        .base_shift = shift,
     };
+    // `ZSTD_compressBlock_btultra2` (`zstd_opt.c:1517-1545`): on the first
+    // block of a frame, with no dictionary, no LDM, no prior stats, and a
+    // source over `ZSTD_PREDEF_THRESHOLD`, run a throwaway `opt2` pass to
+    // seed the price model, reset the token store and the window cursor, and
+    // parse the block again with the seeded statistics. The window's base
+    // shifts back by the block size (`base -= srcSize`), so the second pass
+    // runs at virtual indices offset by `base_shift` while the first pass's
+    // stale table entries sit below the new `lowLimit`; the shift persists
+    // for the rest of the frame (the C's base pointer stays moved).
+    const curr_v: u32 = @intCast(block_start + window_start_index + shift);
+    const two_pass = params.strategy == .btultra2 and
+        state.lit_length_sum == 0 and
+        state.dict_limit_v == state.low_limit_v and
+        curr_v == state.dict_limit_v and
+        block_size > predef_threshold;
+    if (two_pass) {
+        var tmp_rep = rep.*;
+        optGeneric(&ctx, store, &tmp_rep, block_start, block_size);
+        store.literals_len = 0;
+        store.sequence_count = 0;
+        base_shift.* = shift + @as(u32, @intCast(block_size));
+        state.dict_limit_v += @intCast(block_size);
+        state.low_limit_v = state.dict_limit_v;
+        state.next_to_update = state.dict_limit_v;
+        ctx.base_shift = base_shift.*;
+    }
     optGeneric(&ctx, store, rep, block_start, block_size);
 }
 
@@ -1394,6 +1448,7 @@ test "the HC3 finder finds a 3-byte match at minMatch 3" {
         .sufficient_len = 24,
         .bt_log = @intCast(params.chain_log - 1),
         .bt_mask = (@as(u32, 1) << @intCast(params.chain_log - 1)) - 1,
+        .base_shift = 0,
     };
     var matches: [opt_size]Match = undefined;
     var next_to_update3 = state.next_to_update;
@@ -1413,7 +1468,7 @@ test "the HC3 finder finds a 3-byte match at minMatch 3" {
     try testing.expectEqual(@as(u32, 3), matches[0].len);
 }
 
-test "levels 11 through 15 select the recorded clevels rows by size class" {
+test "levels 11 through 19 select the recorded clevels rows by size class" {
     // The four `clevels.h` rows and `ZSTD_adjustCParams_internal`'s shrink
     // and clamp order, recorded from the pinned CLI's
     // `zstd --show-default-cparams -N FILE` at the class boundaries.
@@ -1459,6 +1514,38 @@ test "levels 11 through 15 select the recorded clevels rows by size class" {
         .{ 15, 131073, 18, 18, 19, 6, 3, 128, .btopt },
         .{ 15, 262144, 18, 18, 19, 6, 3, 128, .btopt },
         .{ 15, 262145, 19, 20, 20, 6, 5, 32, .btlazy2 },
+        // Level 16.
+        .{ 16, 100, 10, 8, 8, 5, 3, 48, .btultra2 },
+        .{ 16, 16384, 14, 15, 15, 5, 3, 48, .btultra2 },
+        .{ 16, 16385, 15, 16, 16, 6, 3, 128, .btultra },
+        .{ 16, 131072, 17, 18, 17, 6, 3, 128, .btultra },
+        .{ 16, 131073, 18, 19, 19, 6, 3, 128, .btultra },
+        .{ 16, 262144, 18, 19, 19, 6, 3, 128, .btultra },
+        .{ 16, 262145, 19, 20, 20, 5, 5, 48, .btopt },
+        // Level 17.
+        .{ 17, 100, 10, 8, 8, 6, 3, 128, .btultra2 },
+        .{ 17, 16384, 14, 15, 15, 6, 3, 128, .btultra2 },
+        .{ 17, 16385, 15, 16, 16, 8, 3, 256, .btultra },
+        .{ 17, 131072, 17, 18, 17, 8, 3, 256, .btultra },
+        .{ 17, 131073, 18, 19, 19, 8, 3, 256, .btultra },
+        .{ 17, 262144, 18, 19, 19, 8, 3, 256, .btultra },
+        .{ 17, 262145, 19, 20, 20, 5, 4, 64, .btopt },
+        // Level 18.
+        .{ 18, 100, 10, 8, 8, 7, 3, 256, .btultra2 },
+        .{ 18, 16384, 14, 15, 15, 7, 3, 256, .btultra2 },
+        .{ 18, 16385, 15, 16, 16, 10, 3, 512, .btultra },
+        .{ 18, 131072, 17, 18, 17, 10, 3, 512, .btultra },
+        .{ 18, 131073, 18, 19, 19, 6, 3, 128, .btultra2 },
+        .{ 18, 262144, 18, 19, 19, 6, 3, 128, .btultra2 },
+        .{ 18, 262145, 19, 20, 20, 6, 3, 64, .btultra },
+        // Level 19.
+        .{ 19, 100, 10, 8, 8, 8, 3, 256, .btultra2 },
+        .{ 19, 16384, 14, 15, 15, 8, 3, 256, .btultra2 },
+        .{ 19, 16385, 15, 16, 16, 5, 3, 256, .btultra2 },
+        .{ 19, 131072, 17, 18, 17, 5, 3, 256, .btultra2 },
+        .{ 19, 131073, 18, 19, 19, 8, 3, 256, .btultra2 },
+        .{ 19, 262144, 18, 19, 19, 8, 3, 256, .btultra2 },
+        .{ 19, 262145, 19, 20, 20, 7, 3, 256, .btultra2 },
     };
     for (cases) |case| {
         const params: Params = .forSource(case[0], case[1]);
@@ -1497,4 +1584,25 @@ test "levels 11 through 15 select the recorded clevels rows by size class" {
     try testing.expectEqual(@as(u6, 23), streaming15.chain_log);
     try testing.expectEqual(@as(u6, 23), streaming15.hash_log);
     try testing.expectEqual(Strategy.btlazy2, streaming15.strategy);
+    // Levels 16-19 stream with the default row's optimal-parser class: the
+    // row's chain and hash at the caller's window (level 19's C24 clamps to
+    // C23 at window 22 and stays C24 at window 23; level 16 is C22).
+    const streaming16 = match_compress.forStreaming(16, 22);
+    try testing.expectEqual(@as(u6, 22), streaming16.chain_log);
+    try testing.expectEqual(@as(u6, 22), streaming16.hash_log);
+    try testing.expectEqual(Strategy.btopt, streaming16.strategy);
+    const streaming17 = match_compress.forStreaming(17, 23);
+    try testing.expectEqual(@as(u6, 23), streaming17.chain_log);
+    try testing.expectEqual(@as(u6, 22), streaming17.hash_log);
+    try testing.expectEqual(Strategy.btopt, streaming17.strategy);
+    const streaming18 = match_compress.forStreaming(18, 23);
+    try testing.expectEqual(@as(u6, 23), streaming18.chain_log);
+    try testing.expectEqual(@as(u6, 22), streaming18.hash_log);
+    try testing.expectEqual(Strategy.btultra, streaming18.strategy);
+    const streaming19 = match_compress.forStreaming(19, 23);
+    try testing.expectEqual(@as(u6, 24), streaming19.chain_log);
+    try testing.expectEqual(@as(u6, 22), streaming19.hash_log);
+    try testing.expectEqual(Strategy.btultra2, streaming19.strategy);
+    const streaming19_w22 = match_compress.forStreaming(19, 22);
+    try testing.expectEqual(@as(u6, 23), streaming19_w22.chain_log);
 }

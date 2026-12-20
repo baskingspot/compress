@@ -181,7 +181,8 @@ and dependency with a license that is not ours.
   facebook/zstd v1.5.7 (BSD-3-Clause or GPLv2) — the fast/dfast match
   finders (`zstd_fast.c`, `zstd_double_fast.c`), the greedy/lazy/lazy2/
   btlazy2 finders (`zstd_lazy.c`), the optimal parser and `btultra` price
-  model (`zstd_opt.c`), the block emission ladder and post-sequence block
+  model, including `btultra2`'s two-pass first block (`zstd_opt.c`), the
+  block emission ladder and post-sequence block
   splitter/entropy estimator (`zstd_compress.c`), the pre-block splitter
   (`zstd_preSplit.c`), the literals and sequences sections
   (`zstd_compress_literals.c`, `zstd_compress_sequences.c`), the FSE

@@ -7,6 +7,20 @@ All notable changes to compress are recorded here. The format follows
 
 ### Added
 
+- `zstd.encode.Level` gains `@"16"`, `@"17"`, `@"18"`, and `@"19"`: the
+  optimal parser across every size class, with `btultra2`'s two-pass first
+  block wherever the row selects it (the two-pass seeds the price model and
+  re-parses the first block), literals floor 8, and minGain shift 8,
+  byte-identical to the pinned CLI's `zstd -16` through `zstd -19` file form
+  up to each level's job size (16 MiB at level 16, 32 MiB at levels 17-19).
+  `encode.Buffer` stays 68,437,636 B for `.@"16"`-`.@"18"` and grows to
+  85,214,852 B at `.@"19"` through a shared table pool holding the
+  1<<24-entry chain table; `Writer.Buffer` reaches 93,865,608 B at
+  `(.@"19", 23)` (73.5 MiB at `(.@"17"/.@"18", 23)`), and
+  `Writer.defaultWindowLog` is 22 at level 16 and 23 at levels 17-19.
+  `encode.compress` returns `error.BufferRequired` for levels 4-19, and a
+  dictionary at levels 4-19 returns `error.DictionaryUnsupported`. Levels 20
+  and up remain unrepresentable.
 - `brotli.encode.Level` gains `@"10"` and `@"11"`: the reference's optimal-parse
   zopfli classes (the H10 binary-tree hasher, the zopfli dynamic program with
   one or five start candidates and one or two passes, the high-quality

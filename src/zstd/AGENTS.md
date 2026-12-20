@@ -35,12 +35,13 @@ writer will instantiate `internal.writer.VTable`.
   the level-sized buffer for the call. The three encode functions are
   byte-for-byte the same frame; only the workspace's location differs.
   `compress` keeps the stack form only while the level's workspace fits the
-  documented ~2 MiB budget (levels 1-3); a larger level (4-15) returns
+  documented ~2 MiB budget (levels 1-3); a larger level (4-19) returns
   `error.BufferRequired`. A dictionary at a level whose dictionary path has
-  not landed (4 and up) returns `error.DictionaryUnsupported`. Levels 1-15
+  not landed (4 and up) returns `error.DictionaryUnsupported`. Levels 1-19
   are implemented: the fast/dfast band (1-4), the greedy/lazy/lazy2/btlazy2
-  band (4-10), the btopt optimal-parser band (11-12), and the post-splitter/
-  btultra band (13-15), all four `clevels.h` size classes each. The encoder's contracts are "The encoder"
+  band (4-10), the btopt optimal-parser band (11-12), the post-splitter/
+  btultra band (13-15), and the btultra2 band (16-19), all four `clevels.h`
+  size classes each. The encoder's contracts are "The encoder"
   below.
 - **Buffers carry a level capacity.** `encode.Buffer(comptime max_level: Level)`
   and `Writer.Buffer(comptime max_level: Level, comptime window_log: usize)`
@@ -74,7 +75,20 @@ writer will instantiate `internal.writer.VTable`.
   state). From level 13 on the row matcher's tag bytes overlay `small_table`
   (a frame runs one strategy, so no block uses both; overlay keeps `.@"15"`
   at 64 MiB of finder tables instead of 72 MiB while still serving level 12's
-  row table). The opt state (price/match tables and frequency sums) and the
+  row table). From level 16 the buffer replaces the two fixed tables with
+  one shared pool sized to the largest live long+small (or long+tag-bytes)
+  sum any served level uses: `.@"16"`..`.@"18"` keep level 15's 1<<24-word
+  pool (68,437,636 B, about 65.3 MiB — levels 16-18 add no single-level sum
+  above it; their default rows top out at H22/C23), and `.@"19"` adds level
+  19's 1<<24-entry chain table: a 5<<22-word pool (level 15 needs
+  1<<23+1<<23 = 1<<24 words; level 19 needs 1<<22+1<<24 = 5<<22) plus opt
+  state and HC3 1<<17: 85,214,852 B, about 81.3 MiB, matching the C's
+  85.20 MB `ZSTD_estimateCCtxSize` at level 19. The pool is why the
+  level-capacity sizes stay the C's per-level envelope instead of the
+  separate-field maximum (32+64 MiB): `TableCapacity.pool_words` is the pool
+  length (0 below level 16). `opt_compress.State` stays 149,120 B (the
+  buffer pins): `btultra2`'s persistent window-base shift lives in
+  `block_compress.State.opt_base_shift`, not in the parser's state. The opt state (price/match tables and frequency sums) and the
   HC3 table live in caller-visible `opt_state` and `hash3_table` fields only
   when `max_level >= 11` (zero-sized below, so every lower buffer size is
   unchanged); the HC3 capacity is 1<<14 for levels 11-13 (their minMatch-3
@@ -334,7 +348,7 @@ TE11 are resolved and kept as the record of what changed).
   skip), `ZSTD_newRep`, and the forward pass's pull-based path selection
   (literal relaxation, match-price downward scans with the optLevel-0 early
   abort, the cheapest-path reversal into sequences, and `ZSTD_updateStats`).
-  The no-dictionary path is wired: levels 4-15 refuse dictionaries before a
+  The no-dictionary path is wired: levels 4-19 refuse dictionaries before a
   frame starts. The pre-block splitter's btopt arm (`byChunks` level 3, rate
   1) is already in `split_compress.zig`; it cannot fire in the <= 16-KiB
   class (`blockSizeMax` 16 KiB < 128 KiB), and the larger classes stay on
@@ -396,6 +410,59 @@ TE11 are resolved and kept as the record of what changed).
   matches the built FSE table bit for bit and is unit-tested; the emitter is
   byte-pinned by the `words` 65537-B anchors (multiple emitted blocks) and
   the oracle's levels 13-15 rows (RFC texts, mixed, class boundaries).
+- **Levels 16-19: `btultra2` and the pooled table capacity.** The rows are
+  the `clevels.h` default, <= 256-KiB, <= 128-KiB, and <= 16-KiB entries:
+  level 16 (`W22 C22 H22 S5 L5 TL48 btopt` / `W18 C19 H19 S6 L3 TL128
+  btultra` / `W17 C18 H17 S6 L3 TL128 btultra` / `W14 C15 H15 S5 L3 TL48
+  btultra2`), level 17 (`W23 C23 H22 S5 L4 TL64 btopt` / `W18 C19 H19 S8 L3
+  TL256 btultra` / `W17 C18 H17 S8 L3 TL256 btultra` / `W14 C15 H15 S6 L3
+  TL128 btultra2`), level 18 (`W23 C23 H22 S6 L3 TL64 btultra` / `W18 C19 H19
+  S6 L3 TL128 btultra2` / `W17 C18 H17 S10 L3 TL512 btultra` / `W14 C15 H15
+  S7 L3 TL256 btultra2`), and level 19 (`W23 C24 H22 S7 L3 TL256 btultra2` /
+  `W18 C19 H19 S8 L3 TL256 btultra2` / `W17 C18 H17 S5 L3 TL256 btultra2` /
+  `W14 C15 H15 S8 L3 TL256 btultra2`). `post_split.zig` and the splitter's
+  strategy switches already took `btultra2`; the block layer's strategy
+  switches gain its arm, and the strategy-comparison thresholds
+  (`minGain`'s `strategy - 1` shift 8, `minLiteralsToCompress`'s floor 8,
+  `HUF_optimalDepth` from btultra on, the cost-model sequence selection from
+  lazy on, the post-splitter's `strategy >= btopt && windowLog >= 17`) fall
+  out of the existing `>=` rules. `btultra2` is the C's
+  `ZSTD_compressBlock_btultra2`: the `opt2` parser (`optLevel` 2, fractional
+  weights, the extra literal lookahead) plus, on the first block only
+  (`litLengthSum == 0`, frame start, no dictionary, block over
+  `ZSTD_PREDEF_THRESHOLD` 8), `ZSTD_initStats_ultra`'s two passes. Pass one
+  runs `opt2` with a copy of the repcodes and seeds the statistics; the
+  token store is reset, the window base shifts back by the block size
+  (`base -= srcSize`: a new block-start `dictLimit`/`lowLimit`/`nextToUpdate`
+  and a persistent `opt_base_shift` on `block_compress.State`), and pass two
+  parses the same block with the seeded stats. The shift persists for the
+  rest of the frame, and every virtual index in the parser (`curr`, match
+  positions, HC3, tree nodes) uses it; the first pass's stale table entries
+  sit below the new `lowLimit`. A dictionary never reaches this path (the
+  levels 4-19 refusal precedes it); the C's `btultra2`→`btultra` mapping for
+  extDict/dictMatchState belongs with the deferred dictionary slice. Two
+  window behaviors were pinned while landing the default-class parity rows:
+  the parser's low-limit floor uses the C's block-start index
+  (`ZSTD_window_enforceMaxDist` receives the block start, not its end), and
+  the one-shot keeps `base` fixed for the optimal strategies until a 1 GiB
+  safety ceiling, sliding there by a cycle-aligned amount
+  (`1 << (chainLog - 1)`) so the binary tree's `index & btMask` node slots
+  survive; `Writer.compact` rounds its slide up to the same cycle size for
+  the optimal strategies. This deleted the 4.5-MiB level-16 words divergence
+  (the eager window-sized slide had moved the tree slots: first difference
+  at compressed byte 974,759) and made the 8.4-MiB words rows byte-identical
+  at levels 17 and 19 as well. The buffer capacity moves from two fixed
+  tables to one shared pool from level 16 (the level-capacity contract's
+  worst case is the largest per-level sum, not the sum of per-table maxima):
+  `.@"16"`..`.@"18"` stay 68,437,636 B, and `.@"19"` is 85,214,852 B (a
+  5<<22-word pool plus opt state and HC3), matching the C's 85.20 MB
+  estimate. `Writer.defaultWindowLog` is 22 at level 16 and 23 at levels
+  17-19; level 19's 8 MiB window equals the default `Reader`'s 8 MiB
+  history exactly. The golden anchors (`encode16_*` .. `encode19_*`: the
+  eight class-boundary text/rle frames plus `words-4096` and the
+  base64 `words-65537` post-splitter frames), the high-level round-trip
+  test, the class-boundary cparams rows, and the oracle's 13-19 matrix pin
+  them.
 - **Levels 4-10: the greedy/lazy/lazy2/btlazy2 finders.** Level 4 finishes
   the fast/dfast band: dfast in the default (`W21 C18 H18 S1 L5`) and
   <= 128-KiB (`W17 C17 H17 S2 L4`) classes with the widened H18/C18 tables,
@@ -428,9 +495,9 @@ TE11 are resolved and kept as the record of what changed).
   `reduceTable` threshold (and preserves the mark), and `nextToUpdate`
   follows the C's clamp and limited-update rule per block
   (`zstd_compress.c:3292-3300,4631-4633`). The lazy family runs the
-  no-dictionary scan only: levels 4-15 refuse dictionaries before a frame
+  no-dictionary scan only: levels 4-19 refuse dictionaries before a frame
   starts (below).
-- **The sequence cost model and strategy switches (levels 4-15).** Greedy
+- **The sequence cost model and strategy switches (levels 4-19).** Greedy
   still uses the fast heuristic (`ZSTD_selectEncodingType`'s
   `strategy < ZSTD_lazy` branch with `mult = 10 - strategy`, so its
   thresholds are 28 offsets and 56 lengths); lazy and above use the C's
@@ -643,9 +710,10 @@ TE11 are resolved and kept as the record of what changed).
   `Options.level` is an enum named by the CLI's scale: `@"1"` the fast
   class, `@"2"` the fast/dfast crossover, `@"3"` dfast, `@"4"` the dfast/
   greedy crossover, `@"5"`..`@"10"` the greedy/lazy/lazy2/btlazy2 classes,
-  `@"11"`..`@"12"` the lazy2/btlazy2/btopt classes, and `@"13"`..`@"15"` the
-  btlazy2/btopt/btultra and post-splitter band, so an unimplemented level
-  (16 and up) is not representable. The barrel is complete:
+  `@"11"`..`@"12"` the lazy2/btlazy2/btopt classes, `@"13"`..`@"15"` the
+  btlazy2/btopt/btultra and post-splitter band, and `@"16"`..`@"19"` the
+  optimal-parser/btultra2 band, so an unimplemented level (20 and up) is not
+  representable. The barrel is complete:
   `{encode, decode, Writer, Reader}`. `Writer.streamAll` and
   `Writer.streamAllAlloc` mirror the Reader's pumps (the caller-buffered pair
   first, then the level's default-window allocation); there is no
@@ -664,19 +732,21 @@ TE11 are resolved and kept as the record of what changed).
   `Buffer(level)` of levels 1-3: the 2026-10-16 re-bisect on aarch64 Linux
   (fast mode, a 600-KiB input, a thread per stack size) crashes at 1.25 MiB
   and passes at 1.5 MiB at level 3, so the README says about 1.5 MiB and
-  2 MiB or more of thread stack. Levels 4-15 exceed the ~2 MiB stack budget
-  (their `Buffer`s are 2.75 MiB to 68.4 MiB), so `compress` returns
+  2 MiB or more of thread stack. Levels 4-19 exceed the ~2 MiB stack budget
+  (their `Buffer`s are 2.75 MiB to 81.3 MiB), so `compress` returns
   `error.BufferRequired` for them; `compressBuffered`/`compressAlloc` keep
   the same ~64 KiB buffered stack figure (the larger tables live in the
   caller's buffer; the post-splitter estimator's tables are ~2 KiB of stack
   workspace, no allocation). `Writer.Buffer(max_level, window_log)` carries
   the same table capacity plus `history (1<<W) + block + literals + target +
-  seqs` (and the opt state/HC3 table for `.@"11"`..`.@"15"`); its default
+  seqs` (and the opt state/HC3 table for `.@"11"`..`.@"19"`); its default
   sizes at the level's default window log are 1.5 MiB (`.@"1"`,19), 2.2 MiB
   (`.@"2"`,20), 3.7 MiB (`.@"3"`,21), 5.0 MiB (`.@"4"`,21), 6.4 MiB
   (`.@"5"/.@"6"`,21), 8.9 MiB (`.@"7"/.@"8"`,21), 15.9 MiB (`.@"9"`,22),
   25.9 MiB (`.@"10"`,22), 26.1 MiB (`.@"11"`,22), 47.1 MiB (`.@"12"`,22),
-  53.1 MiB (`.@"13"`,22), 53.5 MiB (`.@"14"`,22), and 69.5 MiB (`.@"15"`,22). (The old 805-830 KiB figure was the same box
+  53.1 MiB (`.@"13"`,22), 53.5 MiB (`.@"14"`,22), 69.5 MiB (`.@"15"`,22),
+  69.5 MiB (`.@"16"`,22), 73.5 MiB (`.@"17"`/`.@"18"`,23), and 89.5 MiB
+  (`.@"19"`,23). (The old 805-830 KiB figure was the same box
   and method; only the tables grew.) The bisect (fast mode, 600 KiB and 1.5
   MiB inputs, a thread spawned at a given `stack_size`): `compress` was
   805 KiB on aarch64 macOS, re-measured at 810 KiB on aarch64 Linux after the
@@ -688,13 +758,17 @@ TE11 are resolved and kept as the record of what changed).
   768 KiB: literals 128 KiB + sequences 512 KiB + the long table 128 KiB,
   no small table), `Buffer(.@"2")` is 983,044 bytes (long 256 KiB + small
   64 KiB), and `Buffer(.@"3")` is 1,441,796 bytes (long 512 KiB + small
-  256 KiB). Levels 4-15 keep the same literals+sequences 655,364-byte prefix
-  plus their table region (and the opt state/HC3 table for 11-15):
+  256 KiB). Levels 4-19 keep the same literals+sequences 655,364-byte prefix
+  plus their table region (and the opt state/HC3 table for 11-19):
   `Buffer(.@"4")` 2,883,588; `.@"5"` and `.@"6"` 4,325,380; `.@"7"` and
   `.@"8"` 6,946,820; `.@"9"` 12,189,700; `.@"10"` 22,675,460; `.@"11"`
   22,890,116; `.@"12"` 44,910,212; `.@"13"` 51,201,668; `.@"14"` 51,660,420;
-  `.@"15"` 68,437,636 bytes (Writer.Buffer at 22 is 55,658,120 / 56,116,872 /
-  72,894,088 for 13-15). `Writer.Buffer(.@"1", 19)` is 1,572,872 bytes (about 1.5 MiB):
+  `.@"15"` 68,437,636 bytes; `.@"16"`, `.@"17"`, and `.@"18"` 68,437,636
+  bytes each (the same 1<<24-word shared pool + opt state + HC3);
+  `.@"19"` 85,214,852 bytes (the 5<<22-word pool); Writer.Buffer at the
+  default window is 55,658,120 / 56,116,872 / 72,894,088 for 13-15 at 22,
+  72,894,088 for 16 at 22, 77,088,392 for 17/18 at 23, and 93,865,608 for 19
+  at 23. `Writer.Buffer(.@"1", 19)` is 1,572,872 bytes (about 1.5 MiB):
   512 KiB history, 128 KiB block, 128 KiB literals, 128 KiB + 3 output, the
   long table 128 KiB (level 1's dictionary-attach width), no small table,
   512 KiB sequences, one byte of padding. `Buffer(.@"2", 20)` is about
@@ -1161,19 +1235,19 @@ the record of what the divergence was.
   a frame's tail so the trailer step runs through `rebase`. The encode
   targets exercise the finder's own assertion that every emitted offset stays
   strictly below the declared Window_Size (`§3.1.1.4`), so a fuzz run checks
-  it on every input. `fuzzEncodeRoundTrip` selects levels 1-15; its levels
-  11-15 iterations are bounded to the <= 16-KiB class and use lazily
-  page-allocated `.@"15"` buffers, so the ~64 MiB workspace does not grow the
+  it on every input. `fuzzEncodeRoundTrip` selects levels 1-19; its levels
+  11-19 iterations are bounded to the <= 16-KiB class and use lazily
+  page-allocated `.@"19"` buffers, so the ~85 MiB workspace does not grow the
   binary's BSS and only its small-class tables are touched live.
 - **The encoder.** Landed: the round-trip gates (encoder → reader identity over
-  the corpus shapes and the fixture classes at levels 1-15, sentinel-checked,
+  the corpus shapes and the fixture classes at levels 1-19, sentinel-checked,
   one-shot and streaming), the CLI's own level-1 bytes pinned for eleven inputs
   (`golden.zig`'s `encode_*` group, each rebuilt from the corpus shape
   definitions and compared whole-frame), the CLI's own file-form bytes pinned
-  per level for levels 2-15 (`encode2_*` .. `encode15_*`: the seven size-class
+  per level for levels 2-19 (`encode2_*` .. `encode19_*`: the seven size-class
   points over the text shape plus the rle shape, the words-shape 4096-B
-  anchors for levels 11-15's optimal parser, and the words-shape 65537-B
-  post-splitter anchors for levels 13-15 as base64 fixtures), the FSE
+  anchors for levels 11-19's optimal parser, and the words-shape 65537-B
+  post-splitter anchors for levels 13-19 as base64 fixtures), the FSE
   norm-cost shortcut test (`bitCostFromNorm` vs the built table), the
   post-splitter's chunk/estimator tests, `opt_compress`'s price-model unit
   vectors, HC3 search test, and recorded-cparams table test, the CLI's own
@@ -1231,17 +1305,17 @@ the record of what the divergence was.
   streaming decoder, our own decode (the streaming `Reader` through the
   harness's `decode-stream` mode, so the lane spawns no `zig build` per row) —
   and the one-shot's file form is byte-compared with `zstd -1` through `-12`
-  up to each level's job size; levels 13-15 add a 24-row compact matrix
+  up to each level's job size; levels 13-19 add a 24-row compact matrix
   (empty, RFC texts, frozen prose, non-ASCII, `shape_extra_rows`, and the
   class-boundary texts including the 64 KiB W17 gate), every row a file-form
   byte-parity row with Writer round-trips, and the dictionary refusal rows
-  extend through 15;
+  extend through 19;
   the level-1 Writer is byte-compared with the `zstd -1` pipe form
   (split-triggering rows excepted). The six level-2 class-boundary rows and
   the level-4..12 boundary/shape rows (text boundaries, random, rle, mixed)
   pin every strategy and table-width switch; the dictionary rows include
   level 2's attach/copy pair and its dfast-dictionary band, plus the
-  levels 4-15 `DictionaryUnsupported` refusals on both encoder forms and
+  levels 4-19 `DictionaryUnsupported` refusals on both encoder forms and
   raw dictionaries. klauspost is the strict Window_Size check
   the C decoder is not (`§3.1.1.4`): it bounds its history by the frame's
   declared window, so an offset past it fails there while the C and our own
@@ -1280,7 +1354,8 @@ std's `XxHash64`. The encoder is a port of the C's `zstd_fast.c`,
 `zstd_lazy.c` (`ZSTD_compressBlock_lazy_generic`, `ZSTD_HcFindBestMatch`,
 `ZSTD_RowFindBestMatch`, `ZSTD_updateDUBT`/`ZSTD_insertDUBT1`/
 `ZSTD_DUBT_findBestMatch`), `zstd_opt.c` (the optimal parser, price model,
-binary tree, and HC3), `zstd_preSplit.c` (the by-chunks records),
+binary tree, HC3, and `ZSTD_compressBlock_btultra2`/`ZSTD_initStats_ultra`'s
+two-pass first block), `zstd_preSplit.c` (the by-chunks records),
 `fse_compress.c`, and `huf_compress.c` (the algorithm and `HUF_optimalTableLog`'s optimal-depth
 search, not the code — the hash primes and the FSE rounding table are the C's
 values), `zstd_compress.c`'s post-sequence block splitter and entropy

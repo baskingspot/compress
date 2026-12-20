@@ -20,7 +20,7 @@
 //! arena); `encode-stream` writes `zstd.Writer.streamAllAlloc`'s frame (the
 //! FCS-unknown header the CLI writes over a pipe, at the level's default
 //! window). The optional `level` is the CLI's scale (1 by default; levels
-//! 1-15 are implemented); `encode-stream` takes the class's default window
+//! 1-19 are implemented); `encode-stream` takes the class's default window
 //! (`defaultWindowLog`).
 //! `decode` writes the
 //! decoded bytes of one frame, capped at `cap-bytes`; `decode-stream` decodes
@@ -243,15 +243,15 @@ fn loadDictionary(
     return storage;
 }
 
-/// Parse a CLI-scale level argument (the implemented levels 1-15;
+/// Parse a CLI-scale level argument (the implemented levels 1-19;
 /// `Level.fromInt` refuses every other number).
 fn parseLevel(text: []const u8) !zstd.encode.Level {
     const number = std.fmt.parseInt(u8, text, 10) catch {
-        print("zstd-oracle: level must be 1 through 15, got '{s}'\n", .{text});
+        print("zstd-oracle: level must be 1 through 19, got '{s}'\n", .{text});
         return error.BadLevel;
     };
     return zstd.encode.Level.fromInt(number) orelse {
-        print("zstd-oracle: level must be 1 through 15, got {d}\n", .{number});
+        print("zstd-oracle: level must be 1 through 19, got {d}\n", .{number});
         return error.BadLevel;
     };
 }

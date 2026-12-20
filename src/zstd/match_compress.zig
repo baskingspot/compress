@@ -353,6 +353,38 @@ fn classRow(level: u8, size: usize) Row {
             levelRow(17, 18, 17, 6, 3, 256, .btopt)
         else
             levelRow(14, 15, 15, 7, 3, 256, .btultra),
+        16 => if (big)
+            levelRow(22, 22, 22, 5, 5, 48, .btopt)
+        else if (medium)
+            levelRow(18, 19, 19, 6, 3, 128, .btultra)
+        else if (small)
+            levelRow(17, 18, 17, 6, 3, 128, .btultra)
+        else
+            levelRow(14, 15, 15, 5, 3, 48, .btultra2),
+        17 => if (big)
+            levelRow(23, 23, 22, 5, 4, 64, .btopt)
+        else if (medium)
+            levelRow(18, 19, 19, 8, 3, 256, .btultra)
+        else if (small)
+            levelRow(17, 18, 17, 8, 3, 256, .btultra)
+        else
+            levelRow(14, 15, 15, 6, 3, 128, .btultra2),
+        18 => if (big)
+            levelRow(23, 23, 22, 6, 3, 64, .btultra)
+        else if (medium)
+            levelRow(18, 19, 19, 6, 3, 128, .btultra2)
+        else if (small)
+            levelRow(17, 18, 17, 10, 3, 512, .btultra)
+        else
+            levelRow(14, 15, 15, 7, 3, 256, .btultra2),
+        19 => if (big)
+            levelRow(23, 24, 22, 7, 3, 256, .btultra2)
+        else if (medium)
+            levelRow(18, 19, 19, 8, 3, 256, .btultra2)
+        else if (small)
+            levelRow(17, 18, 17, 5, 3, 256, .btultra2)
+        else
+            levelRow(14, 15, 15, 8, 3, 256, .btultra2),
         else => unreachable,
     };
 }
