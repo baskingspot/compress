@@ -18,6 +18,8 @@ pub const encode = @import("encode.zig");
 test {
     _ = encode;
     _ = decode;
+    _ = @import("xxh32.zig");
+    _ = @import("frame.zig");
     _ = @import("golden.zig");
     _ = @import("fuzz.zig");
     testing.refAllDecls(@This());
