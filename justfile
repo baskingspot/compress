@@ -162,6 +162,12 @@ zstd-oracle:
     go build -C scripts/zstd_klauspost -o ../../zig-out/bin/zstd-klauspost .
     uv run scripts/zstd_oracle.py
 
+[doc("Check bzip2 against python3's bz2 (libbz2 1.0.8) and the bzip2 CLI, decode rows over levels 1-9, the boundary streams, truncations, and the corruption matrix")]
+[group("conformance")]
+bzip2-oracle:
+    zig build bzip2-oracle-harness
+    uv run scripts/bzip2_oracle.py
+
 [doc("Check brotli against the reference CLI, brotli 1.2.0 or newer, and andybalholm/brotli, in both directions: decode the CLI's streams, and encode at quality 3 with byte parity to the CLI's file form")]
 [group("conformance")]
 brotli-oracle:

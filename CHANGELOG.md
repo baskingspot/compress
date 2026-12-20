@@ -11,6 +11,11 @@ All notable changes to compress are recorded here. The format follows
   over caller-owned buffers, with `lz4.encode.maxCompressedLength` for sizing
   and the decoded length supplied as the decode target's length. No allocation,
   frame format, legacy format, high-compression mode, or dictionaries.
+- `bzip2.decode.decompress`, `decompressBuffered`, `decompressCounted`, and the
+  streaming `bzip2.Reader`: a bzip2 decoder over caller-owned buffers and the
+  3,637,440-byte `decode.Buffer`, reading levels 1 through 9 and randomized
+  blocks, with a 17-name `DecompressError` and no heap allocation. The encoder
+  (`bzip2.encode` and `bzip2.Writer`) is not included.
 
 ## [0.4.0] - 2026-11-16
 

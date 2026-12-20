@@ -23,6 +23,10 @@ const huffman = @import("huffman.zig");
 /// `decompressCounted`, `DecompressError`, `Buffer`, and the pinned
 /// `max_block_size` and `max_block_expansion` limits.
 pub const decode = @import("decode.zig");
+/// The streaming decoder: an `Io.Reader` over one bzip2 stream, the
+/// caller-owned `Reader.Buffer` (the one-shot decoder's workspace), and the
+/// `streamAll` multi-stream walk.
+pub const Reader = @import("Reader.zig");
 
 test {
     _ = bits;
@@ -33,7 +37,9 @@ test {
     _ = crc32;
     _ = decode;
     _ = frame;
+    _ = Reader;
     _ = huffman;
+    _ = @import("fuzz.zig");
     _ = @import("golden.zig");
     testing.refAllDecls(@This());
 }

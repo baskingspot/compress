@@ -247,8 +247,13 @@ pub fn emit(buffer: *Buffer, target: []u8) Error!Emitted {
             return .{ .written = written, .done = true };
         }
 
-        // 3. One more output byte needs the next BWT symbol.
-        if (written == target.len) return .{ .written = written, .done = false };
+        // 3. One more BWT symbol. A count byte emits no byte of its own, so
+        //    it is still consumed when the target is full: a four-run at the
+        //    very end may have count 0 and complete the block on the exact
+        //    cap. Any literal needs room first.
+        if (!state.expectCount() and written == target.len) {
+            return .{ .written = written, .done = false };
+        }
         var byte = try bwt.readSymbol(buffer);
         if (randomized) byte ^= randMask(state);
 

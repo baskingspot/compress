@@ -375,6 +375,20 @@ test "decode: the target is a cap; BufferTooSmall before any write past it" {
     }
 }
 
+test "decode: an exact cap completes a block ending in a zero count byte" {
+    // RLE1-2 decodes four bytes from `AAAA` + count 0: the count byte emits
+    // nothing, so a 4-byte target is exact and a 3-byte one is
+    // BufferTooSmall (the block is not finished at byte three).
+    var target: [4]u8 = undefined;
+    sentinel.fill(&target);
+    const n = try decompress(&golden.rle1_2, &target);
+    try testing.expectEqual(@as(usize, 4), n);
+    try testing.expectEqualStrings("AAAA", &target);
+    var short: [3]u8 = undefined;
+    sentinel.fill(&short);
+    try testing.expectError(error.BufferTooSmall, decompress(&golden.rle1_2, &short));
+}
+
 test "decode: the golden corpus through the public entry point" {
     // One vector per hand-built and dsnet shape, byte-exact, sentinel
     // checked, through both decompress and decompressBuffered.

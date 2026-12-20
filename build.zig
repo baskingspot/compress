@@ -2,15 +2,19 @@ const std = @import("std");
 const Build = std.Build;
 const comptimePrint = std.fmt.comptimePrint;
 
-/// The codecs with an example CLI (examples/<codec>.zig). brotli's is
-/// decode-only.
-const example_codecs = [_][]const u8{ "brotli", "snappy", "lz4", "flate", "gzip", "zlib", "zstd" };
+/// The codecs with an example CLI (examples/<codec>.zig). brotli's and
+/// bzip2's are decode-only.
+const example_codecs = [_][]const u8{
+    "bzip2", "brotli", "snappy", "lz4", "flate", "gzip", "zlib", "zstd",
+};
 
 /// The codecs with a local bench (src/<codec>/bench.zig).
 const bench_codecs = [_][]const u8{ "snappy", "lz4", "flate", "gzip", "zlib", "zstd", "brotli" };
 
 /// The codecs with an oracle harness (src/<codec>/oracle.zig).
-const oracle_codecs = [_][]const u8{ "brotli", "flate", "gzip", "snappy", "lz4", "zlib", "zstd" };
+const oracle_codecs = [_][]const u8{
+    "bzip2", "brotli", "flate", "gzip", "snappy", "lz4", "zlib", "zstd",
+};
 
 /// One binary fixture the golden data commits as base64 text: `path` is the
 /// committed file, `name` the file name it decodes back to inside the

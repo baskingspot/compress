@@ -28,6 +28,7 @@
 //! in build.zig's manifest.
 
 const std = @import("std");
+const assert = std.debug.assert;
 
 const repeat = @import("../repeat.zig");
 
@@ -42,7 +43,7 @@ pub const Case = struct {
 /// reference hex spelling instead of a byte-list transcription.
 fn hex(comptime text: []const u8) [text.len / 2]u8 {
     @setEvalBranchQuota(100_000);
-    comptime std.debug.assert(text.len % 2 == 0);
+    comptime assert(text.len % 2 == 0);
     var bytes: [text.len / 2]u8 = undefined;
     for (&bytes, 0..) |*byte, i| {
         byte.* = std.fmt.parseInt(u8, text[i * 2 ..][0..2], 16) catch unreachable;
@@ -360,6 +361,11 @@ pub const randomized_stream = hex(
         "30",
 );
 
+/// A small amplification bomb: a level-1 block of 100 `0xff` symbols
+/// expands to 5,180 bytes (20 groups of 259); for cheap cap fuzzing.
+pub const amplification_tiny = hex(
+    "425a683131415926535966e1c6ef00000000008000a00020a0289162ee48a70a120cdc38dde0",
+);
 /// The plaintext of `go_random_rle1`.
 pub const go_random_rle1_plain = hex(
     "92d5652616ac444a4a04af1a8a3964aca0450d43d6cf233bd03233f4ba92f8719e6c2a2bd4f5" ++

@@ -79,6 +79,7 @@ test {
     _ = gzip.Writer.streamAll;
     _ = bzip2.decode.decompress;
     _ = bzip2.decode.DecompressError;
+    _ = bzip2.Reader.streamAll;
     _ = lz4.encode.compressBlock;
     _ = lz4.decode.decompressBlock;
     _ = snappy.encode.compressBlock;

@@ -22,11 +22,11 @@ const repeat = @import("../repeat.zig");
 /// update over bytes, `final` complements. The block decoder folds bytes as
 /// it emits them, so the state is the raw register.
 pub const Checksum = struct {
-    state: u32 = initial,
+    state: u32,
 
     /// Start a new checksum (`C:bzlib_private.h:161`).
     pub fn init() Checksum {
-        return .{};
+        return .{ .state = initial };
     }
 
     /// Fold `bytes` into the checksum (`C:bzlib_private.h:167-172`).

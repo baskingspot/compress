@@ -171,7 +171,20 @@ Format Specification" (2016-03-17). Citations in code and tests use:
 - The serving region is the `selectors` array: the pinned `Buffer` has no
   separate output staging field, and `selectors` is free once a block's
   entropy layers finish. A contiguous `peek` across a block boundary while
-  earlier bytes are unconsumed is `StreamTooLong`.
+  earlier bytes are unconsumed is `StreamTooLong`. `rebase` copies the
+  unconsumed bytes with `fastmem.copy` when the ranges are disjoint and
+  `fastmem.move` when they overlap; that is also what keeps the aarch64 SVE
+  `copyEntry` linked in binaries that otherwise only call `fastmem.move`
+  (the V3 build's `splitMoveEntry` references the mid-block label defined in
+  `copyEntry`).
+- An exact target cap can end in the middle of RLE1's count-byte state: the
+  count byte emits no byte of its own, so `block.emit` still consumes it when
+  the target is full (a zero count completes the block on the exact cap).
+  Pinned by the `AAAA` + count 0 vector (`rle1_2`) at a 4-byte target.
+- Go's issue-8363 vector ends inside the symbol stream before the 50-symbol
+  selector group runs out; the strict reader reports `Truncated` (as
+  libbzip2's EOF does), while Go's zero-padding reaches its selector error.
+  The oracle asserts our class and the reference's refusal.
 
 ## Testing
 
