@@ -179,7 +179,7 @@ test "range_encode: a zero stream initializes with a leading 0x00 and finishes" 
     enc.finish();
     try testing.expect(enc.pos >= 5);
     try testing.expectEqual(@as(u8, 0), out[0]);
-    var dec = try range.Decoder.init(out[0..enc.pos]);
+    var dec: range.Decoder = try .init(out[0..enc.pos]);
     var dec_prob: u16 = 0x400;
     try testing.expectEqual(@as(u32, 0), try dec.decodeBit(&dec_prob));
     try dec.finish();
@@ -210,7 +210,7 @@ test "range_encode: bits, trees, reverse trees, and direct bits round-trip" {
     enc.encodeDirectBits(direct_value, 16);
     enc.finish();
 
-    var dec = try range.Decoder.init(out[0..enc.pos]);
+    var dec: range.Decoder = try .init(out[0..enc.pos]);
     probs = @splat(0x400);
     seed = 0x1234_5678;
     i = 0;

@@ -602,7 +602,7 @@ pub const Hasher = struct {
                 const len = findMatchLength(window, i, cur_ix, max_length);
                 if (len > best_len) {
                     best_len = len;
-                    matches[n] = BackwardMatch.initWindow(backward, len);
+                    matches[n] = .initWindow(backward, len);
                     n += 1;
                 }
             }
@@ -633,7 +633,7 @@ pub const Hasher = struct {
                 if (dict_id < dict_lut.invalid_match) {
                     const distance = dictionary_distance + (dict_id >> 5) + 1;
                     if (distance <= max_distance) {
-                        matches[n] = BackwardMatch.initDictionary(
+                        matches[n] = .initDictionary(
                             distance,
                             l,
                             dict_id & 31,

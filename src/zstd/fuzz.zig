@@ -2844,11 +2844,11 @@ fn fuzzOneShot(source: []const u8, target: []u8, level: encode.Level) !usize {
 /// the `.*Alloc`-free lazily allocated `.@"19"` buffer for 11-19.
 fn fuzzWriter(comptime max_level: encode.Level, out: *Io.Writer, level: encode.Level) !Writer {
     if (comptime @backingInt(max_level) >= 11) {
-        return Writer.init(max_level, Writer.default_window_log, out, try optWriterBuffer(), .{
+        return .init(max_level, Writer.default_window_log, out, try optWriterBuffer(), .{
             .level = level,
         });
     }
-    return Writer.init(max_level, Writer.default_window_log, out, &lazy_writer_buffer, .{
+    return .init(max_level, Writer.default_window_log, out, &lazy_writer_buffer, .{
         .level = level,
     });
 }

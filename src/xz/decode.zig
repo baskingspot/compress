@@ -196,7 +196,7 @@ const OneShotIo = struct {
     }
 
     pub fn beginBlock(self: *OneShotIo, kind: check.Kind) void {
-        self.check = check.State.init(kind);
+        self.check = .init(kind);
     }
 
     pub fn checkMatches(self: *const OneShotIo, stored: []const u8) bool {
@@ -221,7 +221,7 @@ const OneShotIo = struct {
 /// 28 KiB) and a 1 KiB Block Header buffer.
 pub fn decompress(source: []const u8, target: []u8) DecompressError!usize {
     var probs: lzma.Probs = undefined;
-    var engine = frame.Decoder(OneShotIo).init(.{
+    var engine: frame.Decoder(OneShotIo) = .init(.{
         .source = source,
         .pos = 0,
         .target = target,

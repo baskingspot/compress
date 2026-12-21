@@ -1493,7 +1493,7 @@ fn decodePredefinedSequences(section: []const u8) !DecodedSequences {
         fse.buildTable(&sequences.offset_distribution, 5),
         fse.buildTable(&sequences.match_length_distribution, 6),
     };
-    var reader = try bits.BackwardReader.init(section[header.count_len + 1 ..]);
+    var reader: bits.BackwardReader = try .init(section[header.count_len + 1 ..]);
     var states: [alphabet_count]u16 = undefined;
     for (description_order) |alphabet| {
         const index = @backingInt(alphabet);

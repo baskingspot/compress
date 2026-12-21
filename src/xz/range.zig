@@ -166,11 +166,11 @@ test "range: the 5-byte initialization checks" {
     try testing.expectError(error.InvalidRangeCode, Decoder.init(&[_]u8{ 0x80, 0, 0, 0, 0 }));
     try testing.expectError(error.CompressedSizeMismatch, Decoder.init(&[_]u8{ 0, 0, 0, 0 }));
     try testing.expectError(error.CompressedSizeMismatch, Decoder.init(""));
-    const rc = try Decoder.init(&[_]u8{ 0, 0, 0, 0, 0 });
+    const rc: Decoder = try .init(&[_]u8{ 0, 0, 0, 0, 0 });
     try testing.expectEqual(@as(u32, 0xffff_ffff), rc.range);
     try testing.expectEqual(@as(u32, 0), rc.code);
     try testing.expectEqual(@as(usize, 5), rc.pos);
-    const be = try Decoder.init(&[_]u8{ 0, 0x12, 0x34, 0x56, 0x78 });
+    const be: Decoder = try .init(&[_]u8{ 0, 0x12, 0x34, 0x56, 0x78 });
     try testing.expectEqual(@as(u32, 0x1234_5678), be.code);
 }
 
@@ -178,7 +178,7 @@ test "range: a zero stream decodes zero bits and finishes" {
     // With Code = 0 below every bound, DecodeBit takes symbol 0 and
     // DecodeDirectBits reads a 0. The probability counter moves toward 2048.
     var bytes: [16]u8 = @splat(0);
-    var rc = try Decoder.init(&bytes);
+    var rc: Decoder = try .init(&bytes);
     var prob: u16 = 0x400;
     try testing.expectEqual(@as(u32, 0), try rc.decodeBit(&prob));
     try testing.expectEqual(@as(u16, 0x400 + ((2048 - 0x400) >> 5)), prob);
@@ -187,7 +187,7 @@ test "range: a zero stream decodes zero bits and finishes" {
     // out-of-bounds read: enough zero bits shrink Range below kTopValue and
     // the Normalize has no byte to read.
     var small: [5]u8 = @splat(0);
-    var short_rc = try Decoder.init(&small);
+    var short_rc: Decoder = try .init(&small);
     var short_prob: u16 = 0x400;
     var failed = false;
     for (0..100) |_| {
@@ -203,9 +203,9 @@ test "range: a nonzero final Code is CorruptInput" {
     // "Range Decoder" — `IsFinishedOK` is `Code == 0`. A stream whose Code
     // lands nonzero at the end is corrupt, and leftover bytes are a
     // compressed-size mismatch.
-    var rc = try Decoder.init(&[_]u8{ 0, 0, 0, 0, 1 });
+    var rc: Decoder = try .init(&[_]u8{ 0, 0, 0, 0, 1 });
     try testing.expectError(error.CorruptInput, rc.finish());
     var bytes: [6]u8 = @splat(0);
-    var extra = try Decoder.init(&bytes);
+    var extra: Decoder = try .init(&bytes);
     try testing.expectError(error.CompressedSizeMismatch, extra.finish());
 }

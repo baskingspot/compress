@@ -568,7 +568,7 @@ test "State walks a table from the stream's end" {
     // 0, 1, 2, 5, 6, 9 and the symbols 0, 0, 0, 0, 0, 1.
     const counts = [_]i16{ 16, 16 };
     const table = buildTable(&counts, 5);
-    var reader = try bits.BackwardReader.init(&.{ 0x15, 0x04 });
+    var reader: bits.BackwardReader = try .init(&.{ 0x15, 0x04 });
     var state: State = .init(&reader, &table);
     const expected_states = [_]u16{ 0, 1, 2, 5, 6, 9 };
     const expected_symbols = [_]u8{ 0, 0, 0, 0, 0, 1 };

@@ -156,7 +156,7 @@ test "xxh32: the specification and frame vectors" {
 
 test "xxh32: matches std.hash.XxHash32 across lengths, seeds, and chunks" {
     var data: [4096]u8 = undefined;
-    var rng = std.Random.DefaultPrng.init(0xC0FFEE);
+    var rng: std.Random.DefaultPrng = .init(0xC0FFEE);
     rng.random().bytes(&data);
 
     const lengths = [_]usize{
@@ -200,7 +200,7 @@ test "xxh32: matches std.hash.XxHash32 across lengths, seeds, and chunks" {
 
 test "xxh32: a stream longer than one stripe matches the one-shot digest" {
     var data: [65536]u8 = undefined;
-    var rng = std.Random.DefaultPrng.init(0xBEEF);
+    var rng: std.Random.DefaultPrng = .init(0xBEEF);
     rng.random().bytes(&data);
     var state: State = .init(0);
     var at: usize = 0;

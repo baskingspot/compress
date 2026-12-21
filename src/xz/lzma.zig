@@ -423,7 +423,7 @@ fn decodeChunk(props: u8, compressed: []const u8, expected: []const u8) !void {
     try state.setProperties(props);
     state.dict_size = 4096;
     state.resetState();
-    var rc = try range.Decoder.init(compressed);
+    var rc: range.Decoder = try .init(compressed);
     var sink: TestSink = .{};
     while (sink.len < expected.len) {
         switch (try state.decodeSymbol(&rc, TestSink, &sink)) {

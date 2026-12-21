@@ -117,7 +117,7 @@ pub fn init(input: *Io.Reader, buffer: *Buffer) Reader {
         .phase = .header,
         .header = undefined,
         .header_buf = undefined,
-        .content_checksum = xxh32.State.init(0),
+        .content_checksum = .init(0),
         .decoded_total = 0,
         .history_len = 0,
         .saw_skippable = false,
@@ -220,7 +220,7 @@ fn readFrameHeader(r: *Reader) Error!void {
                     else => |e| return e,
                 };
                 r.phase = .blocks;
-                r.content_checksum = xxh32.State.init(0);
+                r.content_checksum = .init(0);
                 r.decoded_total = 0;
                 r.history_len = 0;
                 return;

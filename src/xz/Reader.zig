@@ -247,7 +247,7 @@ const RingIo = struct {
     }
 
     pub fn beginBlock(self: *RingIo, kind: check.Kind) void {
-        self.check = check.State.init(kind);
+        self.check = .init(kind);
     }
 
     pub fn checkMatches(self: *const RingIo, stored: []const u8) bool {
@@ -323,7 +323,7 @@ pub fn init(comptime dict_len: usize, input: *Io.Reader, buffer: *Buffer(dict_le
         .serve = serve,
         .serve_end = 0,
         .chunk = buffer.chunk[0..],
-        .check = check.State.init(.none),
+        .check = .init(.none),
     };
     return .{
         .reader = .{
@@ -333,7 +333,7 @@ pub fn init(comptime dict_len: usize, input: *Io.Reader, buffer: *Buffer(dict_le
             .vtable = &vtable,
         },
         .input = input,
-        .engine = Engine.init(io, &buffer.probs, dict_len),
+        .engine = .init(io, &buffer.probs, dict_len),
         .serve = serve,
         .state = .streaming,
         .err = null,

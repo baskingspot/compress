@@ -1276,15 +1276,15 @@ test "readExtra reads fields wider than the reader's 11-bit chunk" {
     // The stream is 0x12 0x34 0x56 0x78 0x01: its last byte's highest set
     // bit is bit 0, so the 32 bits below it are useful, read from bit 31
     // down.
-    var reader = try bits.BackwardReader.init(&.{ 0x12, 0x34, 0x56, 0x78, 0x01 });
+    var reader: bits.BackwardReader = try .init(&.{ 0x12, 0x34, 0x56, 0x78, 0x01 });
     try testing.expectEqual(@as(u32, 0x3c2b1a09), readExtra(&reader, 31));
     try testing.expectEqual(@as(i32, 1), reader.remainingBits());
-    var split = try bits.BackwardReader.init(&.{ 0x12, 0x34, 0x56, 0x78, 0x01 });
+    var split: bits.BackwardReader = try .init(&.{ 0x12, 0x34, 0x56, 0x78, 0x01 });
     try testing.expectEqual(@as(u32, 0x7856), readExtra(&split, 16));
     try testing.expectEqual(@as(u32, 0x3412), readExtra(&split, 16));
     try testing.expect(split.isConsumed());
     // A read of exactly the chunk width stays on the direct path.
-    var direct = try bits.BackwardReader.init(&.{ 0x34, 0x78, 0x01 });
+    var direct: bits.BackwardReader = try .init(&.{ 0x34, 0x78, 0x01 });
     try testing.expectEqual(@as(u32, 0x7834 >> 5), readExtra(&direct, 11));
 }
 

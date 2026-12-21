@@ -272,7 +272,7 @@ fn decodeLzmaVector(props: u8, payload: []const u8, unpacked_len: u32, expected:
     try state.setProperties(props);
     state.dict_size = 4096;
     state.resetState();
-    var rc = try range.Decoder.init(payload);
+    var rc: range.Decoder = try .init(payload);
     var sink: TestSink = .{};
     var unpacked = unpacked_len;
     const status = try decodeLzmaChunk(TestSink, &state, &rc, &sink, &unpacked);
@@ -405,7 +405,7 @@ test "lzma2: the abc probe decodes and a trailing byte is CompressedSizeMismatch
     try state.setProperties(0x5d);
     state.dict_size = 4096;
     state.resetState();
-    var rc = try range.Decoder.init(&with_tail);
+    var rc: range.Decoder = try .init(&with_tail);
     var sink: TestSink = .{};
     var unpacked: u32 = 18;
     try testing.expectError(
@@ -428,7 +428,7 @@ test "lzma2: a pausing sink resumes the LZMA chunk loop" {
     try state.setProperties(0x04);
     state.dict_size = 4096;
     state.resetState();
-    var rc = try range.Decoder.init(&payload);
+    var rc: range.Decoder = try .init(&payload);
     var sink: TestSink = .{ .limit = 400 };
     var unpacked: u32 = 900;
     var pauses: usize = 0;
@@ -468,7 +468,7 @@ test "lzma2: an LZMA-level end marker inside a chunk is CorruptInput" {
     try state.setProperties(0x5d);
     state.dict_size = 4096;
     state.resetState();
-    var rc = try range.Decoder.init(&payload);
+    var rc: range.Decoder = try .init(&payload);
     var sink: TestSink = .{};
     var unpacked: u32 = 457;
     try testing.expectError(

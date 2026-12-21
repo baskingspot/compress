@@ -95,7 +95,7 @@ pub fn initInPlace(w: *Writer, output: *Io.Writer, buffer: *Buffer, options: enc
         .buffer = buffer,
         .options = options,
         .header = .pending,
-        .content_checksum = xxh32.State.init(0),
+        .content_checksum = .init(0),
         .history_len = 0,
     };
 }
@@ -406,7 +406,7 @@ test "Writer: the writableSliceGreedy path round-trips" {
 
 test "Writer: random write machinery sequences stay correct" {
     const gpa = testing.allocator;
-    var rng = std.Random.DefaultPrng.init(99);
+    var rng: std.Random.DefaultPrng = .init(99);
     const rand = rng.random();
     const buffer = try gpa.create(Buffer);
     defer gpa.destroy(buffer);

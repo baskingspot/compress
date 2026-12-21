@@ -594,7 +594,7 @@ test "Writer: a stream crossing the 4-GiB window-base wrap round-trips" {
 
         var rbuf: flate_reader.Buffer = undefined;
         var fixed_in: Io.Reader = .fixed(out.written());
-        var r = flate_reader.init(&fixed_in, &rbuf, null);
+        var r: flate_reader = .init(&fixed_in, &rbuf, null);
         const got = try r.reader.allocRemaining(gpa, .unlimited);
         defer gpa.free(got);
         try testing.expect(got.len > 0);

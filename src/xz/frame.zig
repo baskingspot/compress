@@ -353,7 +353,7 @@ pub fn Decoder(comptime IO: type) type {
                 .compressed_consumed = 0,
                 .compressed_limit = null,
                 .reset_state = .initial,
-                .lzma = lzma.State.init(probs),
+                .lzma = .init(probs),
                 .range = undefined,
                 .chunk_data = &.{},
                 .chunk_pos = 0,

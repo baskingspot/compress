@@ -117,7 +117,7 @@ pub fn initReader(
     buffer: *ReaderBuffer,
     dict: ?[]const u8,
 ) InnerReader {
-    return InnerReader.init(input, buffer, dict);
+    return .init(input, buffer, dict);
 }
 
 /// The stream's preset dictionary, or null when there is none: an empty slice

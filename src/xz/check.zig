@@ -152,7 +152,7 @@ test "check: the Check ID table and sizes" {
         .{ .id = 0x0a, .kind = .sha256, .size = 32 },
     };
     for (rows) |row| {
-        const kind = try Kind.fromId(row.id);
+        const kind: Kind = try .fromId(row.id);
         try testing.expectEqual(row.kind, kind);
         try testing.expectEqual(row.size, kind.size());
     }
@@ -178,13 +178,13 @@ test "check: the empty and hello Check values" {
     st.update("Hello\nWorld!\n");
     try testing.expect(st.matches(&.{}));
 
-    st = State.init(.crc32);
+    st = .init(.crc32);
     try testing.expect(st.matches(&empty_crc32));
     st.update("Hello\nWorld!\n");
     const hello_crc32 = [_]u8{ 0x43, 0xa3, 0xa2, 0x15 };
     try testing.expect(st.matches(&hello_crc32));
 
-    st = State.init(.crc64);
+    st = .init(.crc64);
     try testing.expect(st.matches(&empty_crc64));
     st.update("Hello\nWorld!\n");
     const hello_crc64 = [_]u8{ 0xef, 0x2e, 0x88, 0x11, 0x9d, 0x3f, 0x96, 0xca };
@@ -192,7 +192,7 @@ test "check: the empty and hello Check values" {
     const wrong_crc64 = [_]u8{ 0xee, 0x2e, 0x88, 0x11, 0x9d, 0x3f, 0x96, 0xca };
     try testing.expect(!st.matches(&wrong_crc64));
 
-    st = State.init(.sha256);
+    st = .init(.sha256);
     try testing.expect(st.matches(&empty_sha));
     st.update("Hello\nWorld!\n");
     const hello_sha = [_]u8{

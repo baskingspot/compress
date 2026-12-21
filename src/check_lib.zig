@@ -82,7 +82,7 @@ export fn checkZstd() void {
     var writer_buffer: zstd.Writer.DefaultBuffer = undefined;
     var reader_buffer: zstd.Reader.DefaultBuffer = undefined;
 
-    const dictionary = zstd.Dictionary.initRaw(&source);
+    const dictionary: zstd.Dictionary = .initRaw(&source);
     _ = zstd.Dictionary.parse(&source) catch dictionary;
     _ = zstd.encode.maxCompressedLength(source.len);
     _ = zstd.encode.compress(&source, &target, .{ .dict = &dictionary }) catch 0;

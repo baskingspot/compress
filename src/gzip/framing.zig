@@ -116,7 +116,7 @@ pub fn initReader(
     buffer: *ReaderBuffer,
     dict: ?[]const u8,
 ) InnerReader {
-    return InnerReader.init(input, buffer, dict);
+    return .init(input, buffer, dict);
 }
 
 /// Start `inner`, in place, wrapping `output` with `buffer` as the inner

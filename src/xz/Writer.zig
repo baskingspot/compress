@@ -104,7 +104,7 @@ pub fn init(
         .staging = staging,
         .dict_len = dict_len,
         .hist_len = 0,
-        .stream = stream_encode.StreamWriter.init(
+        .stream = .init(
             dict_len,
             output,
             buffer,

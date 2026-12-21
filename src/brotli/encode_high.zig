@@ -136,17 +136,17 @@ pub const HighState = struct {
             .ring => null,
         };
         const spec = params.chooseHasher(quality, lgwin, size_hint);
-        self.hasher = try Hasher.init(allocator, spec, quality, lgwin, one_shot_input);
+        self.hasher = try .init(allocator, spec, quality, lgwin, one_shot_input);
         has_hasher = true;
         self.commands_buf = try allocator.alloc(match.Command, max_commands);
         has_commands = true;
         self.commands = .init(self.commands_buf);
-        self.split_buffers = try blocks.Buffers.init(allocator, max_metablock, max_commands);
+        self.split_buffers = try .init(allocator, max_metablock, max_commands);
         has_buffers = true;
-        self.store_scratch = try bitstream.StoreScratch.init(allocator);
+        self.store_scratch = try .init(allocator);
         has_scratch = true;
         if (quality >= 10) {
-            self.hq_scratch = try bitstream.HqStoreScratch.init(allocator);
+            self.hq_scratch = try .init(allocator);
             has_hq = true;
         }
         switch (mode) {
@@ -757,7 +757,7 @@ const testing = std.testing;
 
 test "the q4 state allocates and frees a flat run" {
     var target: [4096]u8 = @splat(0);
-    var state = try HighState.init(
+    var state: HighState = try .init(
         testing.allocator,
         4,
         16,

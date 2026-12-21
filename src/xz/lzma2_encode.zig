@@ -73,7 +73,7 @@ pub const StreamState = struct {
 
     pub fn init(probs: *lzma.Probs, dict_size: u32) StreamState {
         var state: StreamState = .{
-            .model = lzma_encode.State.init(probs),
+            .model = .init(probs),
             .dict_reset_done = false,
             .props_sent = false,
             .need_state_reset = true,

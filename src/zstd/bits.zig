@@ -691,7 +691,7 @@ test "BackwardWriter and BackwardReader are inverses, field for field" {
         const stream = target[0..writer.bytesWritten()];
         // The last byte carries the end marker, so it is never zero.
         try testing.expect(stream[stream.len - 1] != 0);
-        var reader = try BackwardReader.init(stream);
+        var reader: BackwardReader = try .init(stream);
         // The reader meets the fields in the reverse of the write order.
         for (fields[0..count], 0..) |_, index| {
             const last = fields[count - 1 - index];
@@ -775,7 +775,7 @@ test "BackwardReader skips the padding and the final 1 bit, then reads MSB first
     // RFC 8878 §4.2.2 — the hand-built stream `01 0D` (`golden.pair_stream`):
     // the last byte 0x0d has its final 1 bit at bit 3, and the useful bits run
     // down from bit 2.
-    var reader = try BackwardReader.init(&.{ 0x01, 0x0d });
+    var reader: BackwardReader = try .init(&.{ 0x01, 0x0d });
     try testing.expectEqual(@as(i32, 11), reader.remainingBits());
     // 1 | 01 | 0000 | 0001 — the Table 25 codes for 0, 1, 4, 5 read in
     // forward order (the stream is written in reverse).
@@ -789,11 +789,11 @@ test "BackwardReader skips the padding and the final 1 bit, then reads MSB first
 test "BackwardReader: a peek does not consume, a skip does" {
     // RFC 8878 §4.1 — the Huffman decode peeks a full code width and then
     // discards only the code's own bits.
-    var reader = try BackwardReader.init(&.{0b0000_0001});
+    var reader: BackwardReader = try .init(&.{0b0000_0001});
     // One byte: the final 1 bit is bit 0, so nothing below it is useful.
     try testing.expectEqual(@as(i32, 0), reader.remainingBits());
     try testing.expect(reader.isConsumed());
-    var wide = try BackwardReader.init(&.{ 0b0000_0010, 0b0000_0011 });
+    var wide: BackwardReader = try .init(&.{ 0b0000_0010, 0b0000_0011 });
     // 0x03's highest set bit is bit 1, so two useful bits are below it, then
     // all eight bits of 0x02: 10 | 00000010.
     try testing.expectEqual(@as(u16, 0b1000_0001), wide.peekBits(8));
@@ -814,7 +814,7 @@ test "BackwardReader: reads past the stream's start are zero and overrun" {
     // RFC 8878 §4.2.1.2 — "if updating state after decoding a symbol would
     // require more bits than remain in the stream, it is assumed that extra
     // bits are zero".
-    var reader = try BackwardReader.init(&.{0b0000_0001});
+    var reader: BackwardReader = try .init(&.{0b0000_0001});
     try testing.expectEqual(@as(u16, 0), reader.remainingBits());
     try testing.expectEqual(@as(u16, 0b000), reader.readBits(3));
     try testing.expectEqual(@as(i32, -3), reader.remainingBits());
@@ -837,8 +837,8 @@ test "BackwardFastReader: the lean reader agrees with BackwardReader bit for bit
         rng.random().bytes(source[0..len]);
         // A nonzero last byte: the start bit both readers anchor on.
         source[len - 1] |= @as(u8, 1) << rng.random().int(u3);
-        var slow = try BackwardReader.init(source[0..len]);
-        var fast = try BackwardFastReader.init(source[0..len]);
+        var slow: BackwardReader = try .init(source[0..len]);
+        var fast: BackwardFastReader = try .init(source[0..len]);
         try testing.expectEqual(slow.remainingBits(), fast.remainingBits());
         // Reads run well past the start: the overrun side is the contract's
         // interesting half.
@@ -864,8 +864,8 @@ test "BackwardFastReader: the batch cadence matches the careful path" {
         const len = rng.random().uintLessThan(usize, source.len) + 1;
         rng.random().bytes(source[0..len]);
         source[len - 1] |= @as(u8, 1) << rng.random().int(u3);
-        var batched = try BackwardFastReader.init(source[0..len]);
-        var careful = try BackwardFastReader.init(source[0..len]);
+        var batched: BackwardFastReader = try .init(source[0..len]);
+        var careful: BackwardFastReader = try .init(source[0..len]);
         while (batched.remainingBits() >= BackwardFastReader.batch_bits) {
             batched.reload();
             for (0..5) |_| {

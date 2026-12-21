@@ -774,7 +774,7 @@ test "encode frame: maxCompressedLength is the documented bound" {
     const gpa = testing.allocator;
     const source = try gpa.alloc(u8, 65536);
     defer gpa.free(source);
-    var rng = DefaultPrng.init(0xBEEF);
+    var rng: DefaultPrng = .init(0xBEEF);
     rng.random().bytes(source);
     const bound = maxCompressedLength(source.len);
     const out = try gpa.alloc(u8, bound);
