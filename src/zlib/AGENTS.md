@@ -155,9 +155,10 @@ rule (DQ4/DQ5).
 
 ## Performance notes
 
-- The Adler-32 kernel (`adler32.zig`) folds RFC 1950 §8.2's 5552-byte
-  deferred-modulo blocks with `@Vector` accumulators; std's scalar `Adler32` is
-  the test reference. It sits behind `adler32(adler, bytes)`, libdeflate's
+- The Adler-32 kernel (`adler32.zig`) folds 32-byte chunks into u16 lanes and
+  reduces every 704 bytes (well inside §8.2's 5552-byte deferred-modulo
+  bound); std's scalar `Adler32` is the test reference. Measured in
+  `docs/slop/results/zlib-adler-wide-20261228.md`. It sits behind `adler32(adler, bytes)`, libdeflate's
   signature, so a faster kernel swaps in without touching the container
   (`containers-notes.md §3.3`). It lives here, not in
   `src/internal/checksum.zig`: Adler-32 has one user, and a shared file waits

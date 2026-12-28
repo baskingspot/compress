@@ -8,8 +8,8 @@
 //!
 //! The algorithm is `§8.2`: two sums mod 65521, s1 the sum of all bytes
 //! (starting at 1) and s2 the sum of all s1 values, stored as
-//! `s2*65536 + s1`. The kernel keeps `§8.2`'s deferred modulo (at most 5552
-//! bytes between reductions) and folds each block with `@Vector`
+//! `s2*65536 + s1`. The kernel reduces every 704-byte flush (inside §8.2's
+//! 5552-byte deferred-modulo bound) and folds each flush with `@Vector`
 //! accumulators instead of a per-byte loop; the comments in `adler32` give
 //! the arithmetic. `std.hash.Adler32` is the reference the tests check it
 //! against.
@@ -31,21 +31,26 @@ const readInt = common.readInt;
 /// §8.2's prime modulus.
 const base: u32 = 65521;
 
-/// §8.2's deferred-modulo block bound ("delayed for 5552 bytes"): the
-/// largest block whose sums provably stay under 2^32 — s2 tops out at
-/// (len+1)·(base-1) + 255·len·(len+1)/2, which is under 2^32 exactly at
-/// 5552. Sixteen divides 5552, so every full block vectorizes without a tail.
-const nmax: usize = 5552;
-
-/// The chunk width: one 16-byte vector per step.
-const chunk_len = 16;
+/// The chunk width: one 32-byte vector per step.
+const chunk_len = 32;
 const Chunk = @Vector(chunk_len, u8);
 
-/// The vector kernel's accumulator type: one u32 element per input byte, the
-/// width the NMAX bound's arithmetic demands (see `nmax`).
+/// Each u16 lane accumulates one byte column across at most this many
+/// chunks. All-0xff bytes top `sum_lanes` at 255·22 = 5610 and
+/// `prefix_lanes` at 255·22·23/2 = 64,515, both under 65,535.
+const flush_chunks: usize = 22;
+
+/// One flush is at most 704 bytes: the per-chunk loop is two widening adds
+/// per 32 bytes, and the u32 widening, weighted sum, and modulo run here.
+const nmax: usize = chunk_len * flush_chunks;
+
+/// One u16 element per byte column, for the per-chunk sums.
+const Lane16 = @Vector(chunk_len, u16);
+
+/// One u32 element per byte column, for the widened flush arithmetic.
 const Lane = @Vector(chunk_len, u32);
 
-/// The indices 0..15: each position's weight offset within a chunk.
+/// The indices 0..31: each position's weight offset within a chunk.
 const lane_index: Lane = std.simd.iota(u32, chunk_len);
 
 /// Fold `bytes` into the running value `adler` and return the new value.
@@ -58,55 +63,44 @@ pub fn adler32(adler: u32, bytes: []const u8) u32 {
 
     var rest = bytes;
     while (rest.len >= chunk_len) {
-        // One deferred-modulo block of `len` bytes. Its sums are
+        // One flush of `len` bytes. Its sums are
         //
         //   s1 += Σ b_i
         //   s2 += len·s1_old + Σ (len-i)·b_i
         //
-        // The chunk-aligned prefix of `vec_len` = 16·K bytes folds through
-        // two vector accumulators. Byte j of chunk k has weight
-        // 16·(K-k) - j, so with `sum_lanes` the per-lane byte sums and
-        // `prefix_lanes` the per-lane sums of `sum_lanes` after each chunk
-        // (which count chunk k's bytes K-k times), the weighted sum is
-        // 16·Σ prefix_lanes - Σ j·sum_lanes[j]: two adds per chunk and no
-        // multiply until the end of the block. A sub-chunk tail (only
-        // possible in the input's last block) finishes with the per-byte
-        // recurrence from the exact state the prefix lands.
-        const len = @min(rest.len, nmax);
+        // Byte j of chunk k has weight 32·(K-k) - j, so with `sum_lanes`
+        // the per-lane byte sums and `prefix_lanes` the per-lane sums of
+        // `sum_lanes` after each chunk (which count chunk k's bytes K-k
+        // times), the weighted sum is 32·Σ prefix_lanes - Σ j·sum_lanes[j].
+        // Two u16 adds per chunk; the widening and multiply wait for the
+        // flush.
+        const chunks: usize = @min(rest.len / chunk_len, flush_chunks);
+        const len = chunks * chunk_len;
         const block = rest[0..len];
         defer rest = rest[len..];
 
-        const vec_len = block.len - block.len % chunk_len;
-        var sum_lanes: Lane = @splat(0);
-        var prefix_lanes: Lane = @splat(0);
+        var sum_lanes: Lane16 = @splat(0);
+        var prefix_lanes: Lane16 = @splat(0);
         var at: usize = 0;
-        while (at < vec_len) : (at += chunk_len) {
+        while (at < len) : (at += chunk_len) {
             const chunk: Chunk = block[at..][0..chunk_len].*;
-            sum_lanes +%= chunk;
+            sum_lanes +%= @as(Lane16, chunk);
             prefix_lanes +%= sum_lanes;
         }
-        // The NMAX bound: every accumulator element and every sum below
-        // stays under 2^32 (see nmax), so the wrapping ops never wrap;
-        // the weighted sum is under 2^32, so the difference is exact.
-        const block_s1 = @reduce(.Add, sum_lanes);
-        const block_s2 = @reduce(.Add, prefix_lanes) *% chunk_len -%
-            @reduce(.Add, sum_lanes *% lane_index);
-        s2 +%= block_s2 +% @as(u32, @intCast(vec_len)) *% s1;
+        const sum32: Lane = sum_lanes;
+        const prefix32: Lane = prefix_lanes;
+        const block_s1 = @reduce(.Add, sum32);
+        const block_s2 = @reduce(.Add, prefix32) *% chunk_len -%
+            @reduce(.Add, sum32 *% lane_index);
+        s2 +%= block_s2 +% @as(u32, @intCast(len)) *% s1;
         s1 +%= block_s1;
-        // The sub-chunk tail (only possible in the input's last block,
-        // since 16 | nmax): the plain recurrence continues from the folded
-        // state, byte order preserved.
-        while (at < block.len) : (at += 1) {
-            s1 +%= block[at];
-            s2 +%= s1;
-        }
         s1 %= base;
         s2 %= base;
     }
     // The under-a-chunk remainder: the RFC's per-byte form, with both mods
-    // deferred to the end. Under 16 bytes cannot overflow the u32 sums: 15
-    // bytes of 0xff give s2 = 15·s1 + 255·120 ≈ 15·65735 + 30600, far under
-    // 2^32, so one mod each suffices.
+    // deferred to the end. Under 32 bytes cannot overflow the u32 sums:
+    // 31 bytes of 0xff give s2 under 2.5 million, far under 2^32, so one
+    // mod each suffices.
     for (rest) |byte| {
         s1 +%= byte;
         s2 +%= s1;
@@ -133,6 +127,13 @@ pub const Checksum = struct {
     /// `update` moves it.
     pub fn fold(self: *Checksum, bytes: []const u8) void {
         self.adler = adler32(self.adler, bytes);
+    }
+
+    /// Copy `source` into `target`, folding the bytes into the digest: the
+    /// one-shot decoder's route.
+    pub fn foldCopy(self: *Checksum, target: []u8, source: []const u8) void {
+        fastmem.copy(u8, target[0..source.len], source);
+        self.fold(source);
     }
 
     /// Fold one contiguous payload run: the hook's `update_fn`, called with
@@ -181,10 +182,9 @@ test "adler32: the standard check values" {
 }
 
 test "adler32: the vector kernel agrees with std over a length sweep" {
-    // Every vector-chunk trip count and every tail length, across the
-    // deferred-modulo boundary (§8.2): deterministic bytes, lengths 0 through
-    // nmax + one chunk + one byte. The worst-wrap case rides along: all-0xff
-    // bytes at the same lengths.
+    // Every flush trip count and every tail length: deterministic bytes,
+    // lengths 0 through nmax + one chunk + one byte. The worst-wrap case
+    // rides along: all-0xff bytes at the same lengths.
     var bytes: [nmax + chunk_len + 1]u8 = undefined;
     var rng: std.Random.DefaultPrng = .init(0x5EED);
     rng.random().bytes(&bytes);
@@ -214,7 +214,7 @@ test "adler32: the wrapper is a continuation of the kernel" {
 test "adler32: incremental runs equal one pass" {
     // The streaming layers fold runs as bytes cross the codec boundary: the
     // digest must be independent of where the runs are cut, including across
-    // the 5552-byte deferred-modulo boundary (§8.2).
+    // the flush boundary.
     const bytes = repeat.repeatString("the quick brown fox jumps over the lazy dog. ", 300);
     try testing.expect(bytes.len > nmax);
     const whole = Adler32.hash(bytes);
