@@ -260,6 +260,10 @@ containers.
 
 ## Performance notes
 
+- `Window.matchLength` compares 32 bytes per step with an AVX2 equality mask
+  on x86_64 where AVX2 is enabled; aarch64 measured its eight-byte scalar
+  loop faster (7 ns against 10 ns on a 258-byte match) and keeps it. Level 6's
+  bytes stay pinned to klauspost.
 - `bench.zig` has one-shot rows only. Do not add a streaming row: one was tried
   and the one-shot rows moved about 3x (attributed to code layout, not
   profiled), so it was reverted. Time the streaming path with the example pump,

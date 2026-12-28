@@ -37,6 +37,7 @@ const Io = std.Io;
 const math = std.math;
 const DefaultPrng = std.Random.DefaultPrng;
 const testing = std.testing;
+const builtin = @import("builtin");
 
 const fastmem = @import("fastmem");
 
@@ -63,6 +64,11 @@ pub const history_len = decode.history_len;
 /// length and distance tables.
 pub const max_match_len = decode.max_match_len;
 pub const lazy = @import("lazy.zig");
+
+/// x86 AVX2 compares 32 bytes per step (zlib-ng's compare256 shape).
+/// aarch64 measured the scalar eight-byte loop faster; keep it there.
+const has_avx2 = builtin.cpu.arch == .x86_64 and
+    builtin.cpu.features.isEnabled(@backingInt(std.Target.x86.Feature.avx2));
 
 /// The encoder's block size: 65535, the stored-block LEN cap (`§3.2.4`), so any
 /// block can fall back to stored. `compress` splits input at it; the streaming
@@ -185,19 +191,44 @@ pub fn Window(comptime preset: bool) type {
             return load64(self.source, if (preset) pos - self.dict.len else pos);
         }
 
+        /// The 32 bytes at window position `pos` for the AVX2 compare. The
+        /// caller's limit keeps `pos + 32` in the window, so only a
+        /// dictionary position can straddle the two regions.
+        inline fn loadVec32At(self: Self, pos: usize) @Vector(32, u8) {
+            if (preset and pos < self.dict.len) {
+                if (pos + 32 <= self.dict.len) return self.dict[pos..][0..32].*;
+                var bytes: [32]u8 = undefined;
+                for (&bytes, 0..) |*byte_at, i| byte_at.* = self.byte(pos + i);
+                return @bitCast(bytes);
+            }
+            const index = if (preset) pos - self.dict.len else pos;
+            return self.source[index..][0..32].*;
+        }
+
         /// The number of bytes `a..` and `b..` match, up to `limit` — all
         /// window positions. `b` is always in `source` (the scan runs there);
         /// `a` can start in the dictionary and cross into the source, where
         /// the dictionary's continuation is the source's start (the
-        /// dictionary is conceptually in front of the output). Compares 8
-        /// bytes at a time and uses `@ctz` on the first differing u64 to find
-        /// the exact mismatch byte. The caller guarantees `a < b` and that
-        /// `b < limit <= dict.len + source.len` (the 8-byte loop bounds `b`,
-        /// and `a` trails it).
+        /// dictionary is conceptually in front of the output). On AVX2 it
+        /// compares 32 bytes per step; elsewhere 8 bytes per step, each with
+        /// `@ctz` on the first differing word to find the exact mismatch
+        /// byte. The caller guarantees `a < b` and that
+        /// `b < limit <= dict.len + source.len` (the loops bound `b`, and
+        /// `a` trails it).
         pub fn matchLength(self: Self, a: usize, b: usize, limit: usize) usize {
             assert(a < b);
             var p = a;
             var q = b;
+            if (comptime has_avx2) {
+                while (q + 32 <= limit) {
+                    const eq: @Vector(32, bool) =
+                        self.loadVec32At(p) == self.loadVec32At(q);
+                    const mask: u32 = @bitCast(eq);
+                    if (mask != 0xffff_ffff) return p - a + @ctz(~mask);
+                    p += 32;
+                    q += 32;
+                }
+            }
             while (q + 8 <= limit) {
                 const diff = self.load64At(p) ^
                     load64(self.source, if (preset) q - self.dict.len else q);
