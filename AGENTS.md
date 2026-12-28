@@ -305,7 +305,7 @@ onto a nearly-full disk):
   A stray `@memcpy` in a diff is a review blocker.
 - testingx (lazy): the test runner and bench harness for the test and bench
   steps only, never imported by codecs. In `build.zig`, lazy deps must go
-  through `b.lazyImport` / `b.lazyDependency`, never `b.dependency`.
+  through `b.lazyImport` / `b.dependencyLazy`, never `b.dependency`.
 
 ## Tiger style
 
