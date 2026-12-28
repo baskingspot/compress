@@ -429,6 +429,23 @@ test "encode: empty and short inputs are final literals" {
     }
 }
 
+test "encode hc: tiny inputs are final literals at levels 2-12" {
+    // docs/specs/lz4-block-format.md, End of block conditions §2 and §3: with
+    // fewer than 12 bytes no match can start, so every strategy emits one
+    // literal token.
+    inline for (.{ 0, 1, 4, 5, 12 }) |len| {
+        const input = repeat.repeatString("a", len);
+        var target: [maxCompressedBlockLength(12)]u8 = undefined;
+        for (2..13) |lv| {
+            const level: Level = Level.fromInt(@intCast(lv)).?;
+            const written = try compressBlockLevel(input, &target, level);
+            try testing.expectEqual(@as(usize, 1 + len), written);
+            try testing.expectEqual(@as(u8, @intCast(len << 4)), target[0]);
+            try testing.expectEqualSlices(u8, input, target[1..written]);
+        }
+    }
+}
+
 test "encode: repetitive and incompressible inputs round-trip" {
     try roundTrip(repeat.repeatString("the quick brown fox", 1000));
     var random: [64 * 1024]u8 = undefined;

@@ -143,6 +143,10 @@ All notable changes to compress are recorded here. The format follows
 
 ### Changed
 
+- `lz4.encode` levels 10-12 no longer clear their encoder tables for inputs
+  too short to start a match (up to 12 bytes with no history). Output bytes
+  are unchanged; tiny blocks and one-shot frames are much faster at these
+  levels.
 - `lz4.encode.maxCompressedLength` now returns the one-shot frame bound; the
   raw-block bound moved to `lz4.encode.maxCompressedBlockLength`.
 - `zstd.Writer.DefaultBuffer` is now `Buffer(.@"1", 19)` at about 1.5 MiB (was

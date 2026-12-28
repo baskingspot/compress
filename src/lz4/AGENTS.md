@@ -192,9 +192,11 @@ headings cited by name; the frame spec has no numbered sections).
 
 ## Performance notes
 
-- The local bench uses 64-KiB inputs, the journal-record size in the issue.
-  Local numbers are not claims. A public comparison needs the EC2 harness and
-  a results file under `docs/slop/results/`.
+- The local bench uses 64-KiB inputs, the journal-record size in the issue,
+  plus 8-byte rows across every level for the raw-block and one-shot-frame
+  paths. The 8-byte rows pin the early exit for inputs below the match
+  minimum. Local numbers are not claims. A public comparison needs the EC2
+  harness and a results file under `docs/slop/results/`.
 - The occupancy bitmap avoids a 128-KiB table clear per call. On the other
   side of that trade, the table is larger than the reference C's small-block
   table. Measure before changing either size.

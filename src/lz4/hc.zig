@@ -991,6 +991,16 @@ pub fn compressOptimal(
     var anchor: usize = ip;
     var op: usize = 0;
 
+    // The main loop needs mflimit_margin source bytes before a match can
+    // start. With no history a 12-byte block has no earlier position to match
+    // either. Skip the state clears: they dominate a literal-only block.
+    const source_len = view.sourceLen();
+    const cannot_match = source_len < mflimit_margin or
+        (source_len < min_length and view.historyLen() == 0);
+    if (cannot_match) {
+        return emitLastLiteralsHc(View, view, target, op, anchor, total);
+    }
+
     fastmem.set(u32, &state.hash_table, 0);
     state.next_to_update = prefix_idx;
     // The DP array is written before it is read; clearing keeps unwritten
@@ -1000,26 +1010,24 @@ pub fn compressOptimal(
     var sufficient_len = sufficient_len_in;
     if (sufficient_len >= opt_num) sufficient_len = opt_num - 1;
 
-    if (total >= mflimit_margin) {
-        const mflimit = total - mflimit_margin;
-        const matchlimit = total - lastliterals;
-        while (ip <= mflimit) {
-            op = try optimalStep(
-                View,
-                view,
-                state,
-                target,
-                &ip,
-                &anchor,
-                op,
-                mflimit,
-                matchlimit,
-                nb_searches,
-                sufficient_len,
-                full_update,
-                limited,
-            );
-        }
+    const mflimit = total - mflimit_margin;
+    const matchlimit = total - lastliterals;
+    while (ip <= mflimit) {
+        op = try optimalStep(
+            View,
+            view,
+            state,
+            target,
+            &ip,
+            &anchor,
+            op,
+            mflimit,
+            matchlimit,
+            nb_searches,
+            sufficient_len,
+            full_update,
+            limited,
+        );
     }
     return emitLastLiteralsHc(View, view, target, op, anchor, total);
 }

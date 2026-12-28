@@ -17,9 +17,14 @@ const testingx = @import("testingx");
 
 pub fn benchmarkMain(b: *testingx.B) !void {
     try b.add("Compress", benchmarkCompress);
+    try b.add("CompressTiny", benchmarkCompressTiny);
     try b.add("Decompress", benchmarkDecompress);
     try b.add("Ratio", benchmarkRatio);
 }
+
+/// Shorter than the block format's 12-byte match margin, so no match can
+/// start and every level emits one literal token.
+const tiny_input = "basking!";
 
 const Shape = enum {
     text,
@@ -102,6 +107,44 @@ pub fn benchmarkCompress(b: *testingx.B) !void {
                 bb.setBytes(@intCast(input.len));
             }
         }.run);
+    }
+}
+
+/// One-shot compression of `tiny_input` at every level, for the raw block and
+/// the one-shot frame. The rows keep the encoder's setup cost visible: the
+/// optimal levels must not clear their hash table and DP array for an input
+/// too short to match.
+pub fn benchmarkCompressTiny(b: *testingx.B) !void {
+    inline for (std.enums.values(lz4.encode.Level)) |level| {
+        _ = try b.run(
+            std.fmt.comptimePrint("8B/block-level{s}", .{@tagName(level)}),
+            struct {
+                fn run(bb: *testingx.B) !void {
+                    const bound = comptime lz4.encode.maxCompressedBlockLength(tiny_input.len);
+                    var target: [bound]u8 = undefined;
+                    while (try bb.loop()) {
+                        const n = try lz4.encode.compressBlockLevel(tiny_input, &target, level);
+                        bb.keepAlive(n);
+                    }
+                }
+            }.run,
+        );
+    }
+    inline for (std.enums.values(lz4.encode.Level)) |level| {
+        _ = try b.run(
+            std.fmt.comptimePrint("8B/frame-level{s}", .{@tagName(level)}),
+            struct {
+                fn run(bb: *testingx.B) !void {
+                    const bound = comptime lz4.encode.maxCompressedLength(tiny_input.len);
+                    var target: [bound]u8 = undefined;
+                    const options: lz4.encode.Options = .{ .level = level };
+                    while (try bb.loop()) {
+                        const n = try lz4.encode.compress(tiny_input, &target, options);
+                        bb.keepAlive(n);
+                    }
+                }
+            }.run,
+        );
     }
 }
 
