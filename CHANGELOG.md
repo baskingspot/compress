@@ -145,9 +145,16 @@ All notable changes to compress are recorded here. The format follows
 
 ### Changed
 
-- The CRC-32 kernel behind `gzip` and `xz` now uses the aarch64 CRC-32
-  instructions when the target has the `crc` feature, speeding gzip checks
-  and decode on those hosts; other targets keep the slice-by-16 tables.
+- The CRC-32 kernel behind `gzip` and `xz` uses the aarch64 CRC-32
+  instructions or x86 PCLMULQDQ folding when the target has them, keeping
+  the slice-by-16 tables elsewhere. The one-shot container decoder copies and
+  folds in one pass; gzip decode is 5-11% faster on aarch64 beyond the
+  hardware checksum.
+- The Adler-32 kernel folds 32-byte u16 lanes and reduces every 704 bytes in
+  place of the 16-byte u32 lanes; compressible zlib streams are 15-30% faster
+  on the encode and decode paths on aarch64.
+- flate levels 6, 7, and 9 compare matches 32 bytes at a step on x86 AVX2;
+  aarch64 keeps the faster eight-byte loop.
 - `lz4.encode.maxCompressedLength` now returns the one-shot frame bound; the
   raw-block bound moved to `lz4.encode.maxCompressedBlockLength`.
 - `zstd.Writer.DefaultBuffer` is now `Buffer(.@"1", 19)` at about 1.5 MiB (was
