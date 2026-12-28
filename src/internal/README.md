@@ -15,7 +15,9 @@ Code moves here when a second codec needs it, not before.
   and the check that a decode did not write past its decoded length.
 - `crc32.zig`: the CRC-32 kernel (ISO 3309, reflected `0xEDB88320`) that gzip
   and xz share for their checksums and metadata CRCs: the aarch64 CRC32
-  instructions where the target has `crc`, slice-by-16 tables elsewhere.
+  instructions where the target has `crc`, x86 PCLMULQDQ where it has
+  `pclmul`, slice-by-16 tables elsewhere; `foldCopyRaw` copies and folds in
+  one pass.
 - `match.zig`: the overlapping LZ77 match copy (`copyMatch`) that snappy and
   LZ4 decode share, with the SIMD pattern path for offsets of 16 or less.
 - `reader.zig`: the `Io.Reader` lifecycle (`State`, `guard`, `fail`) and the

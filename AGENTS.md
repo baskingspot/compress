@@ -153,8 +153,8 @@ it before you change a kernel or make a performance claim.
   type, `constant.copyInto` (a copy whose source is a comptime constant;
   `constant.zig` explains why fastmem refuses one), `match.copyMatch`
   (the shared overlapping-match SIMD kernel), and `crc32.zig` (the CRC-32
-  kernel shared by gzip and xz: aarch64 hardware CRC32 or slice-by-16
-  tables). Imports only
+  kernel shared by gzip and xz: aarch64 hardware CRC32, x86 PCLMULQDQ, or
+  slice-by-16 tables; `foldCopyRaw` fuses copy and fold). Imports only
   `std` and `fastmem`; reached by relative import
   (`@import("../internal/root.zig")`), never a build module, and never
   re-exported by the barrel; a codec that uses it lifts with it in tow,

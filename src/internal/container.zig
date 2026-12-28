@@ -477,6 +477,49 @@ pub fn EncodeHooks(comptime F: type) type {
 pub fn DecodeHooks(comptime F: type, comptime Host: type) type {
     const hooks = ReaderHooks(F, Host);
 
+    // The one-shot output writer: copies each drained run into `target` and
+    // folds it into the container checksum in the same pass. Its buffer is
+    // empty, so every `streamRemaining` slice goes straight to `drain`.
+    const FusedWriter = struct {
+        const Self = @This();
+
+        writer: Io.Writer,
+        checksum: *F.Checksum,
+        target: []u8,
+        offset: usize = 0,
+
+        fn init(checksum: *F.Checksum, target: []u8, no_buffer: []u8) Self {
+            return .{
+                .writer = .{ .vtable = &.{ .drain = drain }, .buffer = no_buffer },
+                .checksum = checksum,
+                .target = target,
+            };
+        }
+
+        fn drain(w: *Io.Writer, data: []const []const u8, splat: usize) Io.Writer.Error!usize {
+            const self: *Self = @alignCast(@fieldParentPtr("writer", w));
+            var written: usize = 0;
+            for (data[0 .. data.len - 1]) |bytes| {
+                try self.write(bytes);
+                written += bytes.len;
+            }
+            const pattern = data[data.len - 1];
+            var i: usize = 0;
+            while (i < splat) : (i += 1) {
+                try self.write(pattern);
+                written += pattern.len;
+            }
+            return written;
+        }
+
+        fn write(self: *Self, bytes: []const u8) Io.Writer.Error!void {
+            const room = self.target.len - self.offset;
+            if (bytes.len > room) return error.WriteFailed;
+            self.checksum.foldCopy(self.target[self.offset..][0..bytes.len], bytes);
+            self.offset += bytes.len;
+        }
+    };
+
     return struct {
         /// Decodes one complete container from `source` into `target` and
         /// returns the decoded length. `target` is a cap, not an exact size.
@@ -494,19 +537,26 @@ pub fn DecodeHooks(comptime F: type, comptime Host: type) type {
             dict: ?[]const u8,
         ) F.DecompressError!usize {
             var input: Io.Reader = .fixed(source);
-            var output: Io.Writer = .fixed(target);
             var buffer: F.ReaderBuffer = undefined;
             var reader: Host = hooks.init(&input, &buffer, dict);
-            _ = reader.reader.streamRemaining(&output) catch |err| switch (err) {
-                // The output cap: `Io.Writer.fixed` reports `WriteFailed`
-                // before writing past `target`, and the one-shot's name for
-                // that is `BufferTooSmall`.
+            // Parse the header before the first fill so `fill` does not arm
+            // the inner checksum hook; the writer below folds the checksum as
+            // it copies from the window to `target`.
+            F.readHeader(&reader.header, &input, dict) catch |err| switch (err) {
+                // A fixed input slice cannot report a read failure.
+                error.ReadFailed => unreachable,
+                else => return @as(F.DecompressError, @errorCast(err)),
+            };
+            var no_buffer: [0]u8 = .{};
+            var fused: FusedWriter = .init(&reader.checksum, target, &no_buffer);
+            _ = reader.reader.streamRemaining(&fused.writer) catch |err| switch (err) {
+                // The output cap: the writer reports `WriteFailed` before
+                // writing past `target`, and the one-shot's name for that is
+                // `BufferTooSmall`.
                 error.WriteFailed => return error.BufferTooSmall,
-                // The detail recorded beside the interface's coarse
-                // `ReadFailed`.
                 error.ReadFailed => return detail(&reader),
             };
-            return output.end;
+            return fused.offset;
         }
 
         /// The detail recorded in `err` for a streaming failure. Three entries

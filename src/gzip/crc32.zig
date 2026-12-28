@@ -44,6 +44,13 @@ pub const Checksum = struct {
         self.len +%= @as(u32, @truncate(bytes.len));
     }
 
+    /// Copy `source` into `target` and fold it in the same pass: the one-shot
+    /// decoder's route, so the window copy and checksum share one read.
+    pub fn foldCopy(self: *Checksum, target: []u8, source: []const u8) void {
+        self.raw = kernel.foldCopyRaw(self.raw, target, source);
+        self.len +%= @as(u32, @truncate(source.len));
+    }
+
     /// Fold one contiguous payload run: the hook's `update_fn`, called with
     /// non-empty runs in stream order (`src/flate/Checksum.zig`).
     fn update(context: *anyopaque, bytes: []const u8) void {

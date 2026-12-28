@@ -44,5 +44,6 @@ Compress rows gain where the CRC-32 was a large share of the work (the
 compressible shapes); random and mixed compress are dominated by deflate
 work. The fleet's gzip decode gap to zlib-ng (`m3-fleet-20261010.md`) had
 the same cause: zlib-ng uses the ARMv8 CRC32 instructions on these hosts.
-x86 remains on the table kernel: `x86`'s SSE4.2 crc32 is Castagnoli, so a
-hardware path there needs PCLMULQDQ folding.
+x86's SSE4.2 crc32 instruction is Castagnoli, so the x86 hardware path uses
+PCLMULQDQ folding instead; the x86 PCLMUL fold and the fused copy follow in
+`gzip-crc-copy-20261228.md`.

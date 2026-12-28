@@ -158,9 +158,12 @@ a plain unit test, so `just test` gates them; the fuzz targets need `just fuzz`.
   (`containers-notes.md §3.3`), so a faster kernel swaps in without touching
   the container. On aarch64 with the `crc` feature it uses the CRC32
   instructions (one `crc32x` per eight-byte word, then the sized tail),
-  measured in `docs/slop/results/gzip-crc-hw-20261228.md`; elsewhere it is
-  slice-by-16. x86's SSE4.2 crc32 instruction is Castagnoli, not this
-  polynomial; PCLMULQDQ folding remains the x86 hardware option.
+  measured in `docs/slop/results/gzip-crc-hw-20261228.md`; x86_64 with
+  PCLMUL uses the folding kernel; elsewhere it is slice-by-16. x86's SSE4.2
+  crc32 instruction is Castagnoli, not this polynomial. The one-shot decoder
+  copies through a checksum writer that calls `foldCopyRaw` instead of arming
+  the window-fill hook (`gzip-crc-copy-20261228.md`); the streaming `Reader`
+  keeps the hook because the caller copies.
 - `bench.zig`'s header says why a gzip row compares only with its paired
   raw-flate row from the same binary. Performance claims come from the fleet
   harness and name a run directory and a results file in `docs/slop/results/`; local
