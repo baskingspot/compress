@@ -565,7 +565,7 @@ pub fn build(b: *Build) void {
     ).step);
 
     // Benchmarks. testingx's addBench builds each codec suite as a fast
-    // executable, and the codec modules get their own ReleaseFast copies:
+    // executable, and the codec modules get their own fast copies:
     // a module keeps its own optimize mode, so the Debug `compress_mod` above
     // would otherwise make `just bench` measure Debug code. The dependency is
     // lazy in the zon: while it is unfetched,
@@ -587,13 +587,13 @@ pub fn build(b: *Build) void {
 
         const bench_fastmem_dep = b.dependency("fastmem", .{
             .target = target,
-            .optimize = .ReleaseFast,
+            .optimize = .fast,
         });
         const bench_fastmem_mod = bench_fastmem_dep.module("fastmem");
         const bench_compress_mod = b.addModule("compress-bench", .{
             .root_source_file = b.path("src/root.zig"),
             .target = target,
-            .optimize = .ReleaseFast,
+            .optimize = .fast,
         });
         bench_compress_mod.addImport("fastmem", bench_fastmem_mod);
         bench_compress_mod.addImport("fixtures", fixtures_mod);
