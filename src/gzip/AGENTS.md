@@ -153,13 +153,14 @@ a plain unit test, so `just test` gates them; the fuzz targets need `just fuzz`.
 
 ## Performance notes
 
-- The CRC-32 kernel is slice-by-16 (`crc32.zig`) behind libdeflate's shape,
-  `crc32(crc, bytes)` with the conditioning inside (`containers-notes.md §3.3`),
-  so a faster kernel swaps in without touching the container. Hardware CRC or
-  PCLMULQDQ folding is the plan's deferred decision; the gzip decode gap it
-  targets is in `docs/slop/results/m3-fleet-20261010.md`. The kernel stays here,
-  not in `src/internal/`, because CRC-32 has one user: snappy's framing carries
-  no checksum and zstd uses XXH64.
+- The CRC-32 kernel is `src/internal/crc32.zig`, shared with xz, behind
+  libdeflate's shape: `crc32(crc, bytes)` with the conditioning inside
+  (`containers-notes.md §3.3`), so a faster kernel swaps in without touching
+  the container. On aarch64 with the `crc` feature it uses the CRC32
+  instructions (one `crc32x` per eight-byte word, then the sized tail),
+  measured in `docs/slop/results/gzip-crc-hw-20261228.md`; elsewhere it is
+  slice-by-16. x86's SSE4.2 crc32 instruction is Castagnoli, not this
+  polynomial; PCLMULQDQ folding remains the x86 hardware option.
 - `bench.zig`'s header says why a gzip row compares only with its paired
   raw-flate row from the same binary. Performance claims come from the fleet
   harness and name a run directory and a results file in `docs/slop/results/`; local

@@ -122,7 +122,9 @@ All notable changes to compress are recorded here. The format follows
   `lz4.decode.decompress`, with XXH32 header, block, and content checksums,
   linked blocks, skippable frames, and `lz4.encode.Level` 2-12 (lz4mid, hash
   chains, and the optimal parser, byte-identical to liblz4 v1.10.0 on
-  independent blocks; level 1 is the fast class). `lz4.Writer` and `lz4.Reader`
+  independent blocks; level 1 is the fast class). Levels 10-12 emit the literal
+  token for an input too short to start a match (up to 12 bytes with no
+  history) without clearing their encoder tables. `lz4.Writer` and `lz4.Reader`
   stream frames with the named `lz4.Writer.Buffer` and `lz4.Reader.Buffer`.
 - `lz4.encode.compressBlockLevel`, `lz4.encode.compressBlockWithHistory`,
   `lz4.decode.decompressBlockBounded`, and
@@ -143,10 +145,9 @@ All notable changes to compress are recorded here. The format follows
 
 ### Changed
 
-- `lz4.encode` levels 10-12 no longer clear their encoder tables for inputs
-  too short to start a match (up to 12 bytes with no history). Output bytes
-  are unchanged; tiny blocks and one-shot frames are much faster at these
-  levels.
+- The CRC-32 kernel behind `gzip` and `xz` now uses the aarch64 CRC-32
+  instructions when the target has the `crc` feature, speeding gzip checks
+  and decode on those hosts; other targets keep the slice-by-16 tables.
 - `lz4.encode.maxCompressedLength` now returns the one-shot frame bound; the
   raw-block bound moved to `lz4.encode.maxCompressedBlockLength`.
 - `zstd.Writer.DefaultBuffer` is now `Buffer(.@"1", 19)` at about 1.5 MiB (was

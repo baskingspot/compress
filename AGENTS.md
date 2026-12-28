@@ -50,8 +50,8 @@ it before you change a kernel or make a performance claim.
   trailer; `decode.zig` carries the header parser both layers share and the
   trailer check; `Writer.zig` + `Reader.zig` are the streaming `Io` layer
   (the lazy header, the member boundary, the multi-member `streamAll` walk —
-  see `src/gzip/README.md`); `crc32.zig` is the slice-by-16
-  CRC-32 kernel behind the container's checksum state; `golden.zig` shares
+  see `src/gzip/README.md`); `crc32.zig` re-exports the shared CRC-32 kernel
+  behind the container's checksum state; `golden.zig` shares
   the Go gzip fixtures across every layer's tests; `bench.zig` is the local
   benchmark; `oracle.zig` is the external-oracle harness behind `just
   gzip-oracle`; `common.zig` is the little-endian integer helper. Fuzz
@@ -152,8 +152,9 @@ it before you change a kernel or make a performance claim.
   `common.zig` files bind, the container driver over a codec's framing
   type, `constant.copyInto` (a copy whose source is a comptime constant;
   `constant.zig` explains why fastmem refuses one), `match.copyMatch`
-  (the shared overlapping-match SIMD kernel), and `crc32.zig` (the
-  slice-by-16 CRC-32 kernel shared by gzip and xz). Imports only
+  (the shared overlapping-match SIMD kernel), and `crc32.zig` (the CRC-32
+  kernel shared by gzip and xz: aarch64 hardware CRC32 or slice-by-16
+  tables). Imports only
   `std` and `fastmem`; reached by relative import
   (`@import("../internal/root.zig")`), never a build module, and never
   re-exported by the barrel; a codec that uses it lifts with it in tow,

@@ -17,8 +17,8 @@ pub const constant = @import("constant.zig");
 /// `WriterHooks`, `EncodeHooks`, `DecodeHooks`, `readExact`). Each container
 /// supplies its own framing type.
 pub const container = @import("container.zig");
-/// The CRC-32 kernel (ISO 3309, reflected 0xEDB88320, slice by 16) shared by
-/// the gzip and xz containers.
+/// The CRC-32 kernel (ISO 3309, reflected 0xEDB88320; aarch64 CRC32
+/// instructions or slice-by-16 tables) shared by the gzip and xz containers.
 pub const crc32 = @import("crc32.zig");
 /// Integer access with a fixed byte order (`Int`, `little`, `big`): the
 /// `readInt` and `writeInt` that each codec's `common.zig` binds.
