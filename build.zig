@@ -316,7 +316,7 @@ pub fn build(b: *Build) void {
     inline for (oracle_codecs) |name| {
         // The brotli lane encodes the q4-q9 matrix, whose setup tables reach
         // 32 MiB; building its harness safe keeps the lane's runtime bounded.
-        const oracle_optimize: std.builtin.OptimizeMode =
+        const oracle_optimize: std.lang.OptimizeMode =
             if (std.mem.eql(u8, name, "brotli")) .safe else optimize;
         const mod = b.createModule(.{
             .root_source_file = b.path(comptimePrint("src/{s}/oracle.zig", .{name})),
