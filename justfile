@@ -37,10 +37,45 @@ test-giant:
 test-be:
     TESTINGX_SKIP="{{ skip_giant }}" zig build test -Dtarget=s390x-linux-musl -fqemu -Doptimize=safe --summary all
 
-[doc("Fuzz every codec's targets for an iteration budget with a K, M, or G suffix, for example `just fuzz 1M`. The budget is per fuzz target. Safe only, because a debug fuzz run hits ziglang/zig#30655")]
+[doc("Fuzz every codec's targets for an iteration budget with a K, M, or G suffix, for example `just fuzz 1M`. The budget is per fuzz target. Safe only, because a debug fuzz run hits ziglang/zig#30655. Fails when the fuzzer reports a failure even though `zig build` exits 0 (baskingspot/testingx#9)")]
 [group("test")]
-fuzz LIMIT="10M":
-    zig build test -Doptimize=safe -Dfuzz --fuzz={{ LIMIT }}
+fuzz LIMIT="10M" TIMEOUT="10m":
+    just fuzz-run "{{ LIMIT }}" "{{ TIMEOUT }}"
+
+# Zig 0.17.1 exits 0 when a fuzz target *returns an error*: only a panic fails
+# the step. Every invariant in these targets is an `expect`, so a campaign that
+# finds a real violation would print one line and look green. The wrapper reads
+# the output as well as the status. Same shape as http's `fuzz-run`.
+[doc("Run fuzz with an iteration budget and timeout, and fail when the output reports a violation while zig build exits 0. Same shape as http's fuzz-run")]
+[group("test")]
+fuzz-run LIMIT TIMEOUT:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    log=$(mktemp)
+    trap 'rm -f "${log}"' EXIT
+    timeout --kill-after=5s "{{ TIMEOUT }}" zig build test -Doptimize=safe -Dfuzz --fuzz="{{ LIMIT }}" 2>&1 | tee "${log}"
+    statuses=("${PIPESTATUS[@]}")
+    status=${statuses[0]}
+    tee_status=${statuses[1]:-0}
+    if [[ ${tee_status} -ne 0 ]]; then
+        echo "fuzz-run: tee failed (${tee_status}); the log is incomplete" >&2
+        exit 1
+    fi
+    if [[ ${status} -eq 124 ]]; then
+        echo "fuzz-run: timed out after {{ TIMEOUT }}" >&2
+        exit 124
+    fi
+    if [[ ${status} -ne 0 ]]; then
+        exit "${status}"
+    fi
+    if grep -Eq 'failed with error\.|terminated with signal|input saved to ' "${log}"; then
+        echo "fuzz-run: fuzzer reported a failure while zig build exited 0" >&2
+        exit 1
+    fi
+    if ! grep -q '======= FUZZING REPORT =======' "${log}"; then
+        echo "fuzz-run: no fuzzing report in the output" >&2
+        exit 1
+    fi
 
 [doc("Lint Zig, Python, Nix, Markdown, the workflows, and this justfile: ziglint, the ast-grep rules, ziglint fmt, ruff, ty, nix fmt, oxfmt, actionlint, zizmor, and just --fmt. Also the README's Zig samples, which it type-checks")]
 [group("lint")]
