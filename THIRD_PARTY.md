@@ -237,7 +237,7 @@ Reference implementations read or run to settle behavior. No code is copied from
 them; the rows are here so the debt is visible.
 
 - `src/lz4/`: the reference C library through Python `lz4` 4.4.5 (liblz4
-  1.9.4), the pinned nixpkgs liblz4 1.10.0 C seat (`scripts/lz4_c`) and CLI,
+  1.9.4), the flake-pinned liblz4 1.10.0 C seat (`scripts/lz4_c`) and CLI,
   pierrec/lz4 v4.1.34 (BSD-3-Clause), and lz4_flex 0.14.2 (MIT) run as block
   and frame oracles. The Rust seat is the consumer's interop target:
   `scripts/lz4_flex` pins the crate in `Cargo.lock` and calls

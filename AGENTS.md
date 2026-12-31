@@ -268,7 +268,9 @@ onto a nearly-full disk):
   the block mutation verdict sweep, HC byte parity, the frame option matrix,
   concatenation, skippable frames, corruption, and the CLI flag matrix
   (`scripts/lz4_oracle.py`, `scripts/lz4_go`, `scripts/lz4_flex`). The C seat
-  is the level-2 parity pin and links the nixpkgs liblz4 1.10.0. The Python
+  is the level-2 parity pin and links the flake-pinned liblz4 1.10.0. Nixpkgs
+  moved to 1.11.1, whose HC level-12 output differs, so the flake holds
+  1.10.0. The Python
   seat runs on a pinned Python 3.14 (`LZ4_ORACLE_PYTHON`) so uv takes the
   prebuilt lz4 wheel instead of building the sdist on every run; the
   devshell's default 3.15 works, it is just slower. CI runs the recipe on

@@ -28,6 +28,28 @@
           ...
         }:
         let
+          # liblz4 1.10.0 is the byte-parity reference for the LZ4 HC and
+          # frame oracles: the port follows v1.10.0 and levels 2-12 match it
+          # byte for byte. Nixpkgs moved to 1.11.1, which changed level-12
+          # output, so hold the reference at 1.10.0 with the CVE-2025-62813
+          # patch nixpkgs carried for that release.
+          lz4_1_10 = pkgs.lz4.overrideAttrs (_: {
+            version = "1.10.0";
+            src = pkgs.fetchFromGitHub {
+              owner = "lz4";
+              repo = "lz4";
+              tag = "v1.10.0";
+              hash = "sha256-/dG1n59SKBaEBg72pAWltAtVmJ2cXxlFFhP+klrkTos=";
+            };
+            patches = [
+              (pkgs.fetchpatch {
+                name = "CVE-2025-62813.patch";
+                url = "https://github.com/lz4/lz4/commit/f64efec011c058bd70348576438abac222fe6c82.patch";
+                hash = "sha256-qOvK0A3MGX14WdhThV7m4G6s+ZMP6eA/07A2BY5nesY=";
+              })
+            ];
+          });
+
           packages =
             (with pkgs; [
               uv
@@ -63,7 +85,7 @@
               gzip
               # The codec expansion's oracle CLIs: lz4 (frame and HC), bzip2,
               # and xz.
-              lz4
+              lz4_1_10
               bzip2
               xz
               # The bench harness reaches boxes through SSM; ec2bench needs
