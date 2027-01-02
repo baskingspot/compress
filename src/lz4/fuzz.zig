@@ -265,21 +265,66 @@ test "lz4 fuzz: HC round trip" {
     try testing.fuzz({}, fuzzHcRoundTrip, .{});
 }
 
-fn checkReaderState(comptime T: type, r: *const Reader, outcome: anyerror!T) !void {
-    if (outcome) |_| {
+const ReaderOp = enum { peek, take, discard, stream };
+
+fn readerOp(
+    in: *Io.Reader,
+    out: *Io.Writer,
+    op: ReaderOp,
+    n: usize,
+) Io.Reader.StreamError!usize {
+    return switch (op) {
+        .peek => (try in.peek(n)).len,
+        .take => (try in.take(n)).len,
+        .discard => in.discard(.limited(n)),
+        .stream => in.stream(out, .limited(n)),
+    };
+}
+
+fn checkReaderOp(r: *Reader, output: *Io.Writer, op: ReaderOp, n: usize) !void {
+    // Io.Reader serves buffered bytes before the terminal guard. A zero-limit
+    // stream still reaches the guard, even with a full buffer.
+    const buffered = r.reader.bufferedLen();
+    const served = switch (op) {
+        .peek, .take, .discard => if (n <= buffered) n else 0,
+        .stream => @min(n, buffered),
+    };
+    const state = r.state;
+    const detail = r.err;
+    const result = readerOp(&r.reader, output, op, n);
+    if (served != 0 or (n == 0 and state == .streaming)) {
+        try testing.expectEqual(served, try result);
+        try testing.expectEqual(state, r.state);
+        try testing.expectEqual(detail, r.err);
+    } else if (result) |count| {
+        try testing.expectEqual(State.streaming, state);
         try testing.expectEqual(State.streaming, r.state);
-        try testing.expectEqual(@as(?Reader.Error, null), r.err);
-    } else |err| switch (err) {
+        try testing.expect(r.err == null);
+        try testing.expect(count <= n);
+    } else |err| try checkReaderEnd(r, state, detail, err);
+}
+
+fn checkReaderEnd(
+    r: *const Reader,
+    state: State,
+    detail: ?Reader.Error,
+    err: Io.Reader.StreamError,
+) !void {
+    if (state != .streaming) {
+        try testing.expectEqual(state, r.state);
+        try testing.expectEqual(detail, r.err);
+    }
+    switch (err) {
         error.EndOfStream => {
             try testing.expectEqual(State.done, r.state);
-            try testing.expectEqual(@as(?Reader.Error, null), r.err);
+            try testing.expect(r.err == null);
         },
         error.ReadFailed => {
             try testing.expectEqual(State.failed, r.state);
             try testing.expect(r.err != null);
+            try testing.expect(r.err.? != error.EndOfStream);
         },
-        error.WriteFailed => {},
-        else => return err,
+        error.WriteFailed => return err,
     }
 }
 
@@ -324,50 +369,62 @@ fn fuzzReaderLifecycle(_: void, smith: *Smith) anyerror!void {
     var out: Io.Writer = .fixed(&out_buf);
 
     const ops = rangeAtMost(smith, 1, 6);
-    var op: usize = 0;
-    while (op < ops) : (op += 1) {
+    for (0..ops) |_| {
         switch (rangeAtMost(smith, 0, 4)) {
-            0 => try checkReaderState(
-                usize,
-                &r,
-                r.reader.stream(&sink.writer, .limited(0)),
-            ),
-            1 => try checkReaderState(
-                []u8,
-                &r,
-                r.reader.peek(rangeAtMost(smith, 1, 64)),
-            ),
-            2 => try checkReaderState(
-                []u8,
-                &r,
-                r.reader.take(rangeAtMost(smith, 1, 32)),
-            ),
-            3 => try checkReaderState(
-                usize,
-                &r,
-                r.reader.discard(.limited(rangeAtMost(smith, 1, 64))),
-            ),
-            else => try checkReaderState(
-                usize,
-                &r,
-                r.reader.stream(&out, .limited(rangeAtMost(smith, 1, 128))),
-            ),
+            0 => try checkReaderOp(&r, &out, .stream, 0),
+            1 => try checkReaderOp(&r, &out, .peek, rangeAtMost(smith, 1, 64)),
+            2 => try checkReaderOp(&r, &out, .take, rangeAtMost(smith, 1, 32)),
+            3 => try checkReaderOp(&r, &out, .discard, rangeAtMost(smith, 1, 64)),
+            else => try checkReaderOp(&r, &out, .stream, rangeAtMost(smith, 1, 128)),
         }
     }
-    const end_result = r.reader.streamRemaining(&sink.writer);
-    if (end_result) |_| {
-        try testing.expectEqual(State.done, r.state);
-        try testing.expectEqual(@as(?Reader.Error, null), r.err);
-    } else |err| switch (err) {
-        error.ReadFailed => {
-            try testing.expectEqual(State.failed, r.state);
-            try testing.expect(r.err != null);
-        },
-        error.WriteFailed => return err,
-    }
+    const state = r.state;
+    const detail = r.err;
+    // streamRemaining translates EndOfStream to success.
+    const end = if (r.reader.streamRemaining(&sink.writer)) |_| error.EndOfStream else |err| err;
+    try checkReaderEnd(&r, state, detail, end);
     try testing.expect(inner.seek <= input.len);
 }
 
 test "lz4 fuzz: Reader lifecycle" {
     try testing.fuzz({}, fuzzReaderLifecycle, .{});
+}
+
+// docs/specs/lz4-frame-format.md, "EndMark" and "Content Checksum".
+// A peek past the footer leaves the entire block in the reader buffer.
+fn expectBufferedFooter(detail: ?Reader.Error) !void {
+    const plain = "abcd";
+    var bytes: [encode.maxCompressedLength(plain.len)]u8 = undefined;
+    const len = try encode.compress(plain, &bytes, .{ .content_checksum = true });
+    if (detail != null) bytes[len - 1] ^= 1;
+    var input: Io.Reader = .fixed(bytes[0..len]);
+    var r: Reader = .init(&input, &fuzz_reader_buffer);
+    var target: [plain.len + guard_len]u8 = undefined;
+    sentinel.fill(&target);
+    var out: Io.Writer = .fixed(&target);
+
+    const terminal: Io.Reader.Error = if (detail == null) error.EndOfStream else error.ReadFailed;
+    const state: State = if (detail == null) .done else .failed;
+    try testing.expectError(terminal, r.reader.peek(plain.len + 1));
+    try testing.expectEqual(state, r.state);
+    try testing.expectEqual(detail, r.err);
+    try testing.expectEqualSlices(u8, plain, r.reader.buffered());
+    try checkReaderOp(&r, &out, .peek, 1);
+    try checkReaderOp(&r, &out, .stream, 0);
+    try checkReaderOp(&r, &out, .take, 1);
+    try checkReaderOp(&r, &out, .discard, 1);
+    try checkReaderOp(&r, &out, .stream, plain.len);
+    try testing.expectEqualStrings("cd", target[0..out.end]);
+    try sentinel.expect(&target, out.end);
+    try testing.expectError(terminal, r.reader.peek(1));
+    try testing.expectEqual(state, r.state);
+    try testing.expectEqual(detail, r.err);
+}
+
+test "lz4 reader model: buffered bytes after a clean footer" {
+    try expectBufferedFooter(null);
+}
+
+test "lz4 reader model: buffered bytes after a bad checksum" {
+    try expectBufferedFooter(error.WrongChecksum);
 }

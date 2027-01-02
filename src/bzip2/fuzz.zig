@@ -46,6 +46,7 @@ const mem = std.mem;
 const fastmem = @import("fastmem");
 
 const internal = @import("../internal/root.zig");
+const State = internal.reader.State;
 const sentinel = internal.sentinel;
 const bits = @import("bits.zig");
 const common = @import("common.zig");
@@ -204,6 +205,7 @@ const Vector = struct {
     name: []const u8,
     stream: []const u8,
     plain: []const u8 = "",
+    block_boundary: ?u32 = null,
     refusal: ?decode.DecompressError = null,
 };
 
@@ -217,6 +219,7 @@ const vectors = [_]Vector{
         .name = "hello_world_two_blocks",
         .stream = &golden.hello_world_two_blocks,
         .plain = "Hello, world!Hello, world!",
+        .block_boundary = "Hello, world!".len,
     },
     .{ .name = "go_hello_world", .stream = &golden.go_hello_world, .plain = "hello world\n" },
     .{
@@ -245,6 +248,7 @@ const vectors = [_]Vector{
         .name = "two_block_level1",
         .stream = &golden.two_block_level1,
         .plain = repeat.repeatString("abcdefghij", 12_000),
+        .block_boundary = 99_981, // C:bzlib.c:194. No RLE1 runs.
     },
     // Refusals, one per named class the corpus pins.
     .{ .name = "bad_header_level", .stream = &golden.bad_header_level, .refusal = error.BadHeader },
@@ -558,64 +562,69 @@ fn fuzzCorruption(storage: *Storage, smith: *Smith) anyerror!void {
     }
 }
 
+const ReaderOp = enum(u8) { peek, take, discard, stream, poll };
+
+fn expectStreamTooLong(r: *Reader, result: Io.Reader.Error![]u8) !void {
+    try testing.expectError(error.ReadFailed, result);
+    try testing.expectEqual(State.failed, r.state);
+    try testing.expectEqual(@as(?Reader.Error, error.StreamTooLong), r.err);
+    // Unlike LZ4, bzip2 drops unread bytes on failure.
+    try testing.expectError(error.ReadFailed, r.reader.peek(1));
+    try testing.expectEqual(State.failed, r.state);
+    try testing.expectEqual(@as(?Reader.Error, error.StreamTooLong), r.err);
+}
+
 /// The reader's consumer surface over the small valid vectors: `peek`,
 /// `take`, `discard`, `stream`, the zero-length poll, tiny input chunks, the
 /// exact boundary, the sticky clean end, and the `StreamTooLong` cap.
 fn fuzzReaderMachinery(storage: *Storage, smith: *Smith) anyerror!void {
-    const candidates = [_]usize{
-        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
-    };
-    const vector = &vectors[candidates[rangeAtMost(smith, 0, candidates.len - 1)]];
+    const small = vectors[0..17]; // Each block fits in one fill of the selectors array.
+    const vector = &small[rangeAtMost(smith, 0, small.len - 1)];
     assert(vector.refusal == null);
     const plain = vector.plain;
+    const boundary = vector.block_boundary orelse plain.len;
+    var cap_input: Io.Reader = .fixed(vector.stream);
+    var capped: Reader = .init(&cap_input, &storage.reader_buf);
+    try expectStreamTooLong(&capped, capped.reader.peek(capped.reader.buffer.len + 1));
+
     const chunk_len = 1 + rangeAtMost(smith, 0, 7);
     var fixed_in: Io.Reader = .fixed(vector.stream);
-    var limited: Io.Reader.Limited = .init(
-        &fixed_in,
-        .unlimited,
-        storage.chunk[0..chunk_len],
-    );
+    var limited: Io.Reader.Limited = .init(&fixed_in, .unlimited, storage.chunk[0..chunk_len]);
     var r: Reader = .init(&limited.interface, &storage.reader_buf);
     var pos: usize = 0;
     const ops = 1 + rangeAtMost(smith, 0, 31);
-    var op: usize = 0;
-    while (op < ops) : (op += 1) {
+    for (0..ops) |_| {
         const remaining = plain.len - pos;
-        switch (rangeAtMost(smith, 0, 4)) {
-            0 => {
-                if (remaining == 0) continue;
+        const op = smith.value(ReaderOp);
+        if (remaining == 0 and op != .poll) continue;
+        switch (op) {
+            .peek, .take => {
                 const n = 1 + rangeAtMost(smith, 0, @min(remaining, 64) - 1);
-                const peeked = try r.reader.peek(n);
-                try testing.expectEqualSlices(u8, plain[pos..][0..n], peeked);
+                const result = if (op == .peek) r.reader.peek(n) else r.reader.take(n);
+                // The next block needs the selectors that hold the unread bytes.
+                if (pos < boundary and pos + n > boundary) return expectStreamTooLong(&r, result);
+                try testing.expectEqualSlices(u8, plain[pos..][0..n], try result);
+                if (op == .take) pos += n;
             },
-            1 => {
-                if (remaining == 0) continue;
+            .discard => {
                 const n = 1 + rangeAtMost(smith, 0, @min(remaining, 64) - 1);
-                const taken = try r.reader.take(n);
-                try testing.expectEqualSlices(u8, plain[pos..][0..n], taken);
-                pos += n;
-            },
-            2 => {
-                if (remaining == 0) continue;
-                const n = 1 + rangeAtMost(smith, 0, @min(remaining, 64) - 1);
+                // Io.Reader discards buffered bytes, then pumps once. Each small
+                // block fits in one fill, so a fresh discard stops at its end.
+                const fresh = r.reader.bufferedLen() == 0;
+                const want = if (fresh and pos < boundary) @min(n, boundary - pos) else n;
                 const discarded = try r.reader.discard(.limited(n));
-                try testing.expectEqual(n, discarded);
-                pos += n;
+                try testing.expectEqual(want, discarded);
+                pos += discarded;
             },
-            3 => {
-                if (remaining == 0) continue;
+            .stream => {
                 var buf: [128]u8 = undefined;
                 var w: Io.Writer = .fixed(&buf);
-                const n = r.reader.stream(&w, .limited(buf.len)) catch |err| switch (err) {
-                    error.WriteFailed => unreachable,
-                    else => return err,
-                };
-                if (n == 0) continue;
+                const n = try r.reader.stream(&w, .limited(buf.len));
                 try testing.expect(n <= remaining);
                 try testing.expectEqualSlices(u8, plain[pos..][0..n], buf[0..n]);
                 pos += n;
             },
-            else => {
+            .poll => {
                 var sink: Io.Writer.Discarding = .init(&.{});
                 const n = try r.reader.stream(&sink.writer, .limited(0));
                 try testing.expectEqual(@as(usize, 0), n);
@@ -624,23 +633,19 @@ fn fuzzReaderMachinery(storage: *Storage, smith: *Smith) anyerror!void {
         }
     }
     // Drain the rest, then check the clean sticky end and the boundary.
-    var rest: [out_max]u8 = undefined;
-    var w: Io.Writer = .fixed(&rest);
+    const rest = storage.read_out[0 .. plain.len - pos + guard_len];
+    sentinel.fill(rest);
+    var w: Io.Writer = .fixed(rest);
     const served = try r.reader.streamRemaining(&w);
     try testing.expectEqual(plain.len - pos, served);
     try testing.expectEqualSlices(u8, plain[pos..], rest[0..served]);
+    try sentinel.expect(rest, served);
+    try testing.expectEqual(State.done, r.state);
     try testing.expect(r.err == null);
     var sink: Io.Writer.Discarding = .init(&.{});
     try testing.expectError(error.EndOfStream, r.reader.stream(&sink.writer, .unlimited));
     try testing.expectEqual(vector.stream.len, fixed_in.seek);
-
-    // The cap: a contiguous request past the serving region is
-    // StreamTooLong, sticky, never an assert.
-    var fixed2: Io.Reader = .fixed(vector.stream);
-    var r2: Reader = .init(&fixed2, &storage.reader_buf);
-    const cap = r2.reader.buffer.len + 1;
-    try testing.expectError(error.ReadFailed, r2.reader.peek(cap));
-    try testing.expectEqual(Reader.Error.StreamTooLong, r2.err.?);
+    try testing.expectEqual(0, limited.interface.bufferedLen());
 }
 
 /// The amplification cap, cheaply: a level-1 block of 100 `0xff` symbols
@@ -947,6 +952,40 @@ test "bzip2 fuzz: reader machinery" {
     const storage = try testing.allocator.create(Storage);
     defer testing.allocator.destroy(storage);
     try testing.fuzz(storage, fuzzReaderMachinery, .{ .corpus = &corpus_seeds });
+}
+
+// C:bzlib.c:824-849. The fixture has two 13-byte blocks in one stream.
+// Replay the target with one-byte input chunks. Smith stores each choice as a u64.
+fn replayTwoBlocks(comptime ops: []const u8) !void {
+    const index = 5;
+    try testing.expectEqualSlices(u8, &golden.hello_world_two_blocks, vectors[index].stream);
+    const header = u64Le(index) ++ u64Le(0) ++ u64Le(@divExact(ops.len, 16) - 1);
+    const seed = header ++ ops[0..ops.len].*;
+    var smith: Smith = .{ .in = &seed };
+    const storage = try testing.allocator.create(Storage);
+    defer testing.allocator.destroy(storage);
+    try fuzzReaderMachinery(storage, &smith);
+    try testing.expectEqual(0, smith.in.?.len);
+}
+
+fn readerRequest(comptime op: ReaderOp, comptime n: u32) [16]u8 {
+    return u64Le(@backingInt(op)) ++ u64Le(n - 1);
+}
+
+test "bzip2 reader model: peek across two blocks" {
+    try replayTwoBlocks(&readerRequest(.peek, 14));
+}
+
+test "bzip2 reader model: take across the last byte of a block" {
+    try replayTwoBlocks(&(readerRequest(.take, 12) ++ readerRequest(.take, 2)));
+}
+
+test "bzip2 reader model: short discard leaves the second block intact" {
+    try replayTwoBlocks(&(readerRequest(.discard, 14) ++ readerRequest(.take, 13)));
+}
+
+test "bzip2 reader model: discard can span buffered bytes and one more block" {
+    try replayTwoBlocks(&(readerRequest(.peek, 13) ++ readerRequest(.discard, 14)));
 }
 
 test "bzip2 fuzz: amplification caps" {
