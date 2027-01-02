@@ -524,20 +524,25 @@ pub const BitWriter = struct {
 /// payload would reach the stored form's payload (`§3.2.4`'s 32 + 8 x len
 /// bits), at which point the caller stores the block instead.
 ///
-/// The check runs before the write, so a bailing block has never written past
-/// the stored form's own bytes.
+/// If the run cannot beat that limit, the writer stays untouched.
 fn emitLiterals(
     literal: []const u8,
     w: *BitWriter,
     payload: *u64,
     payload_limit: u64,
 ) error{BufferTooSmall}!bool {
+    if (literal.len == 0) return true;
+
+    // RFC 1951 §3.2.6: reserve eight bits per literal, then count only the
+    // extra bits. With no matches, 25 extra bits plus the seven-bit end code
+    // tie LEN/NLEN. No later literal can make the fixed block cheaper.
+    var bits = payload.* + @as(u64, literal.len) * 8;
     for (literal) |byte| {
-        const code = fixed_literal_codes[byte];
-        if (payload.* + code.len >= payload_limit) return false;
-        payload.* += code.len;
-        try w.writeCode(code);
+        bits += @intFromBool(byte >= 144);
+        if (bits >= payload_limit) return false;
     }
+    payload.* = bits;
+    for (literal) |byte| try w.writeCode(fixed_literal_codes[byte]);
     return true;
 }
 
@@ -2006,6 +2011,34 @@ test "compress: §3.2.4 stored fallback for incompressible input" {
     try testing.expectEqual(@as(u8, 0b00), (comp[0] >> 1) & 0b11); // BTYPE stored
     try testing.expectEqual(input.len + 5 + 2, clen);
     try roundTrip(input);
+}
+
+test "literal budget: stop at the first proof that fixed codes cannot win" {
+    // RFC 1951 §§3.2.4, 3.2.6: 25 extra bits plus the seven-bit end code
+    // tie LEN/NLEN. No later literal can lower the cost of this run.
+    const literal = repeat.repeatString("\x90", 128);
+    var target: [maxCompressedLength(literal.len)]u8 = undefined;
+    var w: BitWriter = .init(&target);
+    var payload: u64 = fixed_literal_codes[256].len;
+    try testing.expect(!try emitLiterals(literal, &w, &payload, 32 + 8 * literal.len));
+    try testing.expectEqual(0, w.bitsWritten());
+}
+
+test "literal budget: the 25th nine-bit literal changes a fixed block to stored" {
+    // RFC 1951 §§3.2.4, 3.2.6: literals 144 through 167 cost nine bits.
+    // No four bytes repeat, so the last byte alone decides the block type.
+    var source: [32]u8 = undefined;
+    for (source[0..31], 137..) |*byte, value| byte.* = @intCast(value);
+    var target: [maxCompressedLength(source.len)]u8 = undefined;
+    source[31] = 143;
+    _ = try compress(&source, &target, .{});
+    try testing.expectEqual(0b010, target[0] & 7);
+    try roundTrip(&source);
+
+    source[31] = 144;
+    try testing.expectEqual(target.len, try compress(&source, &target, .{}));
+    try testing.expectEqual(0b000, target[0] & 7);
+    try roundTrip(&source);
 }
 
 test "compress: round trips through our decoder (shapes)" {

@@ -145,6 +145,7 @@ All notable changes to compress are recorded here. The format follows
 
 ### Changed
 
+- Level 1 of `flate`, `gzip`, and `zlib` skips fixed Huffman output for literal runs that force a stored block. The compressed bytes stay the same.
 - The CRC-32 kernel behind `gzip` and `xz` uses the aarch64 CRC-32
   instructions or x86 PCLMULQDQ folding when the target has them, keeping
   the slice-by-16 tables elsewhere. The one-shot container decoder copies and
