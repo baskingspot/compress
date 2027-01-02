@@ -31,6 +31,7 @@ const fastmem = @import("fastmem");
 
 const common = @import("common.zig");
 const readInt = common.readInt;
+const fast_decode = @import("fast_decode.zig");
 
 /// Why a stream failed to decode. `decompress` returns these directly. The
 /// streaming `Reader` reports `error.ReadFailed` through the `Io.Reader`
@@ -194,15 +195,18 @@ const BitReader = struct {
         self.rebase();
     }
 
-    /// Drop the buffered whole bytes back to `source` so a stored block can be
-    /// read directly. Only valid at a byte boundary: the buffered bits are
-    /// then whole unconsumed bytes, so rewinding loses nothing.
+    /// Discard lookahead after a direct read from `source`. A stored block
+    /// ends on a byte boundary, but a batch of Huffman symbols need not.
     fn rebase(self: *BitReader) void {
-        assert(self.bit_pos % 8 == 0);
-        assert(self.bit_count % 8 == 0);
         self.next_byte = @intCast(self.bit_pos / 8);
         self.bits = 0;
         self.bit_count = 0;
+        const offset: u3 = @truncate(self.bit_pos);
+        if (offset != 0) {
+            self.bits = self.source[self.next_byte] >> offset;
+            self.bit_count = 8 - @as(u7, offset);
+            self.next_byte += 1;
+        }
     }
 };
 
@@ -393,9 +397,8 @@ pub fn HuffmanDecoder(
 
         /// The symbol and code length whose code starts `peeked`, which
         /// holds at least `max_bits` valid bits, or null for a bit pattern
-        /// no code matches. The streaming `Reader`'s fast path decodes
-        /// through this from its own bit buffer when the primary entry is
-        /// not a whole code.
+        /// no code matches. The fast path uses this when the primary entry
+        /// is not a whole code.
         pub fn resolve(self: *const Self, peeked: u64) ?Resolved {
             const entry: u16 = @truncate(self.lookup[@intCast(peeked & lookup_mask)]);
             if (entry == 0xFFFF) return null;
@@ -657,6 +660,25 @@ fn decodeCompressedBlock(
     distance: *const DistDecoder,
     history: []const u8,
 ) DecompressError!void {
+    // Neither slice grows. Once a batch runs short of input or room, the
+    // single-symbol loop can finish the block with the usual error order.
+    const byte_pos: usize = @intCast(br.bit_pos / 8);
+    if (fast_decode.ready(br.source.len - byte_pos, target.len - out_pos.*)) {
+        const result = try fast_decode.symbols(
+            .target,
+            br.source[byte_pos..],
+            @truncate(br.bit_pos),
+            target,
+            out_pos.*,
+            literal,
+            distance,
+            history,
+        );
+        out_pos.* = result.out_pos;
+        br.bit_pos = @as(u64, byte_pos) * 8 + result.used_bits;
+        br.rebase();
+        if (result.end_of_block) return;
+    }
     while (true) {
         const symbol = try literal.decode(BitReader, br);
         if (symbol < 256) {

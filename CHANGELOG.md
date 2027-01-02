@@ -145,6 +145,7 @@ All notable changes to compress are recorded here. The format follows
 
 ### Changed
 
+- `flate.decode.decompress` uses the fast Huffman loop from `flate.Reader` without a separate 64 KiB window.
 - Level 1 of `flate`, `gzip`, and `zlib` skips fixed Huffman output for literal runs that force a stored block. The compressed bytes stay the same.
 - The CRC-32 kernel behind `gzip` and `xz` uses the aarch64 CRC-32
   instructions or x86 PCLMULQDQ folding when the target has them, keeping

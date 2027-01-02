@@ -727,6 +727,43 @@ test "golden decode: golang/go deflateTests rows" {
     for (deflate_cases) |tc| try checkDecode(&target, tc.source, tc.want);
 }
 
+test "golden decode: Huffman lookahead past the final block" {
+    // RFC 1951 §3.2.3, §3.2.5: trailing bytes keep even the last match in
+    // the fast loop. The length-3, distance-67 match must write only 3 bytes.
+    var target: [512]u8 = undefined;
+    var padded: [128]u8 = @splat(0xff);
+    for (micro_cases) |tc| {
+        fastmem.copy(u8, padded[0..tc.source.len], tc.source);
+        try checkDecode(&target, &padded, tc.want);
+    }
+
+    // The first match starts in the dictionary and continues in the output.
+    const stream = dict_straddle_stream ++ @as([16]u8, @splat(0xff));
+    try checkDecodeDict(&target, &stream, dict_straddle_dict, dict_straddle_plain);
+    try testing.expectError(error.InvalidMatch, decompress(&stream, &target, "abc"));
+}
+
+test "golden decode: Huffman tail resumes mid-byte and checks the distance before the cap" {
+    // RFC 1951 §3.2.3, §3.2.5-§3.2.6: 'A', <257,1>, 16 literals, <258,1>.
+    // At the exact cap the first match leaves 274 bytes free. The slow path
+    // resumes at bit 29. The last distance starts at bit 165.
+    const stream = hex("731cf12031293925352d3d23332b3b27372fbf60140000");
+    const want = repeat.repeatString("A", 258) ++ "abcdefghijklmnop" ++
+        repeat.repeatString("p", 258);
+    var target: [want.len + sentinel.len]u8 = undefined;
+    try checkDecode(&target, &stream, want);
+
+    sentinel.fill(&target);
+    const short = target[0 .. want.len - 1];
+    try testing.expectError(error.BufferTooSmall, decompress(&stream, short, null));
+    try sentinel.expect(&target, 274);
+    try testing.expectError(error.Truncated, decompress(stream[0..21], short, null));
+    // Distance 275 with only 274 bytes of history, and no room for the match.
+    const bad = hex("731cf12031293925352d3d23332b3b27372fbf60344800");
+    try testing.expectError(error.InvalidMatch, decompress(&bad, short, null));
+    try sentinel.expect(&target, 274);
+}
+
 test "golden decode: RFC 1951 and flate-notes micro-streams" {
     // Spec: rfc1951-deflate.txt §3.1.1 (packing), §3.2.3 (overlap copy),
     // §3.2.4 (stored alignment), §3.2.7 (repeat codes); flate-notes.md §3.2.

@@ -14,16 +14,15 @@ explained in `src/internal/AGENTS.md`. Attribution is in `THIRD_PARTY.md`.
   decodes straight from the input `Io.Reader` through a bit reader with a few
   bytes of lookahead: a Huffman block has no compressed length, so there is no
   staging region. std's decoder works the same way (flate-notes §5.4).
-- The Reader decodes Huffman blocks on a fast path (`fastSymbols`) whenever
-  the input has 16 bytes buffered and the window 282 bytes free: whole
-  symbols, matches included, from a local 64-bit bit buffer loaded straight
-  from the input's buffer with a branchless refill (to at least 56 bits, the
-  widest length and distance pair), up to four literals per refill, and
-  16- or 8-byte match copies that may write past the match into the free
-  window. It stops only between symbols and writes the bit position back,
-  so the one-symbol-per-step path resumes exactly; the test "the fast path
-  decodes what the slow path decodes" pins their agreement on valid and
-  corrupt streams. Numbers: docs/slop/results/flate-fast-inflate-20261101.md.
+- `decode.decompress` and `Reader` share `fast_decode.symbols` when at least
+  16 input bytes and 282 free output bytes remain. A 64-bit refill supplies
+  at least 56 bits for up to four literals or a length and distance pair.
+  The loop returns the exact bit position between symbols. Only `Reader` can
+  write 16- or 8-byte chunks past a match into its private window.
+  `decompress` uses `copyMatchHistory` for exact writes and a separate
+  dictionary. The test "the fast path decodes what the slow path decodes"
+  compares both Reader paths on valid and corrupt streams. Reader results:
+  docs/slop/results/flate-fast-inflate-20261101.md.
 - The literal/length and distance tables' entries are 32 bits (`fast` in
   decode.zig): beside the symbol and code length they carry a literal flag,
   an exceptional flag (end of block, reserved, chained long code, invalid),

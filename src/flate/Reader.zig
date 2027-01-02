@@ -45,6 +45,7 @@ const max_match_len = decode.max_match_len;
 const encode = @import("encode.zig");
 const history_len = encode.history_len;
 const max_block_size = encode.max_block_size;
+const fast_decode = @import("fast_decode.zig");
 const golden = @import("golden.zig");
 const Writer = @import("Writer.zig");
 
@@ -495,18 +496,36 @@ fn copyStored(r: *Reader, remaining: u16) Error!usize {
     return copied;
 }
 
-/// One symbol of a Huffman block (`§3.2.7`): a literal, a match whose length
-/// is decoded here and whose distance is the next step, or the end-of-block
-/// code. The block kind is in `phase`, so the resume point survives a slide.
+/// Decode a batch of Huffman symbols (§3.2.7) or one step at a buffer boundary.
+/// A match can span two steps. Its length survives a window slide in `phase`.
 fn decodeSymbols(r: *Reader) Error!usize {
     switch (r.phase) {
         .fixed_match => |length| return r.copyMatchStep(length, true),
         .dynamic_match => |length| return r.copyMatchStep(length, false),
         else => {},
     }
-    if (r.fastPathReady()) return r.fastSymbols();
     const fixed = r.phase == .fixed_block;
     const literal = if (fixed) &decode.fixed_literal else &r.literal;
+    const input = r.bits.input;
+    if (fast_decode.ready(input.end - input.seek, r.reader.buffer.len - r.reader.end)) {
+        const result = try fast_decode.symbols(
+            .window,
+            input.buffer[input.seek..input.end],
+            r.bits.consumed,
+            r.reader.buffer,
+            r.reader.end,
+            literal,
+            if (fixed) &decode.fixed_distance else &r.distance,
+            r.total_out,
+        );
+        input.toss(@intCast(result.used_bits / 8));
+        r.bits.consumed = @truncate(result.used_bits);
+        const added = result.out_pos - r.reader.end;
+        r.reader.end = result.out_pos;
+        r.total_out += added;
+        if (result.end_of_block) try r.endBlock();
+        return added;
+    }
     const symbol = try literal.decode(Bits, &r.bits);
     if (symbol < 256) {
         r.reader.buffer[r.reader.end] = @intCast(symbol);
@@ -528,191 +547,6 @@ fn decodeSymbols(r: *Reader) Error!usize {
     else
         .{ .dynamic_match = @intCast(length) };
     return 0;
-}
-
-/// The input bytes the fast path needs buffered: one refill's 8-byte load
-/// past the bytes already loaded. Below this, symbols take the slow path.
-const fast_input_len = 16;
-/// The window room the fast path needs: the longest match (`§3.2.5`), the
-/// 16 bytes its chunked copy may write past the match's end, and the three
-/// literals before it from the same refill.
-const fast_room = max_match_len + 16 + 8;
-
-/// Whether `fastSymbols` can run: the input has `fast_input_len` bytes
-/// buffered and the window has `fast_room` free.
-fn fastPathReady(r: *const Reader) bool {
-    const input = r.bits.input;
-    return input.end - input.seek >= fast_input_len and
-        r.reader.buffer.len - r.reader.end >= fast_room;
-}
-
-/// The fast path through a Huffman block (`§3.2.7`): whole symbols, matches
-/// included, decoded from a local 64-bit bit buffer loaded straight from the
-/// input's buffered bytes, until the block ends, the input has fewer than
-/// `fast_input_len` bytes left to load, or the window has less than
-/// `fast_room` free. It stops only between symbols, writes `input`'s
-/// position and `bits.consumed` back exactly, and checks what the slow path
-/// checks, so the two decode the same streams the same way. Returns the
-/// bytes added.
-fn fastSymbols(r: *Reader) Error!usize {
-    const fast = decode.fast;
-    const lit_exceptional = fast.exceptional(.literal_length);
-    const dist_exceptional = fast.exceptional(.distance);
-    const input = r.bits.input;
-    const fixed = r.phase == .fixed_block;
-    const literal = if (fixed) &decode.fixed_literal else &r.literal;
-    const distance = if (fixed) &decode.fixed_distance else &r.distance;
-    const in = input.buffer[input.seek..input.end];
-    const out = r.reader.buffer;
-    const start = r.reader.end;
-    var end = start;
-    // The bit buffer holds `count` valid bits; `in` up to `ip` is loaded. Each
-    // refill tops it up to at least 56 bits, enough for the widest symbol:
-    // a 15-bit length code, 5 extra bits, a 15-bit distance code, and 13
-    // extra bits. Bits above `count` are 0 or the next input bits, so the
-    // OR of the next load leaves them as they are, and a refill never
-    // changes the bits below `count`.
-    var bits: u64 = readInt(u64, in[0..8]);
-    // `ip` is the first input byte not yet counted in `bits`: a cursor
-    // rather than an index, so the loop keeps no base pointer for `in`
-    // live beside it. Every load of `ip[0..8]` follows a check that `ip`
-    // is at most `in_last`, which keeps the load inside `in`.
-    var ip: [*]const u8 = in.ptr + 7;
-    var count: u32 = 56;
-    bits >>= r.bits.consumed;
-    count -= r.bits.consumed;
-    var ended = false;
-    // The output so far is `reach +% end` bytes.
-    const reach = r.total_out -% start;
-    // A refill loads `ip[0..8]`; a symbol may write `fast_room` bytes.
-    // `fastPathReady` checked both once.
-    const in_last = @intFromPtr(in.ptr) + in.len - 8;
-    const out_last = out.len - fast_room;
-    while (@intFromPtr(ip) <= in_last and end <= out_last) {
-        bits |= readInt(u64, ip[0..8]) << @truncate(count);
-        ip += (63 - count) >> 3;
-        count |= 56;
-        var e = literal.lookup[@intCast(bits & decode.LitDecoder.mask)];
-        if (e & fast.literal != 0) {
-            // Up to four literals from one refill: photographs are mostly
-            // runs of literals. A literal decoded here has a code in the
-            // primary table, at most 11 bits, so after three there are 23
-            // bits left, enough to look up and resolve the next code.
-            bits >>= @intCast(e & 0xF);
-            count -= e & 0xF;
-            out[end] = @truncate(e >> 4);
-            end += 1;
-            e = literal.lookup[@intCast(bits & decode.LitDecoder.mask)];
-            if (e & fast.literal != 0) {
-                bits >>= @intCast(e & 0xF);
-                count -= e & 0xF;
-                out[end] = @truncate(e >> 4);
-                end += 1;
-                e = literal.lookup[@intCast(bits & decode.LitDecoder.mask)];
-                if (e & fast.literal != 0) {
-                    bits >>= @intCast(e & 0xF);
-                    count -= e & 0xF;
-                    out[end] = @truncate(e >> 4);
-                    end += 1;
-                    e = literal.lookup[@intCast(bits & decode.LitDecoder.mask)];
-                    if (e & fast.literal != 0) {
-                        bits >>= @intCast(e & 0xF);
-                        count -= e & 0xF;
-                        out[end] = @truncate(e >> 4);
-                        end += 1;
-                        continue;
-                    }
-                }
-            }
-            // A length and its distance take up to 48 bits. The entry stays
-            // valid across the refill, which only adds bits above `count`.
-            if (count < 48) {
-                if (@intFromPtr(ip) > in_last) break;
-                bits |= readInt(u64, ip[0..8]) << @truncate(count);
-                ip += (63 - count) >> 3;
-                count |= 56;
-            }
-        }
-        if (e & lit_exceptional != 0) {
-            const code_len: u6 = @intCast(e & 0xF);
-            if (code_len != 0) {
-                // §3.2.6: values 286-287 never occur in the compressed data.
-                if ((e >> 4) & 0xFFF != 256) return error.InvalidCode;
-                bits >>= code_len;
-                count -= code_len;
-                ended = true;
-                break;
-            }
-            // A code longer than the table's index, or none.
-            const res = literal.resolve(bits) orelse return error.InvalidCode;
-            e = fast.entry(.literal_length, res.symbol, @intCast(res.len));
-            if (e & fast.literal != 0) {
-                bits >>= @intCast(e & 0xF);
-                count -= e & 0xF;
-                out[end] = @truncate(e >> 4);
-                end += 1;
-                continue;
-            }
-            if (e & lit_exceptional != 0) {
-                if (res.symbol != 256) return error.InvalidCode;
-                bits >>= @intCast(res.len);
-                count -= @intCast(res.len);
-                ended = true;
-                break;
-            }
-        }
-        const len_total: u6 = @intCast((e >> 16) & 0x1F);
-        // `len_total` is at most 20 bits, so the truncation keeps them all.
-        const len_extra: u32 = @truncate(low(bits, len_total) >> @intCast(e & 0xF));
-        const len: usize = (e >> 21) + len_extra;
-        bits >>= len_total;
-        count -= len_total;
-        var d = distance.lookup[@intCast(bits & decode.DistDecoder.mask)];
-        if (d & dist_exceptional != 0) {
-            const res = distance.resolve(bits) orelse return error.InvalidCode;
-            // §3.2.6: distance codes 30-31 never occur.
-            if (res.symbol > 29) return error.InvalidCode;
-            d = fast.entry(.distance, res.symbol, @intCast(res.len));
-        }
-        const dist_total: u6 = @intCast((d >> 9) & 0x1F);
-        // `dist_total` is at most 28 bits, so the truncation keeps them all.
-        const dist_extra: u32 = @truncate(low(bits, dist_total) >> @intCast(d & 0xF));
-        const match_distance: usize = ((d >> 16) & 0x7FFF) + dist_extra;
-        bits >>= dist_total;
-        count -= dist_total;
-        // §3.2.3 — no distance past the beginning of the output stream.
-        if (match_distance > reach +% end) return error.InvalidMatch;
-        assert(match_distance <= end);
-        // 16 or 8 bytes at a time, past the match's end into the free
-        // window: a chunk's source ends at or before its destination.
-        if (match_distance >= 16) {
-            var i: usize = 0;
-            while (i < len) : (i += 16) {
-                fastmem.copy(u8, out[end + i ..][0..16], out[end + i - match_distance ..][0..16]);
-            }
-        } else if (match_distance >= 8) {
-            var i: usize = 0;
-            while (i < len) : (i += 8) {
-                fastmem.copy(u8, out[end + i ..][0..8], out[end + i - match_distance ..][0..8]);
-            }
-        } else {
-            decode.copyMatch(out, end, match_distance, len);
-        }
-        end += len;
-    }
-    const used = (@intFromPtr(ip) - @intFromPtr(in.ptr)) * 8 - count;
-    input.toss(used / 8);
-    r.bits.consumed = @intCast(used % 8);
-    const added = end - start;
-    r.reader.end = end;
-    r.total_out += added;
-    if (ended) try r.endBlock();
-    return added;
-}
-
-/// The low `n` bits of `bits`.
-inline fn low(bits: u64, n: u6) u64 {
-    return bits & ((@as(u64, 1) << n) - 1);
 }
 
 /// A match's distance (`§3.2.5`), then the copy: `§3.2.3`'s reach check
@@ -1411,8 +1245,7 @@ test "Reader: a corrupt stream fails and stays failed" {
 }
 
 /// An input that hands over one byte per read into a 4-byte buffer, so the
-/// decoder never has `fast_input_len` bytes buffered and every symbol takes
-/// the slow path.
+/// decoder never has 16 bytes buffered and every symbol takes the slow path.
 const OneByte = struct {
     data: []const u8,
     buffer: [4]u8 = undefined,
