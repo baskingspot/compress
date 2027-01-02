@@ -217,6 +217,11 @@ brotli-oracle:
     go build -C scripts/brotli_go -o ../../zig-out/bin/brotli-go .
     uv run scripts/brotli_oracle.py
 
+[doc("Compile the fleet benchmark driver without a corpus or AWS credentials")]
+[group("bench")]
+check-fleet-bench:
+    zig build fleet-bench -Doptimize=fast
+
 [doc("Generate the benchmark corpus in bench/corpus-gen/ and verify it against bench/corpus/SHA256SUMS")]
 [group("bench")]
 corpus:
@@ -289,10 +294,10 @@ bench-test *ARGS:
 bench-run *ARGS:
     uv run bench run {{ ARGS }}
 
-[doc("Check the harness: lint, format, and types")]
+[doc("Compile the fleet benchmark driver and check the Python harness")]
 [group("harness")]
 [working-directory("bench")]
-bench-check:
+bench-check: check-fleet-bench
     uv lock --check
     uv run ruff check .
     uv run ruff format --check .

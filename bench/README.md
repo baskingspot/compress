@@ -191,7 +191,7 @@ just bench-run --rounds 5 --label base   # the measurement
 just b analyze <run-dir>                 # re-analyze a run without AWS, SSH, or builds
 just b watch <run-dir>                   # exit when summary.json exists
 just bench-down                          # terminate the boxes
-just bench-check                         # uv format and uv check over the harness
+just bench-check                         # compile the Zig driver and check the Python harness
 ```
 
 A run directory (`bench-results/<run-id>/`) holds the manifest (seed, schedule,

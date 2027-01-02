@@ -15,6 +15,7 @@ jobs:
   # job rather than part of the unit-test gate.
   - recipe: lz4-oracle
   - recipe: doc
+  - recipe: check-fleet-bench
   - recipe: check-target x86_64-linux
   - recipe: check-target aarch64-linux
   - recipe: check-target x86-linux
